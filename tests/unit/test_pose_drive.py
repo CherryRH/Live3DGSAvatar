@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from live3dgsavatar.tracking.pose_drive import PoseDriver
 
@@ -73,21 +74,22 @@ def test_joint_is_at_neck_root_not_skull_center() -> None:
     assert d_root < d_head, f"支点离头骨更近（{d_root:.3f} vs {d_head:.3f}）"
 
 
-def test_body_transform_keeps_torso_attached() -> None:
-    """静态躯干必须乘每帧的"身体刚体变换"：颈根带残差要很小。
+def test_body_transform_is_translation_not_head_yaw() -> None:
+    """躯干只跟身体平移，不能把头转当成身体旋转（否则肩膀跟着头转）。
 
-    否则人一走动/转头（颈根整体位移可达 6–9 cm），脖子就和躯干脱节。
+    旧实现对颈根带做 Kabsch：颈根环会绕自身中心随头转，Kabsch 于是得到
+    50–60° 的"身体旋转"，肩膀被带着转。现在只取质心平移。
     """
     driver = _driver()
     base = driver.base_index()
-    yaw = driver.head_matrix(base)  # 仅用于占位，挑一个头转最大的训练帧
-    del yaw
     idx = min(driver.frames - 1, base + 400)
     R, t = driver.body_transform(idx, base=base)
+    assert torch.allclose(R, torch.eye(3), atol=1e-6), "body_transform 不应含旋转"
     band = driver.head_weight < 0.2
-    moved = driver.mesh[base][band].double() @ R.double().T + t.double()
-    err = (moved - driver.mesh[idx][band].double()).norm(dim=1).mean()
-    assert float(err) < 0.01, f"颈根带残差 {float(err):.3f} m"
+    c0 = driver.mesh[base][band].mean(dim=0)
+    c1 = driver.mesh[idx][band].mean(dim=0)
+    err = float((c0.double() + t.double() - c1.double()).norm())
+    assert err < 1e-4, f"质心没对齐：{err:.4f} m"
 
 
 def test_turn_is_cached() -> None:

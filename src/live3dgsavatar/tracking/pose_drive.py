@@ -122,11 +122,12 @@ class PoseDriver:
     # ------------------------------------------------------------ 躯干跟随 --
 
     def body_transform(self, idx: int, base: int | None = None):
-        """`base → idx` 的**身体**刚体变换（不含头转）。
+        """`base → idx` 的**身体**变换：只平移，不旋转。
 
-        用根权重高的颈根带做 Kabsch：头转时这条带几乎不动，所以它反映的是
-        身体/脖根的平移与朝向。静态躯干必须每帧乘这个变换，否则人一走动/转头，
-        脖子就和躯干脱节。
+        颈根带（`head_weight < 0.2`）的质心随身体平移，但**会绕自身中心随头转**；
+        对它做 Kabsch 会把头转（可达 60°+）也当成身体旋转，肩膀就会跟着头转。
+        颈根环近似圆形，绕竖直轴旋转对环形状几乎无影响，所以只取质心平移即可
+        保持脖子与躯干贴合，又不让躯干随头转。
         """
         base_idx = self.base_index() if base is None else int(base)
         key = (base_idx, int(idx))
@@ -134,14 +135,13 @@ class PoseDriver:
         if hit is not None:
             return hit
         band = self.head_weight < 0.2
+        ident = torch.eye(3, dtype=torch.float32)
         if int(idx) == base_idx or not bool(band.any()):
-            ident = (torch.eye(3, dtype=torch.float32),
-                     torch.zeros(3, dtype=torch.float32))
-            self._body[key] = ident
-            return ident
-        R, t = _kabsch(self.mesh[base_idx][band].double(),
-                       self.mesh[int(idx)][band].double())
-        out = (R.float(), t.float())
+            out = (ident, torch.zeros(3, dtype=torch.float32))
+        else:
+            t = (self.mesh[int(idx)][band].mean(dim=0)
+                 - self.mesh[base_idx][band].mean(dim=0)).float()
+            out = (ident, t)
         self._body[key] = out
         return out
 
