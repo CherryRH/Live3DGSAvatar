@@ -50,6 +50,19 @@ bash setup_env.sh
 conda activate live3dgs
 ```
 
+## 肩部网格（躯干层，实验中）
+
+从 FLAME 脖子边界环向下挤出参数化的静态肩部网格，只给高斯提供点位与大致
+形状（衣服/轮廓由训练帧拟合）：
+
+```bash
+python scripts/build_torso.py --subject user1 --preview tmp/torso.png
+```
+
+参数在 `configs/torso.yaml`（圈数、肩宽/胸宽、前后深度、延伸长度、肩峰位置）。
+GUI 里点顶部「网格」按钮，会在渲染图右上角叠加 FLAME + 躯干的线框视图
+（后端 `/api/mesh_view`，按当前帧/头姿即时渲染，可随时关闭）。
+
 ## SyncFix 配置
 
 修复图由仓库外的 [SyncFix](https://syncfix.github.io/) 生成：它需要**单独的

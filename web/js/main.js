@@ -514,3 +514,28 @@ window.addEventListener("beforeunload", () => {
   client?.close();
   mock?.stop();
 });
+
+// ------------------------------------------------------------ 网格视图 --
+// FLAME + 躯干线框，叠在渲染图右上角；按需轮询（后端瞬时渲染一张 PNG）。
+{
+  const meshBtn = document.getElementById("btn-mesh-view");
+  const meshImg = document.getElementById("mesh-view");
+  let meshTimer = null;
+  const refreshMesh = () => {
+    if (meshImg && !meshImg.hidden) {
+      meshImg.src = `/api/mesh_view?t=${Date.now()}`;
+    }
+  };
+  meshBtn?.addEventListener("click", () => {
+    const show = meshImg.hidden;
+    meshImg.hidden = !show;
+    meshBtn.classList.toggle("is-on", show);
+    if (show) {
+      refreshMesh();
+      meshTimer = setInterval(refreshMesh, 600);
+    } else if (meshTimer) {
+      clearInterval(meshTimer);
+      meshTimer = null;
+    }
+  });
+}

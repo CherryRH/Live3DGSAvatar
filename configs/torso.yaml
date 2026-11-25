@@ -1,0 +1,11 @@
+# 肩部/上半身静态网格（仅给高斯提供点位与大致形状；衣服由高斯拟合）
+torso:
+  rings: 5                 # 从脖子环往下挤出的圈数
+  shoulder_width: 0.215    # 肩宽（半宽，米）
+  chest_width: 0.185       # 胸/下缘半宽
+  depth_front: 0.095       # 前胸深度（相对脖子中心，米）
+  depth_back: 0.125        # 后背深度
+  drop: 0.16               # 从脖子底向下延伸多少米
+  shoulder_at: 0.40        # 在总深度的哪个比例到达肩宽（之后向胸宽收）
+  profile: smooth          # smooth / linear：宽度沿深度的过渡
+  cap_bottom: false        # 底部是否封口（高斯渲染不需要）

@@ -87,6 +87,21 @@ main { flex: 1; display: flex; min-height: 0; }
   border-radius: 4px;
   image-rendering: pixelated;   /* 放大时保持像素边界清晰，便于审查 */
 }
+.mesh-view {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  width: 34%;
+  max-width: 260px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #12141a;
+  image-rendering: pixelated;
+  pointer-events: none;
+  z-index: 5;
+}
+.mesh-view[hidden] { display: none; }
+
 .stage-overlay {
   position: absolute;
   inset: 0;

@@ -24,6 +24,7 @@ python scripts/show_recipe.py --name avatar --shell
 | `configs/render.yaml` | 渲染、模型结构默认值 |
 | `configs/train.yaml` | 三入口共用的训练参数 |
 | `configs/model.yaml` | 模型结构参考值 |
+| `configs/torso.yaml` | 肩部网格参数（`build_torso.py` 读取） |
 | `configs/local.example.yaml` | 本机配置模板（入库） |
 | `configs/local.yaml` | 本机覆盖，不提交（缺省回退模板） |
 | `configs/train_<配方>.yaml` | `rgb` / `base` / `avatar` 各自的配方参数 |

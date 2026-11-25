@@ -26,6 +26,19 @@ import torch
 
 from ..config import Config, model_dir, resolve_data_dir, resolve_model_ply
 
+
+def _load_obj_arrays(path: Path):
+    """读 OBJ 的 (verts, faces)，给网格视图用。"""
+    import numpy as np
+
+    V, F = [], []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.startswith("v "):
+            V.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("f "):
+            F.append([int(tok.split("/")[0]) - 1 for tok in line.split()[1:4]])
+    return np.asarray(V, np.float64), np.asarray(F, np.int64)
+
 # ⚠️ 直接从 `..core.types` 导入 `Mesh`。若写成 `import ..core.types as types`
 #    会遮蔽标准库的 `types` 模块，间接依赖随之行为异常且极难排查。
 from ..core.metrics import psnr_pair
@@ -675,6 +688,77 @@ class Session:
         self.peak_memory_mib = max(
             self.peak_memory_mib, torch.cuda.max_memory_allocated() / 2**20)
         return rgb, target, timings
+
+    def mesh_view_png(self) -> bytes:
+        """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
+
+        头转时网格跟着 PoseDriver 走；躯干来自 `datasets/<subject>/torso.obj`，
+        保持静止（世界坐标）。
+        """
+        if not self.ready:
+            raise RuntimeError("会话尚未加载模型")
+        from PIL import Image, ImageDraw
+        import numpy as np
+
+        mesh, _ = self._frame_inputs()
+        if self._view_shifted:
+            driver = self._turn_driver()
+            if driver is not None and self.timeline is not None:
+                try:
+                    turned = driver.turn(int(self.timeline.index),
+                                         float(self.params.yaw),
+                                         float(self.params.pitch))
+                    mesh = turned.mesh.unsqueeze(0).to(self.device)
+                except Exception:
+                    pass
+        V = mesh[0].detach().cpu().numpy().astype(np.float64)
+        faces = self.scene.faces.detach().cpu().numpy()
+
+        K = self.scene.K.detach().cpu().numpy().astype(np.float64)
+        R = self.scene.R.detach().cpu().numpy().astype(np.float64)
+        T = self.scene.T.detach().cpu().numpy().astype(np.float64)
+        cam_center = -R.T @ T
+
+        W, H = int(self.scene.width), int(self.scene.height)
+        img = Image.new("RGB", (W, H), (18, 20, 26))
+        draw = ImageDraw.Draw(img)
+
+        def project(verts):
+            cam = verts @ R.T + T
+            z = cam[:, 2]
+            uv = (cam @ K.T)
+            uv = uv[:, :2] / np.clip(z[:, None], 1e-6, None)
+            return uv, z
+
+        def draw_mesh(verts, f, color, width=1, cull=True):
+            uv, z = project(verts)
+            for face in f:
+                if (z[face] <= 0.01).any():
+                    continue
+                if cull:
+                    v0, v1, v2 = verts[face[0]], verts[face[1]], verts[face[2]]
+                    n = np.cross(v1 - v0, v2 - v0)
+                    c = verts[face].mean(axis=0)
+                    if float(np.dot(n, cam_center - c)) <= 0.0:
+                        continue
+                for i in range(len(face)):
+                    a = uv[face[i]]
+                    b = uv[face[(i + 1) % len(face)]]
+                    draw.line([a[0], a[1], b[0], b[1]], fill=color, width=width)
+
+        body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
+        draw_mesh(V[:5023], body_faces, (110, 150, 190))
+        # 躯干（可选）
+        torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
+        if torso_path.is_file():
+            tv, tf = _load_obj_arrays(torso_path)
+            draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
+        draw.text((8, 6), f"yaw {float(self.params.yaw):+.0f}  pitch {float(self.params.pitch):+.0f}",
+                  fill=(220, 220, 220))
+        import io
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
 
     def _current_index(self) -> int:
         """当前**驱动帧号**：live 模式由取帧线程持有，其余看 timeline。"""

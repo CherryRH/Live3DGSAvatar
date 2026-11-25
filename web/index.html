@@ -25,6 +25,7 @@
     <span>丢帧 <b id="stat-dropped">0</b></span>
     <span>显存 <b id="stat-mem">–</b> MiB</span>
   </div>
+  <button id="btn-mesh-view" class="icon" title="网格视图（FLAME + 躯干）">网格</button>
   <button id="btn-settings" class="icon topbar__gear" aria-expanded="false"
           title="设置">⚙</button>
 </header>
@@ -36,6 +37,7 @@
            开启对比时给 .stage 加 is-compare，用 CSS 改布局。 -->
       <canvas id="canvas-target" width="512" height="512" hidden></canvas>
       <canvas id="canvas" width="512" height="512"></canvas>
+      <img id="mesh-view" class="mesh-view" alt="网格视图" hidden>
       <div class="stage-overlay" id="overlay">
         <p id="overlay-text">等待连接…</p>
       </div>
