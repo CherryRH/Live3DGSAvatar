@@ -63,6 +63,19 @@ python scripts/build_torso.py --subject user1 --preview tmp/torso.png
 GUI 里点顶部「网格」按钮，会在渲染图右上角叠加 FLAME + 躯干的线框视图
 （后端 `/api/mesh_view`，按当前帧/头姿即时渲染，可随时关闭）。
 
+## 颈椎旋转修正（实验中）
+
+RDF 的 `x` 分段是 `[exp100][global3][neck3][jaw3][eye_l3][eye_r3][trans3]`，
+其 global 用 FLAME LBS 旋转整头（颈根环也跟着转），与真实 GT 的"颈椎蒙皮"
+（颈根/肩膀不动）不一致。可以把 global 当作头部旋转，用头骨权重重新蒙皮：
+
+```bash
+python scripts/rebake_cervical.py --subject user1 --out tmp/user1_cervical  # 先核对
+python scripts/rebake_cervical.py --subject user1                          # 覆盖前先备份
+```
+
+第 200 帧验证：颈根带旋转 62° → 6.4°，头骨仍 71.6°。重烘焙后需要重训模型。
+
 ## SyncFix 配置
 
 修复图由仓库外的 [SyncFix](https://syncfix.github.io/) 生成：它需要**单独的
