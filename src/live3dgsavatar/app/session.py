@@ -757,23 +757,26 @@ class Session:
 
         body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
         draw_mesh(V[:5023], body_faces, (110, 150, 190))
-        # 躯干（可选）：base 帧构建。颈椎蒙皮后颈根几乎不转，默认只做平移；
-        # torso=static 完全不跟随，torso=off 隐藏。
+        # 躯干（可选）：base 帧构建，整块跟随颈根环的刚体变换（含少量旋转）。
+        # 不屏蔽颈根旋转：领口与脖子始终同姿态，不会出现几度的撕裂。
         torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
         if torso_path.is_file() and torso != "off":
             tv, tf = _load_obj_arrays(torso_path)
-            if torso == "trans":
+            if torso != "static":
                 meta_path = torso_path.with_name("torso_meta.json")
                 driver = self._turn_driver()
                 if meta_path.is_file() and driver is not None:
                     try:
                         import json as _json
+                        from live3dgsavatar.tracking.pose_drive import _kabsch
                         _m = _json.loads(meta_path.read_text())
                         ring_idx = _m["neck_ring_indices"]
                         base = int(_m["frame"])
-                        t = (driver.mesh[fidx][ring_idx].mean(0)
-                             - driver.mesh[base][ring_idx].mean(0))
-                        tv = tv + t.detach().cpu().numpy().astype(np.float64)
+                        base_ring = driver.mesh[base][ring_idx].double()
+                        cur_ring = driver.mesh[fidx][ring_idx].double()
+                        Rb, tb = _kabsch(base_ring, cur_ring)
+                        Rn = Rb.numpy(); tn = tb.numpy()
+                        tv = tv @ Rn.T + tn
                     except Exception:
                         pass
             draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)

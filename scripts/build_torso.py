@@ -137,11 +137,11 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
             fz = neck_fz + (dfront - neck_fz) * u
             bz = neck_bz + (dback - neck_bz) * u
         else:
+            # 到达肩宽后**保持宽度**（GT 里大臂甚至比肩更宽），不再向下收
             u = (s - shoulder_at) / max(1e-6, 1.0 - shoulder_at)
-            u = u * u * (3 - 2 * u) if profile == "smooth" else u
-            hx = shoulder + (chest - shoulder) * u
-            fz = dfront * (1.0 - 0.15 * u)
-            bz = dback * (1.0 - 0.10 * u)
+            hx = shoulder
+            fz = dfront
+            bz = dback
         ring_k = np.empty_like(P)
         for i in range(n):
             ca, sa = np.cos(ang[i]), np.sin(ang[i])
