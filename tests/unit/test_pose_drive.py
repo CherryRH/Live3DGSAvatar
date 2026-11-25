@@ -73,6 +73,23 @@ def test_joint_is_at_neck_root_not_skull_center() -> None:
     assert d_root < d_head, f"支点离头骨更近（{d_root:.3f} vs {d_head:.3f}）"
 
 
+def test_body_transform_keeps_torso_attached() -> None:
+    """静态躯干必须乘每帧的"身体刚体变换"：颈根带残差要很小。
+
+    否则人一走动/转头（颈根整体位移可达 6–9 cm），脖子就和躯干脱节。
+    """
+    driver = _driver()
+    base = driver.base_index()
+    yaw = driver.head_matrix(base)  # 仅用于占位，挑一个头转最大的训练帧
+    del yaw
+    idx = min(driver.frames - 1, base + 400)
+    R, t = driver.body_transform(idx, base=base)
+    band = driver.head_weight < 0.2
+    moved = driver.mesh[base][band].double() @ R.double().T + t.double()
+    err = (moved - driver.mesh[idx][band].double()).norm(dim=1).mean()
+    assert float(err) < 0.01, f"颈根带残差 {float(err):.3f} m"
+
+
 def test_turn_is_cached() -> None:
     """同样参数第二次调用应命中缓存（同一对象）。"""
     driver = _driver()

@@ -690,7 +690,8 @@ class Session:
         return rgb, target, timings
 
     def mesh_view_png(self, yaw: float | None = None,
-                      pitch: float | None = None) -> bytes:
+                      pitch: float | None = None,
+                      frame: int | None = None) -> bytes:
         """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
 
         头转时网格跟着 PoseDriver 走；躯干来自 `datasets/<subject>/torso.obj`，
@@ -701,14 +702,20 @@ class Session:
         from PIL import Image, ImageDraw
         import numpy as np
 
-        mesh, _ = self._frame_inputs()
+        driver0 = self._turn_driver()
+        fidx = (int(frame) if frame is not None
+                else int(self.timeline.index if self.timeline is not None else 0))
+        if frame is not None and driver0 is not None:
+            mesh = driver0.mesh[fidx].unsqueeze(0).to(self.device)
+        else:
+            mesh, _ = self._frame_inputs()
         vy = float(self.params.yaw if yaw is None else yaw)
         vp = float(self.params.pitch if pitch is None else pitch)
         if abs(vy) > 1e-6 or abs(vp) > 1e-6 or self._view_shifted:
             driver = self._turn_driver()
             if driver is not None and self.timeline is not None:
                 try:
-                    turned = driver.turn(int(self.timeline.index), vy, vp)
+                    turned = driver.turn(fidx, vy, vp)
                     mesh = turned.mesh.unsqueeze(0).to(self.device)
                 except Exception:
                     pass
@@ -749,10 +756,27 @@ class Session:
 
         body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
         draw_mesh(V[:5023], body_faces, (110, 150, 190))
-        # 躯干（可选）
+        # 躯干（可选）：网格按 base 帧构建，这里乘"身体刚体变换"跟到当前帧
         torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
         if torso_path.is_file():
             tv, tf = _load_obj_arrays(torso_path)
+            meta_path = torso_path.with_name("torso_meta.json")
+            base_frame = None
+            if meta_path.is_file():
+                try:
+                    import json
+                    base_frame = int(json.loads(meta_path.read_text())["frame"])
+                except Exception:
+                    base_frame = None
+            driver = self._turn_driver()
+            if driver is not None and base_frame is not None:
+                try:
+                    Rb, tb = driver.body_transform(fidx, base=base_frame)
+                    Rn = Rb.detach().cpu().numpy().astype(np.float64)
+                    tn = tb.detach().cpu().numpy().astype(np.float64)
+                    tv = tv @ Rn.T + tn
+                except Exception:
+                    pass
             draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
         draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}",
                   fill=(220, 220, 220))

@@ -97,6 +97,7 @@ class PoseDriver:
                 self._x = self._identity = None   # 帧数对不上就退回几何兜底
 
         self._joint: dict[int, torch.Tensor] = {}
+        self._body: dict[tuple[int, int], tuple[torch.Tensor, torch.Tensor]] = {}
         self._cache: dict[tuple[int, float, float], TurnedFrame] = {}
 
     # ------------------------------------------------------------ 基础 --
@@ -117,6 +118,32 @@ class PoseDriver:
         """该帧的头姿（烘焙驱动里的 `[100:106]` rot6d，与训练同一口径）。"""
         return torch.from_numpy(
             rot6d_to_matrix(self.weight[idx:idx + 1, 100:106].numpy())[0]).float()
+
+    # ------------------------------------------------------------ 躯干跟随 --
+
+    def body_transform(self, idx: int, base: int | None = None):
+        """`base → idx` 的**身体**刚体变换（不含头转）。
+
+        用根权重高的颈根带做 Kabsch：头转时这条带几乎不动，所以它反映的是
+        身体/脖根的平移与朝向。静态躯干必须每帧乘这个变换，否则人一走动/转头，
+        脖子就和躯干脱节。
+        """
+        base_idx = self.base_index() if base is None else int(base)
+        key = (base_idx, int(idx))
+        hit = self._body.get(key)
+        if hit is not None:
+            return hit
+        band = self.head_weight < 0.2
+        if int(idx) == base_idx or not bool(band.any()):
+            ident = (torch.eye(3, dtype=torch.float32),
+                     torch.zeros(3, dtype=torch.float32))
+            self._body[key] = ident
+            return ident
+        R, t = _kabsch(self.mesh[base_idx][band].double(),
+                       self.mesh[int(idx)][band].double())
+        out = (R.float(), t.float())
+        self._body[key] = out
+        return out
 
     # ------------------------------------------------------------ 颈关节 --
 
