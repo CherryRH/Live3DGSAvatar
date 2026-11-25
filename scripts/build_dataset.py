@@ -228,6 +228,15 @@ def build(*, source: Path, out_dir: Path, flame_dir: Path,
         names=np.array(names),
     )
 
+    # RDF 来源：把 global 整头旋转转成颈椎蒙皮（颈根不转、头骨转）
+    if schema == "rdf":
+        import shutil as _shutil
+        from live3dgsavatar.tracking.cervical import cervicalize_dir
+        raw = out_dir / "rdf_tracking.npz"
+        if not raw.is_file():
+            _shutil.copyfile(dump_path, raw)
+        cervicalize_dir(out_dir)
+
     # 命名自检：必须是 `00000.png …` 且与帧数一致，否则下游会按字典序错位
     expected = {f"{i:05d}.png" for i in range(len(names))}
     actual = {p.name for p in images_out.glob("*.png")}

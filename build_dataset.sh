@@ -125,6 +125,7 @@ if [[ -n "$VIDEO" ]]; then
 fi
 
 # ------------------------------------------------------------- RDF 跟踪 --
+IMAGES_DIR="${SOURCE}/images"
 if [[ -f "$SOURCE/render_inputs.npz" || -f "$SOURCE/rdf.npz" ]]; then
   info "已有跟踪结果，跳过 RDF"
 else
