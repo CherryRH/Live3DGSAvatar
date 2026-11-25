@@ -691,7 +691,8 @@ class Session:
 
     def mesh_view_png(self, yaw: float | None = None,
                       pitch: float | None = None,
-                      frame: int | None = None) -> bytes:
+                      frame: int | None = None,
+                      torso: str = "trans") -> bytes:
         """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
 
         头转时网格跟着 PoseDriver 走；躯干来自 `datasets/<subject>/torso.obj`，
@@ -756,44 +757,25 @@ class Session:
 
         body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
         draw_mesh(V[:5023], body_faces, (110, 150, 190))
-        # 躯干（可选）：网格按 base 帧构建。逐圈混合：
-        #   第 0 圈（领口）跟随当前帧脖子环（含头转），往下逐圈回到静态，
-        #   所有圈叠加身体平移。这样领口永远贴合、肩膀又不会跟着头转。
+        # 躯干（可选）：base 帧构建。颈椎蒙皮后颈根几乎不转，默认只做平移；
+        # torso=static 完全不跟随，torso=off 隐藏。
         torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
-        if torso_path.is_file():
+        if torso_path.is_file() and torso != "off":
             tv, tf = _load_obj_arrays(torso_path)
-            meta_path = torso_path.with_name("torso_meta.json")
-            base_frame = n_neck = rings = None
-            if meta_path.is_file():
-                try:
-                    import json
-                    _m = json.loads(meta_path.read_text())
-                    base_frame = int(_m["frame"])
-                    n_neck = int(_m["n_neck"])
-                    rings = int(_m["rings"])
-                except Exception:
-                    base_frame = n_neck = rings = None
-            driver = self._turn_driver()
-            if (driver is not None and base_frame is not None
-                    and n_neck and rings):
-                try:
-                    from live3dgsavatar.tracking.pose_drive import _kabsch
-                    import json as _json
-                    top = torch.from_numpy(tv[:n_neck]).double()
-                    ring_idx = _json.loads(
-                        meta_path.read_text())["neck_ring_indices"]
-                    cur = driver.mesh[fidx][ring_idx].double()
-                    c0, c1 = top.mean(0), cur.mean(0)
-                    Rb, _t = _kabsch(top, cur)
-                    Rn = Rb.numpy()
-                    body = (c1 - c0).numpy()
-                    ring_of = np.repeat(np.arange(rings + 1), n_neck)
-                    w_ring = np.clip(1.0 - ring_of.astype(np.float64) / 2.0, 0.0, 1.0)
-                    tv = tv + body[None, :]
-                    rot = (tv - c0.numpy()) @ Rn.T + c1.numpy()
-                    tv = tv + w_ring[:, None] * (rot - tv)
-                except Exception:
-                    pass
+            if torso == "trans":
+                meta_path = torso_path.with_name("torso_meta.json")
+                driver = self._turn_driver()
+                if meta_path.is_file() and driver is not None:
+                    try:
+                        import json as _json
+                        _m = _json.loads(meta_path.read_text())
+                        ring_idx = _m["neck_ring_indices"]
+                        base = int(_m["frame"])
+                        t = (driver.mesh[fidx][ring_idx].mean(0)
+                             - driver.mesh[base][ring_idx].mean(0))
+                        tv = tv + t.detach().cpu().numpy().astype(np.float64)
+                    except Exception:
+                        pass
             draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
         draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}",
                   fill=(220, 220, 220))
