@@ -56,6 +56,23 @@ def test_turn_rotates_head_not_neck_base() -> None:
     assert float(moved[root].mean()) < 0.02      # 颈根最多 2 cm
 
 
+def test_joint_is_at_neck_root_not_skull_center() -> None:
+    """头转支点必须在颈根，而不是颅骨中心（否则整头公转、与躯干脱节）。
+
+    不用绝对坐标：比较 `J` 到"根权重带"和"头骨带"质心的距离即可。
+    """
+    driver = _driver()
+    idx = driver.base_index()
+    mesh = driver.mesh[idx]
+    w = driver.head_weight
+    J = driver.joint(idx)
+    root_c = mesh[w < 0.2].mean(dim=0)
+    head_c = mesh[w > 0.99].mean(dim=0)
+    d_root = float((J - root_c).norm())
+    d_head = float((J - head_c).norm())
+    assert d_root < d_head, f"支点离头骨更近（{d_root:.3f} vs {d_head:.3f}）"
+
+
 def test_turn_is_cached() -> None:
     """同样参数第二次调用应命中缓存（同一对象）。"""
     driver = _driver()
