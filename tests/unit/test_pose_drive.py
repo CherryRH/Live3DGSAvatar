@@ -41,37 +41,25 @@ def test_turn_zero_is_identity() -> None:
             f"frame {idx}: turn(0) 不应改驱动参数"
 
 
-def test_turn_rotates_head_not_neck_base() -> None:
-    """大角度：头骨顶点明显移动，根权重高的颈根几乎不动。"""
-    driver = _driver()
-    with np.load(DATASET / "render_inputs.npz", allow_pickle=True) as d:
-        mesh = np.asarray(d["mesh"], dtype=np.float32)
-    idx = driver.base_index()
-    turned = driver.turn(idx, 60.0, 0.0)
-    moved = (turned.mesh - mesh[idx]).norm(dim=-1)
-    w = driver.head_weight
-    head = w > 0.99
-    root = w < 0.2
-    assert bool(head.any()) and bool(root.any())
-    assert float(moved[head].mean()) > 0.03      # 头骨至少 3 cm
-    assert float(moved[root].mean()) < 0.02      # 颈根最多 2 cm
+def test_turn_rotates_whole_head_about_neck_root() -> None:
+    """头转与 RDF/烘焙数据一致：整头绕颈根刚性旋转。
 
-
-def test_joint_is_at_neck_root_not_skull_center() -> None:
-    """头转支点必须在颈根，而不是颅骨中心（否则整头公转、与躯干脱节）。
-
-    不用绝对坐标：比较 `J` 到"根权重带"和"头骨带"质心的距离即可。
+    - 颈根带的**质心**几乎不动（支点在脖子底，不是颅骨中心）；
+    - 头骨顶点明显移动；
+    - 不再用 1-root 权重混合（否则颈根带不动、脖子中段扭一圈，和数据不一致）。
     """
     driver = _driver()
     idx = driver.base_index()
     mesh = driver.mesh[idx]
+    turned = driver.turn(idx, 60.0, 0.0)
     w = driver.head_weight
-    J = driver.joint(idx)
-    root_c = mesh[w < 0.2].mean(dim=0)
-    head_c = mesh[w > 0.99].mean(dim=0)
-    d_root = float((J - root_c).norm())
-    d_head = float((J - head_c).norm())
-    assert d_root < d_head, f"支点离头骨更近（{d_root:.3f} vs {d_head:.3f}）"
+    root = w < 0.2
+    head = w > 0.99
+    root_move = float((turned.mesh[root].mean(dim=0)
+                       - mesh[root].mean(dim=0)).norm())
+    head_move = float((turned.mesh[head] - mesh[head]).norm(dim=-1).mean())
+    assert root_move < 0.04, f"颈根质心移动 {root_move:.3f} m"
+    assert head_move > 0.03, f"头骨移动 {head_move:.3f} m"
 
 
 def test_body_transform_is_translation_not_head_yaw() -> None:

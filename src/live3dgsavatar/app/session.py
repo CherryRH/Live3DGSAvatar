@@ -756,25 +756,42 @@ class Session:
 
         body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
         draw_mesh(V[:5023], body_faces, (110, 150, 190))
-        # 躯干（可选）：网格按 base 帧构建，这里乘"身体刚体变换"跟到当前帧
+        # 躯干（可选）：网格按 base 帧构建。逐圈混合：
+        #   第 0 圈（领口）跟随当前帧脖子环（含头转），往下逐圈回到静态，
+        #   所有圈叠加身体平移。这样领口永远贴合、肩膀又不会跟着头转。
         torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
         if torso_path.is_file():
             tv, tf = _load_obj_arrays(torso_path)
             meta_path = torso_path.with_name("torso_meta.json")
-            base_frame = None
+            base_frame = n_neck = rings = None
             if meta_path.is_file():
                 try:
                     import json
-                    base_frame = int(json.loads(meta_path.read_text())["frame"])
+                    _m = json.loads(meta_path.read_text())
+                    base_frame = int(_m["frame"])
+                    n_neck = int(_m["n_neck"])
+                    rings = int(_m["rings"])
                 except Exception:
-                    base_frame = None
+                    base_frame = n_neck = rings = None
             driver = self._turn_driver()
-            if driver is not None and base_frame is not None:
+            if (driver is not None and base_frame is not None
+                    and n_neck and rings):
                 try:
-                    Rb, tb = driver.body_transform(fidx, base=base_frame)
-                    Rn = Rb.detach().cpu().numpy().astype(np.float64)
-                    tn = tb.detach().cpu().numpy().astype(np.float64)
-                    tv = tv @ Rn.T + tn
+                    from live3dgsavatar.tracking.pose_drive import _kabsch
+                    import json as _json
+                    top = torch.from_numpy(tv[:n_neck]).double()
+                    ring_idx = _json.loads(
+                        meta_path.read_text())["neck_ring_indices"]
+                    cur = driver.mesh[fidx][ring_idx].double()
+                    c0, c1 = top.mean(0), cur.mean(0)
+                    Rb, _t = _kabsch(top, cur)
+                    Rn = Rb.numpy()
+                    body = (c1 - c0).numpy()
+                    ring_of = np.repeat(np.arange(rings + 1), n_neck)
+                    w_ring = np.clip(1.0 - ring_of.astype(np.float64) / 2.0, 0.0, 1.0)
+                    tv = tv + body[None, :]
+                    rot = (tv - c0.numpy()) @ Rn.T + c1.numpy()
+                    tv = tv + w_ring[:, None] * (rot - tv)
                 except Exception:
                     pass
             draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)

@@ -209,14 +209,16 @@ class PoseDriver:
         D = ((rotation_x(float(dpitch)) @ rotation_y(float(dyaw)))[:3, :3]
              .double())
         v = self.mesh[int(idx)].double()
-        w = self.head_weight.double().unsqueeze(1)
         weight = self.weight[int(idx)].clone()
         if bool(torch.allclose(D, torch.eye(3, dtype=D.dtype))):
             verts = v                                   # 恒等：逐位不动
             head = self.head_matrix(int(idx))
         else:
             J = self.joint(int(idx)).double()
-            verts = v + w * ((D @ (v - J).T).T + J - v)
+            # 与 RDF/烘焙数据一致：整头绕颈根**刚性**旋转（global 语义）。
+            # 不要用 1-root 权重做混合——那会让颈根带不动、脖子中段扭一圈，
+            # 与数据里"global 旋转整头"的行为不一致（评审发现的差异）。
+            verts = (D @ (v - J).T).T + J
             head = (D @ self.head_matrix(int(idx)).double()).float()
             weight[100:106] = torch.from_numpy(
                 matrix_to_rot6d(head.float()).numpy()).float()
