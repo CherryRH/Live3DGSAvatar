@@ -171,3 +171,8 @@ python scripts/render_test.py --subject bala --dataset bala \
    LPIPS@3500 不可混排）；
 3. `--no-lpips` 现在**真的**跳过 LPIPS（此前只改 warning，报告里 `lpips: false`
    却仍有数值）。
+
+## 无 GT 的大角度质量
+
+留出集几乎只有正脸，PSNR/SSIM/LPIPS 看不到"超出覆盖范围就崩"。无 GT 的大角度
+综合分、有效覆盖角与各子项定义见 [`LARGE_ANGLE_QUALITY.md`](LARGE_ANGLE_QUALITY.md)。
