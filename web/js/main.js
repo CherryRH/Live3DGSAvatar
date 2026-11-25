@@ -17,7 +17,6 @@ import { RenderClient } from "./client.js";
 import { MockSource } from "./mock.js";
 import { FrameView } from "./view.js";
 import { Controls } from "./controls.js";
-import { SettingsPanel } from "./settings.js";
 import { FpsMeter } from "./fps.js";
 import { BUILD_TAG } from "./protocol.js";
 
@@ -146,29 +145,6 @@ function updateStats(status) {
     controls.applyPlayback({ frame: status.frame, playing: status.playing });
   }
 }
-
-// -------------------------------------------------------------- 设置浮窗 --
-
-// 面板自己按后端下发的 schema 渲染控件；这里只负责"应用之后同步右侧快捷控件"。
-// 两处都能改渲染参数（例如背景色），保存后必须让快捷控件跟上，
-// 否则界面会显示旧值 —— 而实际渲染已经用了新值。
-const settings = new SettingsPanel(document, {
-  onApplied(body) {
-    // `render` 是渲染参数的权威值（与 /api/state 同构）。
-    // 目前右侧面板不再镜像这些参数，保留这条同步是为了将来加控件时不必再想一遍。
-    if (body?.render) controls.applyState({ render: body.render });
-    // 路径类设置（尤其数据集根目录）改完后，下拉框里的内容可能已经变了。
-    // 这里直接重扫，用户不必再去点「刷新列表」。
-    const applied = body?.applied ?? [];
-    if (applied.some((k) => k.startsWith("paths."))) {
-      refreshModels();
-      refreshDatasets().then(() => setStatusNote("路径已更新，数据集列表已重新扫描"));
-    }
-  },
-  onError(err) {
-    console.warn("[main] 设置面板不可用：", err.message);
-  },
-});
 
 // ------------------------------------------------------------------ 控件 --
 
@@ -538,4 +514,60 @@ window.addEventListener("beforeunload", () => {
       meshTimer = null;
     }
   });
+}
+
+
+// -------------------------------------------------------- 运行时参数 --
+// 仅本次运行生效：POST /api/settings 只在内存里改，不写任何文件。
+{
+  const KEYS = {
+    "rt-fps": "render.target_fps",
+    "rt-scale": "render.scale",
+    "rt-quality": "render.encode_quality",
+    "rt-scaling": "render.scaling_modifier",
+  };
+  const status = document.getElementById("rt-status");
+  const inputs = {
+    "rt-fps": document.getElementById("rt-fps"),
+    "rt-scale": document.getElementById("rt-scale"),
+    "rt-quality": document.getElementById("rt-quality"),
+    "rt-scaling": document.getElementById("rt-scaling"),
+  };
+  const note = (text, isError = false) => {
+    if (!status) return;
+    status.textContent = text;
+    status.classList.toggle("is-error", Boolean(isError));
+  };
+
+  fetch("/api/settings")
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((body) => {
+      const values = new Map((body.fields ?? []).map((f) => [f.key, f.value]));
+      for (const [id, key] of Object.entries(KEYS)) {
+        if (inputs[id] && values.has(key)) inputs[id].value = values.get(key);
+      }
+    })
+    .catch(() => note("读取运行时参数失败", true));
+
+  for (const [id, key] of Object.entries(KEYS)) {
+    const input = inputs[id];
+    if (!input) continue;
+    input.addEventListener("change", async () => {
+      const value = Number(input.value);
+      if (!Number.isFinite(value)) return;
+      try {
+        const resp = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ patch: { [key]: value } }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(body.detail ?? `HTTP ${resp.status}`);
+        if (body.render) controls.applyState({ render: body.render });
+        note("已应用（仅本次运行）");
+      } catch (err) {
+        note(`应用失败：${err.message}`, true);
+      }
+    });
+  }
 }

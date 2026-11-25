@@ -689,7 +689,8 @@ class Session:
             self.peak_memory_mib, torch.cuda.max_memory_allocated() / 2**20)
         return rgb, target, timings
 
-    def mesh_view_png(self) -> bytes:
+    def mesh_view_png(self, yaw: float | None = None,
+                      pitch: float | None = None) -> bytes:
         """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
 
         头转时网格跟着 PoseDriver 走；躯干来自 `datasets/<subject>/torso.obj`，
@@ -701,13 +702,13 @@ class Session:
         import numpy as np
 
         mesh, _ = self._frame_inputs()
-        if self._view_shifted:
+        vy = float(self.params.yaw if yaw is None else yaw)
+        vp = float(self.params.pitch if pitch is None else pitch)
+        if abs(vy) > 1e-6 or abs(vp) > 1e-6 or self._view_shifted:
             driver = self._turn_driver()
             if driver is not None and self.timeline is not None:
                 try:
-                    turned = driver.turn(int(self.timeline.index),
-                                         float(self.params.yaw),
-                                         float(self.params.pitch))
+                    turned = driver.turn(int(self.timeline.index), vy, vp)
                     mesh = turned.mesh.unsqueeze(0).to(self.device)
                 except Exception:
                     pass
@@ -753,7 +754,7 @@ class Session:
         if torso_path.is_file():
             tv, tf = _load_obj_arrays(torso_path)
             draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
-        draw.text((8, 6), f"yaw {float(self.params.yaw):+.0f}  pitch {float(self.params.pitch):+.0f}",
+        draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}",
                   fill=(220, 220, 220))
         import io
         buf = io.BytesIO()

@@ -137,8 +137,10 @@ class PoseDriver:
         """用 RDF 的 identity/exp 算颈关节，再用刚体映射落到数据集坐标。"""
         try:
             p = split_pose(self._x[idx:idx + 1])
+            # 关节 0 是**颈根**（头转的旋转中心）；关节 1 是颅骨中心。
+            # 用 [1] 会让整个头绕颅骨中心公转，脖子底部被甩离躯干（评审发现的脱节）。
             neck_j = self.flame.joints(
-                self._identity[None], self._x[idx:idx + 1, :100])[0][1]
+                self._identity[None], self._x[idx:idx + 1, :100])[0][0]
             head = (rotvec_to_matrix(p["global"])
                     @ rotvec_to_matrix(p["neck"]))[0]
             jaw = rotvec_to_matrix(p["jaw"]).double()
