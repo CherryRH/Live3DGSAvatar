@@ -262,10 +262,23 @@ def main(argv=None) -> int:
         # 当前数据集的脖子环（重新检测）
         loops = boundary_loops(F)
         neck = min(loops, key=lambda lp: float(np.asarray(V)[lp, 1].mean()))
-        subj_ring = np.asarray([V[i] for i in neck])
-        R, t = _kabsch(torch.from_numpy(tV[:n]), torch.from_numpy(subj_ring))
+        # 模板顶点是按方位角排序的；数据集环也必须同样排序，
+        # 否则 Kabsch 的对应关系错乱，躯干会整体歪掉。
+        subj = np.asarray(V)[neck]
+        c = subj.mean(axis=0)
+        ang = np.arctan2(subj[:, 2] - c[2], subj[:, 0] - c[0])
+        order = np.argsort(ang)
+        subj = subj[order]
+        neck = [neck[i] for i in order]
+        R, t = _kabsch(torch.from_numpy(tV[:n]), torch.from_numpy(subj))
         verts = (torch.from_numpy(tV).double() @ R.double().T + t.double()).numpy()
         faces = tF
+        # neck_ring_indices 必须指向**当前数据集**的环，而不是模板的下标
+        meta = dict(meta)
+        meta["frame"] = int(frame)
+        meta["neck_ring_indices"] = [int(i) for i in neck]
+        meta["n_neck"] = int(n)
+        meta["neck_center"] = [float(x) for x in c]
         print(f"使用共用模板 data/torso_template.obj（对齐 {n} 点脖子环）")
     else:
         verts, faces, meta = build_torso(V, F, cfg, args.preview)
