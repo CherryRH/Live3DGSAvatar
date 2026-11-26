@@ -848,14 +848,19 @@ def main(argv: list[str] | None = None) -> int:
                 if _k not in _seen:
                     _seen.add(_k); _edges.append(_k)
         _elen = float(np.median([np.linalg.norm(_V[a] - _V[b]) for a, b in _edges]))
+        _rng = np.random.default_rng(0)
+        _tri = _V[_F]
+        _rand = (_tri[:, 0] * 0.5 + _tri[:, 1] * 0.3 + _tri[:, 2] * 0.2
+                 + _rng.normal(scale=0.15, size=_tri[:, 0].shape).astype(np.float32))
         _pts = [_V]
         _pts.append(_V[_F].mean(axis=1))                       # 面心
         _pts.append((_V[_F[:, 0]] + _V[_F[:, 1]]) / 2.0)       # 边中点
         _pts.append((_V[_F[:, 1]] + _V[_F[:, 2]]) / 2.0)
+        _pts.append(_rand)                                     # 面内随机点
         _all = np.concatenate(_pts, axis=0).astype(np.float32)
         body = {
             "xyz": torch.nn.Parameter(torch.from_numpy(_all).to(device)),
-            "scaling": torch.nn.Parameter(torch.full((len(_all), 3), _elen * 0.6, device=device)),
+            "scaling": torch.nn.Parameter(torch.full((len(_all), 3), _elen * 0.35, device=device)),
             "rotation": torch.nn.Parameter(torch.tensor([1.0, 0, 0, 0], device=device).repeat(len(_all), 1)),
             "opacity": torch.nn.Parameter(torch.full((len(_all), 1), -1.0, device=device)),
             "f_dc": torch.nn.Parameter(torch.full((len(_all), 1, 3), 0.4, device=device)),
