@@ -96,6 +96,29 @@ class _LayeredAvatar:
     def __getattr__(self, name):
         return getattr(self.head, name)
 
+    def body_gaussians(self, mesh):
+        from live3dgsavatar.core.types import GaussianSet
+        from live3dgsavatar.tracking.pose_drive import _kabsch
+        import torch
+
+        m = mesh.verts.detach() if hasattr(mesh, "verts") else mesh.detach()
+        ring = self.body["ring"]
+        bbase = self.body["base_ring"].float()
+        outs = []
+        for i in range(m.shape[0]):
+            cur = m[i][ring].float()
+            R, t = _kabsch(bbase.double(), cur.double())
+            outs.append(self.body["xyz"] @ R.T.float() + t.float())
+        xyz = torch.stack(outs)
+        b = self.body
+        return GaussianSet(
+            xyz=xyz,
+            rotation=b["rotation"].unsqueeze(0).expand(xyz.shape[0], -1, -1),
+            scaling=b["scaling"].abs().unsqueeze(0).expand(xyz.shape[0], -1, -1),
+            opacity=b["opacity"].sigmoid().unsqueeze(0).expand(xyz.shape[0], -1, -1),
+            color=b["f_dc"].unsqueeze(0).expand(xyz.shape[0], -1, -1, -1),
+            space="world")
+
     def deform(self, mesh, weight):
         import torch
         from live3dgsavatar.core.types import GaussianSet
@@ -1093,8 +1116,16 @@ def main(argv: list[str] | None = None) -> int:
                 out.nv_hole_loss = alpha_hole_loss(
                     out_nv.alpha, supported_nv.unsqueeze(0).unsqueeze(0))
             if nv_spill > 0:
+                support_nv = surface_nv
+                if body is not None:
+                    # 躯干表面也算"支撑面"：衣服不是溢出
+                    body_gs = render_avatar.body_gaussians(mesh_nv)
+                    body_out = render_gaussians(
+                        body_gs, rasterizer, cam_nv,
+                        torch.zeros(1, 3, 1, 1, device=device))
+                    support_nv = support_nv | (body_out.alpha[0, 0] > 0.5)
                 out.nv_spill_loss = surface_spill_loss(
-                    out_nv.alpha, surface_nv.unsqueeze(0).unsqueeze(0),
+                    out_nv.alpha, support_nv.unsqueeze(0).unsqueeze(0),
                     margin=nv_margin, alpha_min=nv_alpha_min,
                     alpha_max=nv_alpha_max)
 
