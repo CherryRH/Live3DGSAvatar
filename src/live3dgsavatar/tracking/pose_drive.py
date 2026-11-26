@@ -41,7 +41,7 @@ def _kabsch(A: torch.Tensor, B: torch.Tensor) -> tuple[torch.Tensor, torch.Tenso
     H = (A - ca).T @ (B - cb)
     U, _, Vt = torch.linalg.svd(H)
     d = torch.sign(torch.linalg.det(Vt.T @ U.T))
-    R = Vt.T @ torch.diag(torch.tensor([1.0, 1.0, d], dtype=A.dtype)) @ U.T
+    R = Vt.T @ torch.diag(torch.tensor([1.0, 1.0, d], dtype=A.dtype, device=A.device)) @ U.T
     return R, cb - R @ ca
 
 
