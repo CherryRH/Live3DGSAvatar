@@ -103,6 +103,14 @@ class _LayeredAvatar:
 
         gs = self.head.deform(mesh, weight)
         m = mesh.verts.detach()
+        # 简单硬分区：颈线以下的头层高斯直接关掉（体层负责衣服区）。
+        # 用世界 y + 颈根环中心，避免转头/平移时被带动；留 2 cm 余量给脖颈。
+        ring0 = self.body["ring"]
+        y_cut = m[:, ring0, 1].mean(dim=1) - 0.02
+        below = gs.xyz[:, :, 1] < y_cut[:, None]
+        opacity = gs.opacity * (~below).unsqueeze(-1).float()
+        gs = type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+                      opacity=opacity, color=gs.color, space=gs.space)
         ring = self.body["ring"]
         bbase = self.body["base_ring"].float()
         outs = []
