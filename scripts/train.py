@@ -103,14 +103,6 @@ class _LayeredAvatar:
 
         gs = self.head.deform(mesh, weight)
         m = mesh.verts.detach()
-        # 简单硬分区：颈线以下的头层高斯直接关掉（体层负责衣服区）。
-        # 用世界 y + 颈根环中心，避免转头/平移时被带动；留 2 cm 余量给脖颈。
-        ring0 = self.body["ring"]
-        y_cut = m[:, ring0, 1].mean(dim=1) - 0.02
-        below = gs.xyz[:, :, 1] < y_cut[:, None]
-        opacity = gs.opacity * (~below).unsqueeze(-1).float()
-        gs = type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
-                      opacity=opacity, color=gs.color, space=gs.space)
         ring = self.body["ring"]
         bbase = self.body["base_ring"].float()
         outs = []
@@ -821,13 +813,29 @@ def main(argv: list[str] | None = None) -> int:
         for _line in (data_dir / "torso.obj").read_text().splitlines():
             if _line.startswith("v "):
                 _V.append([float(x) for x in _line.split()[1:4]])
+            elif _line.startswith("f "):
+                _F.append([int(tok.split("/")[0]) - 1 for tok in _line.split()[1:4]])
         _V = np.asarray(_V, np.float32)
+        _F = np.asarray(_F, np.int64)
+        _edges = []
+        _seen = set()
+        for _f in _F:
+            for _a, _b in ((_f[0], _f[1]), (_f[1], _f[2]), (_f[2], _f[0])):
+                _k = tuple(sorted((int(_a), int(_b))))
+                if _k not in _seen:
+                    _seen.add(_k); _edges.append(_k)
+        _elen = float(np.median([np.linalg.norm(_V[a] - _V[b]) for a, b in _edges]))
+        _pts = [_V]
+        _pts.append(_V[_F].mean(axis=1))                       # 面心
+        _pts.append((_V[_F[:, 0]] + _V[_F[:, 1]]) / 2.0)       # 边中点
+        _pts.append((_V[_F[:, 1]] + _V[_F[:, 2]]) / 2.0)
+        _all = np.concatenate(_pts, axis=0).astype(np.float32)
         body = {
-            "xyz": torch.nn.Parameter(torch.from_numpy(_V).to(device)),
-            "scaling": torch.nn.Parameter(torch.full((len(_V), 3), 0.012, device=device)),
-            "rotation": torch.nn.Parameter(torch.tensor([1.0, 0, 0, 0], device=device).repeat(len(_V), 1)),
-            "opacity": torch.nn.Parameter(torch.full((len(_V), 1), -1.0, device=device)),
-            "f_dc": torch.nn.Parameter(torch.full((len(_V), 1, 3), 0.4, device=device)),
+            "xyz": torch.nn.Parameter(torch.from_numpy(_all).to(device)),
+            "scaling": torch.nn.Parameter(torch.full((len(_all), 3), _elen * 0.6, device=device)),
+            "rotation": torch.nn.Parameter(torch.tensor([1.0, 0, 0, 0], device=device).repeat(len(_all), 1)),
+            "opacity": torch.nn.Parameter(torch.full((len(_all), 1), -1.0, device=device)),
+            "f_dc": torch.nn.Parameter(torch.full((len(_all), 1, 3), 0.4, device=device)),
         }
         body["ring"] = [int(i) for i in _meta["neck_ring_indices"]]
         body["base_frame"] = int(_meta["frame"])
@@ -842,7 +850,7 @@ def main(argv: list[str] | None = None) -> int:
             "body_opacity": GroupPlan(lr=0.05),
             "body_f_dc": GroupPlan(lr=0.01),
         })
-        print(f"  躯干层：{len(_V)} 高斯（base 帧 {body['base_frame']}）")
+        print(f"  躯干层：{len(_all)} 高斯（base 帧 {body['base_frame']}）")
 
     render_avatar = avatar
     if body is not None:
