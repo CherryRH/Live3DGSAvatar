@@ -1650,6 +1650,12 @@ def main(argv: list[str] | None = None) -> int:
     except (FileExistsError, FileNotFoundError) as e:
         print(f"[error] {e}", file=sys.stderr)
         return 1
+    if body is not None:
+        import shutil as _sh
+        for _name in ("body.npz", "body_meta.json"):
+            _src = out_dir / _name
+            if _src.is_file():
+                _sh.copyfile(_src, target / _name)
     print(f"已装入：{target}")
     # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。
     for duplicate in (final_ply, best_ply):
