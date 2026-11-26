@@ -92,6 +92,7 @@ class _LayeredAvatar:
         self.head = head
         self.body = body
         self.scene = scene
+        self.head_off = False
 
     def __getattr__(self, name):
         return getattr(self.head, name)
@@ -125,6 +126,9 @@ class _LayeredAvatar:
         from live3dgsavatar.tracking.pose_drive import _kabsch
 
         gs = self.head.deform(mesh, weight)
+        if self.head_off:
+            gs = type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+                          opacity=gs.opacity * 0.0, color=gs.color, space=gs.space)
         m = mesh.verts.detach()
         ring = self.body["ring"]
         bbase = self.body["base_ring"].float()
@@ -287,6 +291,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
     p.add_argument("--robust-spill-weight", type=float, default=None,
                    help="早停指标里 面外溢出 的权重（默认 0 = 不计）")
+    p.add_argument("--body-warmup", type=int, default=1500,
+                   help="前 N 步只训练躯干层（头层暂时渲染为透明）")
     p.add_argument("--body", action="store_true",
                    help="加载躯干层（torso.obj）联合训练，另存 body.npz")
     p.add_argument("--no-spill", action="store_true",
@@ -1074,10 +1080,34 @@ def main(argv: list[str] | None = None) -> int:
                  for i in range(int(mesh_verts.shape[0]))], dim=0)
             out.loss_mask = surface & batch.mask.to(device).bool()
         else:
+            warm = body is not None and int(iteration) < int(args.body_warmup)
+            if body is not None:
+                render_avatar.head_off = warm
             out = forward_avatar(
                 render_avatar, rasterizer, mesh,
                 None if weight is None else weight.to(device), cam, bg,
                 options=base_forward, target_image=batch.image.to(device)).out
+            if warm:
+                # 颈部以下才计损失：体层只学衣服，不去学脸
+                mverts = mesh_verts
+                ring = body["ring"]
+                base = body["base_frame"]
+                bbase = body["base_ring"].float()
+                rows = []
+                for i in range(mverts.shape[0]):
+                    from live3dgsavatar.tracking.pose_drive import _kabsch
+                    R, t = _kabsch(bbase.double(), mverts[i][ring].double())
+                    c = (bbase @ R.T.float() + t.float()).mean(0)
+                    w2c = cam.w2c[:1] if cam.w2c.shape[0] > 1 else cam.w2c
+                    Kc = cam.K[:1]
+                    x = (w2c[0] @ torch.cat([c, torch.ones(1, device=c.device)]))
+                    uv = Kc[0] @ x[:3]
+                    rows.append(int((uv[1] / uv[2].clamp(min=1e-6)).item()))
+                H = out.alpha.shape[-2]
+                yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
+                rr = torch.tensor(rows, device=out.alpha.device).view(-1, 1, 1, 1)
+                body_mask = yy >= rr
+                out.loss_mask = batch.mask.to(device).bool() & body_mask
         if nv_enabled and (int(iteration) + 1) % int(nv_every) == 0:
             from live3dgsavatar.training.losses import (outside_alpha_loss,
                                                        surface_bg_alpha_loss,
