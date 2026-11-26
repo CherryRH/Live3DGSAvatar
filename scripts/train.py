@@ -871,8 +871,8 @@ def main(argv: list[str] | None = None) -> int:
             "xyz": torch.nn.Parameter(torch.from_numpy(_all).to(device)),
             "scaling": torch.nn.Parameter(torch.full((len(_all), 3), _elen * 0.20, device=device)),
             "rotation": torch.nn.Parameter(torch.tensor([1.0, 0, 0, 0], device=device).repeat(len(_all), 1)),
-            "opacity": torch.nn.Parameter(torch.full((len(_all), 1), -1.0, device=device)),
-            "f_dc": torch.nn.Parameter(torch.full((len(_all), 1, 3), 0.4, device=device)),
+            "opacity": torch.nn.Parameter(torch.full((len(_all), 1), 0.0, device=device)),
+            "f_dc": torch.nn.Parameter(torch.full((len(_all), 1, 3), 0.5, device=device)),
         }
         body["ring"] = [int(i) for i in _meta["neck_ring_indices"]]
         body["base_frame"] = int(_meta["frame"])
@@ -881,11 +881,12 @@ def main(argv: list[str] | None = None) -> int:
                 np.asarray(_d["mesh"][body["base_frame"]][body["ring"]],
                            np.float32)).to(device)
         plan.groups.update({
-            "body_xyz": GroupPlan(lr=5e-4, final_lr=5e-5, max_steps=iterations),
-            "body_scaling": GroupPlan(lr=0.02),
-            "body_rotation": GroupPlan(lr=2e-3),
-            "body_opacity": GroupPlan(lr=0.10),
-            "body_f_dc": GroupPlan(lr=0.02),
+            # 与头层完全一致的学习率（唯一区别是没有 blendshape 组）
+            "body_xyz": GroupPlan(lr=8e-4, final_lr=8e-6, max_steps=30_000),
+            "body_scaling": GroupPlan(lr=0.025),
+            "body_rotation": GroupPlan(lr=0.005),
+            "body_opacity": GroupPlan(lr=0.25),
+            "body_f_dc": GroupPlan(lr=0.0125),
         })
         print(f"  躯干层：{len(_all)} 高斯（base 帧 {body['base_frame']}）")
 
