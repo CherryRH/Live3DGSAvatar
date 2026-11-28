@@ -12,9 +12,9 @@
 
 逐帧构建：
 1. 头/牙齿顶点直接取数据集（`render_inputs.npz` 的 mesh，5083）；
-2. 躯干 canonical 顶点用 Kabsch(颈根环) 变换到当前帧；
-3. 把 ring0 的残差按圈数衰减加到躯干各圈，ring0 顶点本身就是头环顶点
-   → 交界处逐位重合，没有缝；
+2. 躯干 canonical 顶点只做**身体平移**（`translate`，不带头部旋转）；
+3. 把头环相对平移后的残差按圈数衰减加到躯干各圈；ring0 顶点本身就是头环
+   顶点 → 交界处逐位重合，没有缝；ring1 跟随头环，往下逐渐回到 body 平移；
 4. 返回 `[V_head + V_torso_new, 3]`，面表前 `n_head_faces` 是头/牙齿，后面是
    引用头环顶点的躯干面。
 """
@@ -56,8 +56,6 @@ class WeldedMesh:
         头环顶点在返回张量里就是 `head_verts[head_ring]`（**逐位相同**），
         躯干面引用这些下标，所以交界处没有重复顶点、没有缝。
         """
-        from ..core.deform.rigid import kabsch
-
         if head_verts.shape[0] < int(self.n_head):
             raise ValueError(
                 f"头顶点数 {head_verts.shape[0]} 少于焊接资产要求的 {self.n_head}")
@@ -66,10 +64,11 @@ class WeldedMesh:
         ring = torch.as_tensor(self.head_ring, device=device)
         cur_ring = head_verts[ring].to(torch.float64)
         can_ring = self.verts[ring].to(device=device, dtype=torch.float64)
-        R, t = kabsch(can_ring, cur_ring)                    # canonical → current
-        torso = self.verts[self.n_head:].to(device=device, dtype=torch.float64)
-        torso = torso @ R.T + t                              # [Vt,3]
-        ring_t = can_ring @ R.T + t                          # 刚体变换后的颈根环
+        # 躯干只跟身体**平移**：如果把颈根环的 Kabsch 旋转也带下去，头一仰/一转
+        # 整个胸腔会跟着转（侧视会看到前胸/后背前后颠倒的错觉）。
+        t = cur_ring.mean(0) - can_ring.mean(0)
+        torso = self.verts[self.n_head:].to(device=device, dtype=torch.float64) + t
+        ring_t = can_ring + t
         corr = cur_ring - ring_t                             # [R,3] 逐点残差
         n = int(self.torso_ring_count)
         band = max(1, int(self.band_rings))

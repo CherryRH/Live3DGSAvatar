@@ -74,3 +74,23 @@ def test_real_asset_has_no_neck_boundary() -> None:
     n = len(ring)
     neck = {tuple(sorted((ring[i], ring[(i + 1) % n]))) for i in range(n)}
     assert all(c[e] == 2 for e in neck), "颈根环仍有未焊接的边"
+
+
+def test_torso_lower_rings_do_not_rotate_with_head() -> None:
+    """头绕颈根旋转时，躯干下圈只平移；ring1 跟随头环，ring2 不转。"""
+    ring = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    r1 = torch.tensor([[0.0, -0.5, 0.0], [1.0, -0.5, 0.0], [0.0, 0.5, 0.0]])
+    r2 = torch.tensor([[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 0.0]])
+    verts = torch.cat([ring, r1, r2], 0)
+    asset = WeldedMesh(verts=verts, faces=torch.zeros(0, 3, dtype=torch.long),
+                       uvs=torch.zeros(0, 2), uv_faces=torch.zeros(0, 3, dtype=torch.long),
+                       head_ring=[0, 1, 2], n_head=3, torso_ring_count=3,
+                       torso_rings=2, band_rings=2, meta={})
+    # 绕 z 轴 90°（头环整体旋转，质心不变）
+    head = torch.tensor([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+    out = asset.build_frame(head)
+    assert torch.equal(out[:3], head)
+    # ring1 完全跟随头环（w=1）；ring2 w=0 → 只平移，不旋转
+    assert not torch.allclose(out[3:6], asset.verts[3:6], atol=1e-4)
+    shift = head.mean(0) - asset.verts[:3].mean(0)
+    assert torch.allclose(out[6:9], asset.verts[6:9] + shift, atol=1e-5)
