@@ -160,7 +160,8 @@ def main(argv=None) -> int:
     face_id = torch.cat([head.binding_face_id.long().to(dev), fid])
     fb = torch.cat([head.binding_face_bary.float().to(dev), bary])
     n_total = int(face_id.numel())
-    tex = max(int(head.config.tex_size), int(math.ceil(math.sqrt(n_total))))
+    # tex_size 只是 split/densify 的容量上限；给统一集合留出 ~1.5× 加密余量。
+    tex = max(512, int(math.ceil(math.sqrt(n_total * 1.5))))
     acfg = AvatarConfig(tex_size=tex,
                         num_basis_in=head.config.num_basis_in,
                         num_basis_blend=head.config.num_basis_blend,
