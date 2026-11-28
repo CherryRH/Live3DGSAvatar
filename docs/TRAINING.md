@@ -182,3 +182,72 @@ v' = v + w_head · (D·(v − J) + J − v)
 `showcase.png`（2x5，含 ±60°），对比视频需显式 `--save-video`。
 
 指标口径、留出集用法、报告字段见 `docs/EVALUATION.md`。
+
+## 11. 躯干层（实验中）
+
+FLAME 网格只到颈根，肩/胸/衣服在它之外。躯干层从 FLAME 的脖子边界环向下挤出
+静态网格（`scripts/build_torso.py` + `configs/torso.yaml`），在网格表面铺高斯，
+逐帧只做颈根环刚体跟随；衣服/轮廓由训练帧拟合。只有带肩部衣服的数据集需要
+（`user1`），三个入口默认都不加载，用 `--body` 打开：
+
+```bash
+python scripts/build_torso.py --subject user1 --save-template  # 改过 torso.yaml 后
+bash train_base.sh --subject user1 --work-name base_body \
+     --no-eval -- --body --iterations 6000
+```
+
+### 与头层对齐的参数化
+
+| 项 | 头层 | 躯干层 |
+|---|---|---|
+| 位置 | 绑定面 + `xyz` 切空间偏移 | 采样锚点 + `xyz` 偏移（`max_offset` 按长度夹住） |
+| 尺度 | `log` → `exp()` | 同（`max_scale` 兜底） |
+| 朝向 | 盘状，局部 z = 面法线 | 采样点法线构造旋转，局部 z = 法线 |
+| 形变 | K=20 blendshape（xyz/rotation/color） | 可选的同一套 K 维系数（`blend_basis`，取头层权重投影并 detach）；默认关——K=20 在 user1 上过拟合 |
+| 颜色 | SH DC | SH DC（`rgb2sh0`，默认用 base 帧原图取初值） |
+| 不透明度 | sigmoid(logit) | 同 |
+| 密度 | UV texel（tex 256 ≈ 6 万） | 按面积铺点，`spacing` 2.5 mm ≈ 8.8 万（`max_gaussians` 120k） |
+| 学习率 | `ParameterPlan` | **直接复制头层同名组**（`body_xyz` ← `xyz`，…），`lr_scale` 只做整体倍率 |
+| 训练域 | 统一损失 | 同；但头层在颈线以下不绘制（`head_cut_margin` 2 cm），躯干接管这一片梯度 |
+
+### 验证与产物
+
+验证渲染**训练时同一套层**（头 + 躯干），并额外记录：
+
+- `psnr_head` / `psnr_body`：颈线上下分别统计（颈线由躯干层自己的刚体变换投影得到）；
+- `alpha_body`：躯干区的平均 alpha（覆盖/压制诊断）。
+
+`model_best.ply` 刷新时同时写 `body_best.npz`，装入 `models/<对象>/<版本>/` 时
+按同一个 best 来源复制为 `body.npz` + `body_meta.json`。`body_meta.json` 里带
+`format: 2` 与完整 `config`，`body.npz` 额外存 `base_ring` / `ring_index`，
+所以 `BodyLayer.load_npz` 不需要再读数据集。
+
+### 早期版本为什么失败（已修）
+
+旧实现把躯干层内联在 `train.py`：
+
+1. `torso.obj` 是四边形面，只取前 3 个顶点 → 只覆盖半个面（体层 alpha 覆盖衣服约 58%）；
+2. `scaling` 存线性正数、`lr=0.025` → 几十步涨到亚米级，`abs()` 直接把整张图糊住；
+3. `f_dc` 按 RGB 初值 0.5 写入，但字段是 SH DC（0.5 相当于 rgb≈0.64）；
+4. `xyz` 是绝对世界坐标、没有锚点 → 位置漂到追踪区域外（y 到 −0.84 m）；
+5. 验证只渲染头层 → 躯干不进入选模/早停，报告里看不到躯干。
+
+第 1–4 条共同导致体层既糊又挡住脸：旧 `base_body*` 的头层 PSNR 比同配方纯头
+低约 6 dB。现在体层按 `core/body.py` 的参数化重建，验证也包含躯干。
+
+修完参数化后还剩一个**优化竞争**：体层单独训练（`--body-warmup 999999`）
+衣服区能到 19.9 dB，但头层同时渲染时只有 15.0 dB —— 头层的漂移高斯仍在
+颈线下贡献一部分 alpha，把体层的梯度摊薄。`head_cut_margin: 0.02` 让头层在
+颈线以下不绘制（推理时同样生效，参数写进 `body_meta.json`），体层才拿到完整
+梯度；2 cm 的余量保留颈线附近的两层重叠，避免接缝。
+
+### 渲染侧
+
+`eval.sh` / `scripts/render_test.py` / GUI 会自动读取模型目录里的 `body.npz`
+（`data/torso.load_body_for_model`），与头层组成 `LayeredAvatar` 一起渲染；
+指标、showcase、前端预览都是完整模型。旧格式 `body.npz`（缺 `base_ring/ring_index`）
+会告警并退回头层。
+
+**与 `avatar` 配方的组合还没接通**：修复图由 head-only 的 `base` 渲染，体层会
+把修复图里的"没有躯干"学成透明。当前体层只配 `base` 配方（无修复图）；
+若要把体层用于 avatar，需要先让 `make_repairs.py` 用同一套 `LayeredAvatar` 渲染。

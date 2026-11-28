@@ -85,76 +85,6 @@ def snapshot_structure_config(model_cfg: Path, out_dir: Path) -> Path:
     return target
 
 
-class _LayeredAvatar:
-    """头层 + 静态躯干层：`deform` 返回两层 concat 后的高斯。"""
-
-    def __init__(self, head, body, scene):
-        self.head = head
-        self.body = body
-        self.scene = scene
-        self.head_off = False
-
-    def __getattr__(self, name):
-        return getattr(self.head, name)
-
-    def body_gaussians(self, mesh):
-        from live3dgsavatar.core.types import GaussianSet
-        from live3dgsavatar.tracking.pose_drive import _kabsch
-        import torch
-
-        m = mesh.verts.detach() if hasattr(mesh, "verts") else mesh.detach()
-        ring = self.body["ring"]
-        bbase = self.body["base_ring"].float()
-        outs = []
-        for i in range(m.shape[0]):
-            cur = m[i][ring].float()
-            R, t = _kabsch(bbase.double(), cur.double())
-            outs.append(self.body["xyz"] @ R.T.float() + t.float())
-        xyz = torch.stack(outs)
-        b = self.body
-        return GaussianSet(
-            xyz=xyz,
-            rotation=b["rotation"].unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            scaling=b["scaling"].abs().unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            opacity=b["opacity"].sigmoid().unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            color=b["f_dc"].unsqueeze(0).expand(xyz.shape[0], -1, -1, -1),
-            space="world")
-
-    def deform(self, mesh, weight):
-        import torch
-        from live3dgsavatar.core.types import GaussianSet
-        from live3dgsavatar.tracking.pose_drive import _kabsch
-
-        gs = self.head.deform(mesh, weight)
-        if self.head_off:
-            gs = type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
-                          opacity=gs.opacity * 0.0, color=gs.color, space=gs.space)
-        m = mesh.verts.detach()
-        ring = self.body["ring"]
-        bbase = self.body["base_ring"].float()
-        outs = []
-        for i in range(m.shape[0]):
-            cur = m[i][ring].float()
-            R, t = _kabsch(bbase.double(), cur.double())
-            outs.append(self.body["xyz"] @ R.T.float() + t.float())
-        xyz = torch.stack(outs)
-        b = self.body
-        body_gs = GaussianSet(
-            xyz=xyz,
-            rotation=b["rotation"].unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            scaling=b["scaling"].abs().unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            opacity=b["opacity"].sigmoid().unsqueeze(0).expand(xyz.shape[0], -1, -1),
-            color=b["f_dc"].unsqueeze(0).expand(xyz.shape[0], -1, -1, -1),
-            space="world")
-        return GaussianSet(
-            xyz=torch.cat([gs.xyz, body_gs.xyz], 1),
-            rotation=torch.cat([gs.rotation, body_gs.rotation], 1),
-            scaling=torch.cat([gs.scaling, body_gs.scaling], 1),
-            opacity=torch.cat([gs.opacity, body_gs.opacity], 1),
-            color=torch.cat([gs.color, body_gs.color], 1),
-            space="world")
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="训练一个约简高斯 blendshape 头像")
     p.add_argument("--subject", default=None, help="对象名（默认取配置）")
@@ -291,10 +221,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
     p.add_argument("--robust-spill-weight", type=float, default=None,
                    help="早停指标里 面外溢出 的权重（默认 0 = 不计）")
-    p.add_argument("--body-warmup", type=int, default=1500,
-                   help="前 N 步只训练躯干层（头层暂时渲染为透明）")
+    p.add_argument("--body-warmup", type=int, default=None,
+                   help="前 N 步头层透明、只学颈线以下（默认取 "
+                        "train.pipeline.body.warmup_steps，0=关闭）")
     p.add_argument("--body", action="store_true",
-                   help="加载躯干层（torso.obj）联合训练，另存 body.npz")
+                   help="加载躯干层（torso.obj）联合训练；参数见 "
+                        "train.pipeline.body，另存 body.npz")
+    p.add_argument("--body-spacing", type=float, default=None,
+                   help="覆盖 train.pipeline.body.spacing（米）")
+    p.add_argument("--body-scale-tangent", type=float, default=None,
+                   help="覆盖 body.scale_tangent（切向尺度 = spacing×倍率）")
+    p.add_argument("--body-scale-normal", type=float, default=None,
+                   help="覆盖 body.scale_normal（法向尺度，米；=切向即球状）")
+    p.add_argument("--body-init-opacity", type=float, default=None,
+                   help="覆盖 body.init_opacity")
+    p.add_argument("--body-follow", choices=("kabsch", "translate"),
+                   default=None, help="覆盖 body.follow")
+    p.add_argument("--body-cut-margin", type=float, default=None,
+                   help="覆盖 body.head_cut_margin（米，0=头层不切）")
+    p.add_argument("--body-blend-band", type=float, default=None,
+                   help="覆盖 body.blend_band（米，>0=连续运动权重）")
+    p.add_argument("--body-blend-fade", dest="body_blend_fade",
+                   action="store_true", default=None,
+                   help="连续权重同时淡出不透明度（默认取配置）")
+    p.add_argument("--no-body-blend-fade", dest="body_blend_fade",
+                   action="store_false",
+                   help="只混合运动、不淡出（不会在交界处留 alpha 缺口）")
+    p.add_argument("--body-basis", dest="body_basis", action="store_true",
+                   default=None, help="体层吃头层 blendshape 系数")
+    p.add_argument("--no-body-basis", dest="body_basis", action="store_false",
+                   help="体层不参与 blendshape（静态体层）")
     p.add_argument("--no-spill", action="store_true",
                    help="关闭新视角 spill（原版无几何监督基线）")
     p.add_argument("--output-dir", type=Path, default=None)
@@ -833,74 +789,131 @@ def main(argv: list[str] | None = None) -> int:
         plan = plan.scaled(lr_scale)
 
     # ---- 躯干层（可选）----
+    # 全部参数来自 `train.pipeline.body`（configs/train.yaml）：采样间距/尺度/
+    # 法线/颜色初值/跟随方式/学习率倍率/课程长度。train.py 里不再写死。
+    from live3dgsavatar.core.body import (BodyConfig, LayeredAvatar,
+                                          build_body_layer)
+
+    body_cfg = BodyConfig.from_config(cfg)
+    body_over = {}
+    if args.body_spacing is not None:
+        body_over["spacing"] = float(args.body_spacing)
+    if args.body_scale_tangent is not None:
+        body_over["scale_tangent"] = float(args.body_scale_tangent)
+    if args.body_scale_normal is not None:
+        body_over["scale_normal"] = float(args.body_scale_normal)
+    if args.body_init_opacity is not None:
+        body_over["init_opacity"] = float(args.body_init_opacity)
+    if args.body_follow is not None:
+        body_over["follow"] = str(args.body_follow)
+    if args.body_cut_margin is not None:
+        body_over["head_cut_margin"] = float(args.body_cut_margin)
+    if args.body_blend_band is not None:
+        body_over["blend_band"] = float(args.body_blend_band)
+    if args.body_blend_fade is not None:
+        body_over["blend_fade"] = bool(args.body_blend_fade)
+    if args.body_basis is not None:
+        body_over["blend_basis"] = bool(args.body_basis)
+    if body_over:
+        from dataclasses import replace
+
+        body_cfg = replace(body_cfg, **body_over)
+    use_body = bool(args.body or body_cfg.enabled)
+    body_torso = None
     body = None
-    if args.body:
-        import json as _json
-        from live3dgsavatar.tracking.pose_drive import _kabsch as _kab
-        _meta = _json.loads((data_dir / "torso_meta.json").read_text())
-        _V, _F = [], []
-        for _line in (data_dir / "torso.obj").read_text().splitlines():
-            if _line.startswith("v "):
-                _V.append([float(x) for x in _line.split()[1:4]])
-            elif _line.startswith("f "):
-                _F.append([int(tok.split("/")[0]) - 1 for tok in _line.split()[1:4]])
-        _V = np.asarray(_V, np.float32)
-        _F = np.asarray(_F, np.int64)
-        _edges = []
-        _seen = set()
-        for _f in _F:
-            for _a, _b in ((_f[0], _f[1]), (_f[1], _f[2]), (_f[2], _f[0])):
-                _k = tuple(sorted((int(_a), int(_b))))
-                if _k not in _seen:
-                    _seen.add(_k); _edges.append(_k)
-        _elen = float(np.median([np.linalg.norm(_V[a] - _V[b]) for a, b in _edges]))
-        _rng = np.random.default_rng(0)
-        _tri = _V[_F]
-        _rand = np.concatenate([
-            _tri[:, 0] * a + _tri[:, 1] * b + _tri[:, 2] * (1 - a - b)
-            + _rng.normal(scale=0.12, size=_tri[:, 0].shape).astype(np.float32)
-            for a, b in ((0.6, 0.2), (0.2, 0.6), (0.2, 0.2),
-                         (0.5, 0.1), (0.1, 0.5), (0.4, 0.4))], axis=0)
-        _pts = [_V]
-        _pts.append(_V[_F].mean(axis=1))                       # 面心
-        _pts.append((_V[_F[:, 0]] + _V[_F[:, 1]]) / 2.0)       # 边中点
-        _pts.append((_V[_F[:, 1]] + _V[_F[:, 2]]) / 2.0)
-        _pts.append(_rand)                                     # 面内随机点
-        _all = np.concatenate(_pts, axis=0).astype(np.float32)
-        body = {
-            "xyz": torch.nn.Parameter(torch.from_numpy(_all).to(device)),
-            "scaling": torch.nn.Parameter(torch.full((len(_all), 3), _elen * 0.20, device=device)),
-            "rotation": torch.nn.Parameter(torch.tensor([1.0, 0, 0, 0], device=device).repeat(len(_all), 1)),
-            "opacity": torch.nn.Parameter(torch.full((len(_all), 1), 0.0, device=device)),
-            "f_dc": torch.nn.Parameter(torch.full((len(_all), 1, 3), 0.5, device=device)),
-        }
-        body["ring"] = [int(i) for i in _meta["neck_ring_indices"]]
-        body["base_frame"] = int(_meta["frame"])
-        with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as _d:
-            body["base_ring"] = torch.from_numpy(
-                np.asarray(_d["mesh"][body["base_frame"]][body["ring"]],
-                           np.float32)).to(device)
-        plan.groups.update({
-            # 与头层完全一致的学习率（唯一区别是没有 blendshape 组）
-            "body_xyz": GroupPlan(lr=8e-4, final_lr=8e-6, max_steps=30_000),
-            "body_scaling": GroupPlan(lr=0.025),
-            "body_rotation": GroupPlan(lr=0.005),
-            "body_opacity": GroupPlan(lr=0.25),
-            "body_f_dc": GroupPlan(lr=0.0125),
-        })
-        print(f"  躯干层：{len(_all)} 高斯（base 帧 {body['base_frame']}）")
+    body_warmup = int(args.body_warmup if args.body_warmup is not None
+                      else body_cfg.warmup_steps)
+    if use_body:
+        from live3dgsavatar.data.torso import load_torso
+
+        body_torso = load_torso(data_dir)
+        base_idx = int(body_torso.base_frame)
+        base_sample = train_src.sample(base_idx)
+        base_mesh = base_sample.mesh
+        body = build_body_layer(
+            torch.from_numpy(body_torso.verts),
+            torch.from_numpy(body_torso.tris),
+            ring_index=torch.as_tensor(body_torso.ring_index),
+            base_ring=base_mesh[torch.as_tensor(body_torso.ring_index)].float(),
+            config=body_cfg,
+            K=scene.K.detach().cpu(),
+            w2c=torch.cat([
+                torch.cat([scene.R.detach().cpu(),
+                           scene.T.detach().cpu()[:, None]], dim=1),
+                torch.tensor([[0.0, 0.0, 0.0, 1.0]])], dim=0),
+            image=base_sample.image,
+            mask=base_sample.mask[0],
+            num_basis=(avatar.num_basis if body_cfg.blend_basis else 0),
+        ).to(device)
+        # 与头层对齐：学习率直接复制头层同名组（含 --hard-xyz-lr / --lr-scale /
+        # --freeze-xyz 的影响）；有基时连 xyz_b/rotation_b/f_dc_b 一起复制。
+        align = [("body_xyz", "xyz"), ("body_scaling", "scaling"),
+                 ("body_rotation", "rotation"), ("body_opacity", "opacity"),
+                 ("body_f_dc", "f_dc")]
+        if body.num_basis > 0:               # 与头层共用同一套基系数
+            align += [("body_xyz_b", "xyz_b"),
+                      ("body_rotation_b", "rotation_b"),
+                      ("body_f_dc_b", "f_dc_b")]
+        for bname, hname in align:
+            g = plan.groups.get(hname)
+            if g is None:
+                continue
+            plan.groups[bname] = GroupPlan(
+                lr=g.lr * body_cfg.lr_scale,
+                final_lr=(None if g.final_lr is None
+                          else g.final_lr * body_cfg.lr_scale),
+                max_steps=g.max_steps, delay_steps=g.delay_steps,
+                delay_mult=g.delay_mult)
+        print(f"  躯干层：{body.num_gaussians} 高斯  spacing "
+              f"{body_cfg.spacing * 1000:.1f} mm  跟随 {body_cfg.follow}  "
+              f"颜色 {body_cfg.color_init}  基 K={body.num_basis}  "
+              f"base 帧 {base_idx}")
+        print(f"          位移上限 {body_cfg.max_offset * 100:.1f} cm  "
+              f"尺度上限 {body_cfg.max_scale * 100:.1f} cm  "
+              f"lr ×{body_cfg.lr_scale:g}（复制头层同名组）")
+        if body_cfg.blend_band > 0:
+            print(f"          过渡带：颈线上下各 "
+                  f"{body_cfg.blend_band * 50:.1f} cm 连续权重"
+                  f"（淡出 {'开' if body_cfg.blend_fade else '关'}）")
+        elif body_cfg.head_cut_margin > 0:
+            print(f"          头层：颈根环中心以下 "
+                  f"{body_cfg.head_cut_margin * 100:.1f} cm 不绘制（躯干接管）")
+        if body_warmup > 0:
+            print(f"  躯干课程：前 {body_warmup} 步头层透明，只学颈线以下")
 
     render_avatar = avatar
     if body is not None:
-        render_avatar = _LayeredAvatar(avatar, body, scene)
+        render_avatar = LayeredAvatar(
+            avatar, body, base_verts=base_sample.mesh,
+            faces=scene.faces, uv_faces=scene.uvs[scene.uv_faces])
 
     def params_groups():
         p = avatar.parameter_groups()
         if body is not None:
-            p.update({f"body_{k}": v for k, v in body.items()
-                      if isinstance(v, torch.nn.Parameter)})
+            p.update(body.parameter_groups())
         return p
-        print(f"  lr 缩放 : {lr_scale:g}")
+
+    def neck_rows(mverts, cam):
+        """颈根环中心投到图像的**行号** `[B]`（没有躯干层时返回 None）。
+
+        躯干课程用"颈线以下"限定损失域；验证也用它切出 body/head 两个区域
+        分别统计 PSNR。行号由躯干层自己的 `transform` 算，语义与渲染一致。
+        """
+        if body is None:
+            return None
+        with torch.no_grad():
+            b = int(mverts.shape[0])
+            R, t = body.transform(mverts.to(device))
+            c = (body.base_ring.to(device) @ R.transpose(1, 2)
+                 + t[:, None, :]).mean(1)                     # [B,3]
+            w2c = (cam.w2c if cam.w2c.shape[0] == b
+                   else cam.w2c[:1].expand(b, -1, -1))
+            Kc = (cam.K if cam.K.shape[0] == b
+                  else cam.K[:1].expand(b, -1, -1))
+            x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
+            uv = torch.einsum("bij,bj->bi", Kc, x)
+            z = x[:, 2].clamp_min(1e-6)
+            return (uv[:, 1] / z).round().long()
 
     # 几何初始化允许微小形变（补偿 FLAME/RDF 误差），但每步把切空间偏移投影到
     # 上限之内：否则长期训练时 1% 的高斯会慢慢漂到表面外 8mm+，既不再是
@@ -1081,7 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
                  for i in range(int(mesh_verts.shape[0]))], dim=0)
             out.loss_mask = surface & batch.mask.to(device).bool()
         else:
-            warm = body is not None and int(iteration) < int(args.body_warmup)
+            warm = body is not None and int(iteration) < int(body_warmup)
             if body is not None:
                 render_avatar.head_off = warm
             out = forward_avatar(
@@ -1090,24 +1103,10 @@ def main(argv: list[str] | None = None) -> int:
                 options=base_forward, target_image=batch.image.to(device)).out
             if warm:
                 # 颈部以下才计损失：体层只学衣服，不去学脸
-                mverts = mesh_verts
-                ring = body["ring"]
-                base = body["base_frame"]
-                bbase = body["base_ring"].float()
-                rows = []
-                for i in range(mverts.shape[0]):
-                    from live3dgsavatar.tracking.pose_drive import _kabsch
-                    R, t = _kabsch(bbase.double(), mverts[i][ring].double())
-                    c = (bbase @ R.T.float() + t.float()).mean(0)
-                    w2c = cam.w2c[:1] if cam.w2c.shape[0] > 1 else cam.w2c
-                    Kc = cam.K[:1]
-                    x = (w2c[0] @ torch.cat([c, torch.ones(1, device=c.device)]))
-                    uv = Kc[0] @ x[:3]
-                    rows.append(int((uv[1] / uv[2].clamp(min=1e-6)).item()))
+                rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
                 H = out.alpha.shape[-2]
                 yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
-                rr = torch.tensor(rows, device=out.alpha.device).view(-1, 1, 1, 1)
-                body_mask = yy >= rr
+                body_mask = yy >= rows.view(-1, 1, 1, 1)
                 out.loss_mask = batch.mask.to(device).bool() & body_mask
         if nv_enabled and (int(iteration) + 1) % int(nv_every) == 0:
             from live3dgsavatar.training.losses import (outside_alpha_loss,
@@ -1201,8 +1200,15 @@ def main(argv: list[str] | None = None) -> int:
         from live3dgsavatar.core.metrics import ssim as _ssim
         from live3dgsavatar.evaluation.protocol import lpips_score as _lpips
 
+        # 验证必须渲染**训练时同一套层**：早期实现只渲染头层，躯干不进入
+        # 选模/早停，躯干好坏完全看不见。warm-up 结束后也显式关掉 head_off。
+        if body is not None:
+            render_avatar.head_off = False
+        eval_avatar = render_avatar if body is not None else avatar
+
         total, n = 0.0, 0
         surf_psnr, surf_hole = 0.0, 0.0
+        body_psnr, head_psnr, body_alpha_sum = 0.0, 0.0, 0.0
         # 感知项只在抽样子集上算（全量太慢），PSNR 仍是全量。
         perc_budget = int(sel_percept_frames)
         perc_seen = 0
@@ -1224,7 +1230,7 @@ def main(argv: list[str] | None = None) -> int:
                         uvs=scene.uvs.to(device), uv_faces=scene.uv_faces.to(device))
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
             out = forward_avatar(
-                avatar, rasterizer, mesh, batch.blend_weight.to(device),
+                eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
                 camera, bg,
                 options=(hard_eval if stage == "hard_surface"
                          else base_eval)).out
@@ -1232,6 +1238,25 @@ def main(argv: list[str] | None = None) -> int:
             mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
             total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
             n += len(batch)
+            if body is not None:
+                # 颈线以下 = 躯干区：分别统计头/躯干，才能看出"躯干被压制"
+                rows = neck_rows(batch.mesh.to(device), camera)
+                H = int(mask.shape[-2])
+                yy = torch.arange(H, device=device).view(1, 1, H, 1)
+                bmask = mask & (yy >= rows.view(-1, 1, 1, 1))
+                hmask = mask & ~bmask
+                for m_, key in ((bmask, "body"), (hmask, "head")):
+                    if not bool(m_.any()):
+                        continue          # 该帧没有这块区域（例如纯特写）
+                    mse_part = (((pred - tgt) ** 2) * m_).sum() / (m_.sum() * 3)
+                    ps = float(10.0 * torch.log10(1.0 / mse_part.clamp(min=1e-10)))
+                    if key == "body":
+                        body_psnr += ps * len(batch)
+                    else:
+                        head_psnr += ps * len(batch)
+                if bool(bmask.any()):
+                    body_alpha_sum += float(
+                        (out.alpha * bmask).sum() / bmask.sum()) * len(batch)
             if perc_seen < perc_budget:
                 img_np = (pred.clamp(0, 1).permute(0, 2, 3, 1).cpu().numpy()
                           * 255.0).astype(np.uint8)
@@ -1262,6 +1287,10 @@ def main(argv: list[str] | None = None) -> int:
                 surf_hole += float(
                     (out.alpha < HOLE_THRESHOLD)[surf].float().mean()) * len(batch)
         metrics = {"psnr": total / max(1, n)}
+        if body is not None and n:
+            metrics["psnr_body"] = body_psnr / n
+            metrics["psnr_head"] = head_psnr / n
+            metrics["alpha_body"] = body_alpha_sum / n
         if perc_n:
             metrics["ssim"] = ssim_sum / perc_n
             metrics["lpips"] = lpips_sum / perc_n
@@ -1311,7 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
                                 uvs=scene.uvs.to(device),
                                 uv_faces=scene.uv_faces.to(device))
                     with torch.no_grad():
-                        gs = avatar.deform(mesh, weight_i)
+                        gs = eval_avatar.deform(mesh, weight_i)
                         center = verts[0].mean(dim=0).detach().cpu()
                         for view in robust_views(robust_cfg):
                             verts_v, gs_v = verts, gs
@@ -1324,7 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
                                               faces=scene.faces.to(device),
                                               uvs=scene.uvs.to(device),
                                               uv_faces=scene.uv_faces.to(device))
-                                gs_v = avatar.deform(
+                                gs_v = eval_avatar.deform(
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
                                 cam = Camera(
                                     K=scene.K,
@@ -1393,6 +1422,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  [save] 第 {iteration} 步 {path.name}（累计 {secs:.1f}s）",
               flush=True)
 
+    def body_meta() -> dict:
+        from dataclasses import asdict
+
+        cfg_snapshot = asdict(body_cfg)
+        cfg_snapshot["enabled"] = bool(use_body)   # 记录**本次实际启用**
+        cfg_snapshot["warmup_steps"] = int(body_warmup)
+        return {"format": 2,
+                "base_frame": int(body_torso.base_frame),
+                "neck_ring_indices": [int(i) for i in body_torso.ring_index],
+                "gaussians": int(body.num_gaussians),
+                "config": cfg_snapshot}
+
+    def save_body(prefix: str = "") -> None:
+        """躯干层与头层**同一时刻**落盘（best 也要有自己的一份）。"""
+        if body is None:
+            return
+        body.save_npz(out_dir / f"body{prefix}.npz")
+        (out_dir / f"body{prefix}_meta.json").write_text(
+            json.dumps(body_meta(), indent=2, ensure_ascii=False),
+            encoding="utf-8")
+
     early_metric_name = (args.early_metric or
                          ("psnr_surface" if stage == "hard_surface" else "score"))
     # 指标必须真的会被算出来，否则 ValidationHook 永远不 update，
@@ -1410,14 +1460,17 @@ def main(argv: list[str] | None = None) -> int:
     def save_best(iteration: int, metric: float) -> None:
         """验证指标刷新最好成绩时存一份 —— 后训变差也能拿回好的那份。"""
         save_ply(avatar, out_dir / "model_best.ply")
+        save_body("_best")
         secs = _elapsed()
         timing["best"] = secs
         shown_psnr = (last_eval.get("psnr_surface", last_eval.get("psnr", float("nan")))
                       if stage == "hard_surface"
                       else last_eval.get("psnr", float("nan")))
         if early_metric_name == "score":
+            body_note = (f"，躯干 {last_eval['psnr_body']:.2f}"
+                         if "psnr_body" in last_eval else "")
             print(f"  [best] 第 {iteration} 步 score {metric:.2f}"
-                  f"（PSNR {last_eval.get('psnr', float('nan')):.2f}，"
+                  f"（PSNR {last_eval.get('psnr', float('nan')):.2f}{body_note}，"
                   f"SSIM {last_eval.get('ssim', float('nan')):.4f}，"
                   f"LPIPS {last_eval.get('lpips', float('nan')):.4f}）"
                   f" → model_best.ply（累计 {secs:.1f}s）", flush=True)
@@ -1661,17 +1714,7 @@ def main(argv: list[str] | None = None) -> int:
 
     final_ply = out_dir / "model.ply"
     save_ply(avatar, final_ply)
-    if body is not None:
-        import json as _json
-        np.savez(out_dir / "body.npz",
-                 xyz=body["xyz"].detach().cpu().numpy(),
-                 scaling=body["scaling"].detach().cpu().numpy(),
-                 rotation=body["rotation"].detach().cpu().numpy(),
-                 opacity=body["opacity"].detach().cpu().numpy(),
-                 color=body["f_dc"].detach().cpu().numpy())
-        (out_dir / "body_meta.json").write_text(_json.dumps(
-            {"base_frame": body["base_frame"],
-             "neck_ring_indices": body["ring"]}, indent=2))
+    save_body("")
 
     print(f"\n最终模型：{final_ply}（累计 {_elapsed():.1f}s）")
 
@@ -1723,6 +1766,7 @@ def main(argv: list[str] | None = None) -> int:
         "lpips_from": lpips_from,
         "eval_history": eval_history,
         "stopped_early": report.stopped_early,
+        "body": body_meta() if body is not None else None,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     best_ply = out_dir / "model_best.ply"
@@ -1738,13 +1782,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if body is not None:
         import shutil as _sh
-        for _name in ("body.npz", "body_meta.json"):
+
+        # 和 PLY 一样，优先装"best 那一刻"的躯干参数；没有就装最终版。
+        use_best = src.name == "model_best.ply" and (out_dir / "body_best.npz").is_file()
+        stem = "body_best" if use_best else "body"
+        for _dst, _name in (("body.npz", f"{stem}.npz"),
+                            ("body_meta.json", f"{stem}_meta.json")):
             _src = out_dir / _name
             if _src.is_file():
-                _sh.copyfile(_src, target / _name)
+                _sh.copyfile(_src, target / _dst)
     print(f"已装入：{target}")
     # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。
-    for duplicate in (final_ply, best_ply):
+    for duplicate in (final_ply, best_ply, out_dir / "body_best.npz",
+                      out_dir / "body_best_meta.json"):
         if duplicate.is_file():
             duplicate.unlink()
     print(f"  评测：bash eval.sh --subject {subject} --work-name {name}")

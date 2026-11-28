@@ -6,6 +6,8 @@ torso:
   depth_front: 0.095       # 前胸深度（相对脖子中心，米）
   depth_back: 0.125        # 后背深度
   drop: 0.42               # 从脖子底向下延伸多少米（覆盖衬衫下摆）
-  shoulder_at: 0.40        # 在总深度的哪个比例到达肩宽（之后向胸宽收）
+  shoulder_at: 0.10        # 在总深度的哪个比例到达肩宽（之后保持肩宽）
+                           # 0.40 时肩线在颈下 17 cm 才展开，肩部完全没支撑；
+                           # user1 的衣领/肩线就在颈根下方几厘米，0.10 ≈ 4.2 cm
   profile: smooth          # smooth / linear：宽度沿深度的过渡
   cap_bottom: false        # 底部是否封口（高斯渲染不需要）

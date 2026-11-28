@@ -126,6 +126,28 @@ LIVE3DGS_OUTPUT_DIR
 | `split_hole_weight` | `0.0` | 选点权重（缺口 vs 颜色残差） |
 | `split_pattern` / `split_mode` / `split_scale` | `random` / `copy` / `0.7` | 分裂方向/方式/尺度 |
 
+### 躯干层 `train.pipeline.body`（`--body` 打开）
+
+只有带肩部衣服的数据集（如 `user1`）需要。网格由 `configs/torso.yaml` +
+`scripts/build_torso.py` 生成；本节只管**高斯初始化与训练**。学习率默认复制
+头层同名组，不再在 `train.py` 里写死一套。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 配置层是否默认启用；命令行 `--body` 也可打开 |
+| `follow` | `kabsch` | `kabsch`=颈根环刚体（含几度旋转，领口贴合）；`translate`=只平移 |
+| `spacing` | `0.0025` | 表面采样间距（米）；数量 ≈ 网格面积 / spacing² |
+| `max_gaussians` | `120000` | 采样上限，超出时自动放大 spacing（不静默丢面） |
+| `scale_tangent` / `scale_normal` | `1.0` / `0.0004` | 盘状初始化：切向 = spacing×倍率；法向厚度（米） |
+| `max_scale` / `max_offset` | `0.02` / `0.08` | 尺度 / 相对锚点位移上限（米） |
+| `normal` | `smooth` | `smooth`=顶点法线插值；`face`=面法线 |
+| `color_init` | `image` | `image`=base 帧原图投影取色；`neutral`=SH DC 0（与头层一致） |
+| `init_opacity` | `0.5` | 与头层 `init_opacity` 同一约定 |
+| `warmup_steps` | `0` | 前 N 步头层透明、只学颈线以下；0=关闭 |
+| `head_cut_margin` | `0.02` | 头层在「颈根环中心 − 该余量」以下不绘制（0=关）；躯干接管颈线以下 |
+| `blend_basis` | `false` | 体层也吃头层 K 维 blendshape 系数（xyz/rotation/color；系数 detach）。K=20 在 user1 上过拟合，默认关 |
+| `lr_scale` | `1.0` | 体层学习率相对头层同名组的倍率（1=完全对齐） |
+
 ### 新视角监督 `train.pipeline.novel_view`
 
 | 字段 | 默认 | 说明 |
@@ -139,7 +161,21 @@ LIVE3DGS_OUTPUT_DIR
 | `yaws` | `±10…±50` | 候选角度 |
 | `robust_spill_weight` | `0.0` | 验证指标中的外溢权重 |
 
-## 6. 环境变量
+## 6. torso.yaml
+
+`build_torso.py` 读取，决定「从 FLAME 颈根环挤出」的肩/胸网格形状。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `rings` | `20` | 从脖子环往下挤出的圈数 |
+| `shoulder_width` / `chest_width` | `0.215` / `0.215` | 肩 / 下缘半宽（米） |
+| `depth_front` / `depth_back` | `0.095` / `0.125` | 前后深度（米） |
+| `drop` | `0.42` | 向下延伸长度（米，覆盖衬衫下摆） |
+| `shoulder_at` | `0.10` | 在总深度哪个比例到达肩宽；0.40 时肩线在颈下 17 cm，肩部没有支撑 |
+| `profile` | `smooth` | 宽度过渡：`smooth` / `linear` |
+| `cap_bottom` | `false` | 底部是否封口（高斯渲染不需要） |
+
+## 7. 环境变量
 
 | 变量 | 用途 |
 |---|---|

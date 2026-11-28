@@ -482,6 +482,23 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                            mlp_hidden=tuple(args.mlp_hidden),
                            use_weight_proj=args.use_weight_proj)
         avatar = load_ply(ply, config=cfg, device="cuda")
+    # 头 + 躯干：模型目录里有 body.npz 就一起渲染（旧格式会告警并退回头层）
+    from live3dgsavatar.core.body import LayeredAvatar
+    from live3dgsavatar.data.torso import load_body_for_model
+
+    body = load_body_for_model(ply.parent)
+    if body is not None:
+        body = body.to("cuda")
+        base_verts = None
+        bf = getattr(body, "base_frame", None)
+        if bf is not None and 0 <= int(bf) < len(scene.frames):
+            base_verts = scene.frames_tensor([int(bf)])[0]
+        avatar = LayeredAvatar(
+            avatar, body, base_verts=base_verts, faces=scene.faces,
+            uv_faces=scene.uvs[scene.uv_faces])
+        print(f"  躯干  : {body.num_gaussians} 高斯（跟随 {body.config.follow}，"
+              f"spacing {body.config.spacing * 1000:.1f} mm，"
+              f"过渡 {body.config.blend_band * 100:.1f} cm）")
     print(f"  结构  : tex {avatar.config.tex_size}  D {avatar.config.num_basis_in}  "
           f"K {avatar.config.num_basis_blend}  "
           f"hidden {avatar.config.mlp_hidden}  "

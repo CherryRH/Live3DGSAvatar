@@ -312,6 +312,21 @@ class Session:
                         "当前版本只支持 v1 格式，请删除该目录或重新训练。")
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
 
+        # 头 + 躯干：模型目录里有 body.npz 就一起渲染（旧格式会告警退回头层）
+        from ..core.body import LayeredAvatar
+        from ..data.torso import load_body_for_model
+
+        body = load_body_for_model(model_ply.parent)
+        if body is not None:
+            body = body.to(self.device)
+            base_verts = None
+            bf = getattr(body, "base_frame", None)
+            if bf is not None and 0 <= int(bf) < len(scene.frames):
+                base_verts = scene.frames_tensor([int(bf)])[0]
+            avatar = LayeredAvatar(
+                avatar, body, base_verts=base_verts, faces=scene.faces,
+                uv_faces=scene.uvs[scene.uv_faces])
+
         # 旧的几何初始化产物训练时用前表面门控；GUI 渲染保持一致。
         self._frontface = model_ply.parent.name.startswith(
             ("hard_surface", "densify_hard"))

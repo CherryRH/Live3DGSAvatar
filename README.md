@@ -50,18 +50,30 @@ bash setup_env.sh
 conda activate live3dgs
 ```
 
-## 肩部网格（躯干层，实验中）
+## 肩部/躯干层（实验中）
 
-从 FLAME 脖子边界环向下挤出参数化的静态肩部网格，只给高斯提供点位与大致
-形状（衣服/轮廓由训练帧拟合）：
+从 FLAME 脖子边界环向下挤出参数化的静态肩部网格，再在表面铺贴面高斯，
+给肩/胸/衣服提供 FLAME 之外的表达容量；体层逐帧只跟颈根环做刚体跟随
+（`kabsch`，或 `translate` 只平移），没有 blendshape。
 
 ```bash
-python scripts/build_torso.py --subject user1 --preview tmp/torso.png
+# 改过 configs/torso.yaml 后重建共用模板 + 当前数据集
+python scripts/build_torso.py --subject user1 --save-template --preview tmp/torso.png
+# 联合训练（其余训练参数同 base 配方）
+bash train_base.sh --subject user1 --work-name base_body --no-eval -- --body
 ```
 
-参数在 `configs/torso.yaml`（圈数、肩宽/胸宽、前后深度、延伸长度、肩峰位置）。
+网格参数（圈数、肩宽/胸宽、前后深度、`shoulder_at` 等）在 `configs/torso.yaml`；
+体层高斯（采样间距、盘状尺度、颜色初值、跟随方式、位移/尺度上限、学习率倍率）
+在 `configs/train.yaml` 的 `train.pipeline.body`，见 `docs/CONFIG.md`。
+体层的初始化/参数化与头层对齐（log 尺度、SH DC、法线朝向、学习率复制头层
+同名组），细节与早期失败原因见 `docs/TRAINING.md` 第 11 节。
+
 GUI 里点顶部「网格」按钮，会在渲染图右上角叠加 FLAME + 躯干的线框视图
 （后端 `/api/mesh_view`，按当前帧/头姿即时渲染，可随时关闭）。
+躯干参数在 `models/<对象>/<版本>/body.npz`；`eval.sh` / `render_test.py` / GUI
+会自动加载它并和头层一起渲染。体层目前只配 `base` 配方（修复图尚未接入），
+见 TRAINING.md 的「渲染侧」。
 
 ## 颈椎旋转修正
 

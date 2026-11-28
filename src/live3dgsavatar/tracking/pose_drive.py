@@ -29,20 +29,11 @@ import torch
 
 from ..data.flame_model import FlameModel
 from ..data.pose import rot6d_to_matrix
+from ..core.deform.rigid import kabsch as _kabsch
 from .param_map import matrix_to_rot6d, rotvec_to_matrix, split_pose
 
 #: 数据集里有第二套 RDF 资产时优先用（跟踪就是 2023 做的）
 DEFAULT_FLAME_DIR = Path("data/FLAME2023")
-
-
-def _kabsch(A: torch.Tensor, B: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """求 `R,t` 使 `R·A + t ≈ B`（刚体，无缩放）。"""
-    ca, cb = A.mean(0), B.mean(0)
-    H = (A - ca).T @ (B - cb)
-    U, _, Vt = torch.linalg.svd(H)
-    d = torch.sign(torch.linalg.det(Vt.T @ U.T))
-    R = Vt.T @ torch.diag(torch.tensor([1.0, 1.0, d], dtype=A.dtype, device=A.device)) @ U.T
-    return R, cb - R @ ca
 
 
 @dataclass
