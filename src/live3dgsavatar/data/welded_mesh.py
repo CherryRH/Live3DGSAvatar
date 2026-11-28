@@ -118,3 +118,41 @@ def load(path: Path) -> WeldedMesh:
 
 def default_asset_path(data_root: Path | str) -> Path:
     return Path(data_root) / "shoulder_mesh" / "flame2023_welded.npz"
+
+
+class WeldedAvatar:
+    """焊接模型推理包装：`deform` 后按绑定域把 head-bound 高斯在颈线以下关掉。
+
+    为什么需要：训练时 `train.py` 用了同一套域切分（torso 接管衣服）；推理
+    （eval/GUI）如果直接渲染未切分的模型，头域高斯仍会在衣服上、且跟着头动。
+    切只改 opacity，不改几何；网格本身是连续的，所以不会产生两层之间的缝。
+    """
+
+    def __init__(self, avatar, welded: "WeldedMesh", *,
+                 head_cut_margin: float = 0.02,
+                 head_band: float = 0.03) -> None:
+        self.avatar = avatar
+        self.welded = welded
+        self.head_cut_margin = float(head_cut_margin)
+        self.head_band = max(1e-6, float(head_band))
+        n_head_faces = int(welded.meta.get("n_head_faces", 0))
+        self.head_bound = (avatar.binding_face_id < n_head_faces)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "avatar"), name)
+
+    def deform(self, mesh, weight):
+        import torch
+
+        from ..core.types import GaussianSet
+
+        gs = self.avatar.deform(mesh, weight)
+        ring = torch.as_tensor(self.welded.head_ring, device=gs.xyz.device)
+        neck_y = mesh.verts[:, ring].mean(1)[:, 1]
+        x = ((gs.xyz[..., 1] - (neck_y[:, None] - self.head_cut_margin))
+             / self.head_band).clamp(0, 1)
+        w = x * x * (3.0 - 2.0 * x)
+        opacity = torch.where(self.head_bound[None, :, None],
+                              gs.opacity * w[..., None], gs.opacity)
+        return GaussianSet(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+                           opacity=opacity, color=gs.color, space=gs.space)

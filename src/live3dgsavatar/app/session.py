@@ -319,9 +319,13 @@ class Session:
         if wmeta.is_file():
             import json as _json
             from ..data.welded_mesh import load as _load_welded
-            self._welded = _load_welded(
-                _json.loads(wmeta.read_text(encoding="utf-8"))["welded"]).to(
-                    self.device)
+            _w = _json.loads(wmeta.read_text(encoding="utf-8"))
+            self._welded = _load_welded(_w["welded"]).to(self.device)
+            from ..data.welded_mesh import WeldedAvatar
+            avatar = WeldedAvatar(
+                avatar, self._welded,
+                head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
+                head_band=float(_w.get("head_band", 0.03)))
 
         # 头 + 躯干：模型目录里有 body.npz 就一起渲染（旧格式会告警退回头层）
         from ..core.body import LayeredAvatar

@@ -80,6 +80,9 @@ class Objective:
     surface_iso: float = 0.0
     surface_outside: float = 0.0
     surface_bg: float = 0.0
+    # 焊接统一模型：按绑定域的分区监督（head-bound 只在上半区、torso-bound 只在下半区）
+    domain_head: float = 0.0
+    domain_torso: float = 0.0
     # 加密阶段：FLAME 表面内 alpha 要接近实心（防"半透明、透出背面"）
     mask_weight: float = 0.0
     lpips_from: int = 20_000
@@ -138,7 +141,7 @@ class Objective:
         for key in ("nv_hole", "nv_spill", "surface_spill",
                     "surface_point", "surface_normal", "surface_scale",
                     "surface_size", "surface_iso", "surface_outside",
-                    "surface_bg"):
+                    "surface_bg", "domain_head", "domain_torso"):
             if extras and key in extras:
                 weight = float(getattr(self, key, 0.0))
                 if weight > 0:

@@ -261,7 +261,9 @@ class Trainer:
                            ("surface_size", "surface_size_loss"),
                            ("surface_iso", "surface_iso_loss"),
                            ("surface_outside", "surface_outside_loss"),
-                           ("surface_bg", "surface_bg_loss")):
+                           ("surface_bg", "surface_bg_loss"),
+                           ("domain_head", "domain_head_loss"),
+                           ("domain_torso", "domain_torso_loss")):
             value = getattr(out, attr, None)
             if callable(value):
                 extras[name] = value()

@@ -200,6 +200,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--welded", type=Path, default=None,
                    help="使用焊接网格资产（如 data/shoulder_mesh/flame2023_welded.npz）；"
                         "训练时逐帧替代 FLAME 头网格。需要统一模型的 --init-ply")
+    p.add_argument("--welded-head-cut", type=float, default=0.02,
+                   help="焊接模型：头域高斯在颈根环中心下方多少米关闭（默认 0.02）")
+    p.add_argument("--welded-head-band", type=float, default=0.03,
+                   help="焊接模型：头域关闭的 smoothstep 带宽（米）")
+    p.add_argument("--domain-head-weight", type=float, default=0.0,
+                   help="绑定域分区：head-bound 子集在上半区的 L1 权重")
+    p.add_argument("--domain-torso-weight", type=float, default=0.0,
+                   help="绑定域分区：torso-bound 子集在下半区的 L1 权重")
+    p.add_argument("--freeze-torso-basis", action="store_true",
+                   help="焊接模型：把 torso-bound 高斯的 blendshape 基清零（保持静态）")
     p.add_argument("--lr-scale", type=float, default=1.0,
                    help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
     p.add_argument("--force", action="store_true",
@@ -960,6 +970,50 @@ def main(argv: list[str] | None = None) -> int:
             z = x[:, 2].clamp_min(1e-6)
             return (uv[:, 1] / z).round().long()
 
+    # 焊接统一模型：按绑定域区分头/躯干高斯，用颈线做平滑域切分。
+    welded_head_faces = int(welded.meta["n_head_faces"]) if welded else 0
+    head_bound = (avatar.binding_face_id < welded_head_faces
+                  if welded else None)
+
+    def welded_neck(mverts, cam):
+        """焊接 mesh 的颈根环世界 y 与投影行号，返回 `(neck_y, rows)`。"""
+        ring = torch.as_tensor(welded.head_ring, device=device)
+        c = mverts.to(device)[:, ring].mean(1)
+        b = int(c.shape[0])
+        w2c = (cam.w2c if cam.w2c.shape[0] == b
+               else cam.w2c[:1].expand(b, -1, -1))
+        Kc = (cam.K if cam.K.shape[0] == b else cam.K[:1].expand(b, -1, -1))
+        x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
+        uv = torch.einsum("bij,bj->bi", Kc, x)
+        z = x[:, 2].clamp_min(1e-6)
+        return c[:, 1], (uv[:, 1] / z).round().long()
+
+    def welded_cut(gs, neck_y):
+        """头域高斯在颈线下平滑关闭；躯干域保持不动（同一张 mesh，无几何缝）。"""
+        if welded is None:
+            return gs
+        band = max(1e-6, float(args.welded_head_band))
+        margin = float(args.welded_head_cut)
+        x = ((gs.xyz[..., 1] - (neck_y[:, None] - margin)) / band).clamp(0, 1)
+        w = x * x * (3.0 - 2.0 * x)
+        op = torch.where(head_bound[None, :, None], gs.opacity * w[..., None],
+                         gs.opacity)
+        return type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+                        opacity=op, color=gs.color, space=gs.space)
+
+    def subset(gs, mask):
+        return type(gs)(xyz=gs.xyz[:, mask], rotation=gs.rotation[:, mask],
+                        scaling=gs.scaling[:, mask], opacity=gs.opacity[:, mask],
+                        color=gs.color[:, mask], space=gs.space)
+
+    torso_basis_guard = None
+    if welded is not None and args.freeze_torso_basis:
+        def torso_basis_guard() -> None:
+            with torch.no_grad():
+                for tensor in (avatar.xyz_b, avatar.rotation_b, avatar.color_b):
+                    tensor.data[:, ~head_bound] = 0.0
+        print("  体层基 : torso-bound 的 xyz_b/rotation_b/color_b 保持 0（静态）")
+
     # 几何初始化允许微小形变（补偿 FLAME/RDF 误差），但每步把切空间偏移投影到
     # 上限之内：否则长期训练时 1% 的高斯会慢慢漂到表面外 8mm+，既不再是
     # 几何初始化，也浪费步数。
@@ -983,6 +1037,8 @@ def main(argv: list[str] | None = None) -> int:
     lpips_from = int(args.lpips_from if args.lpips_from is not None
                      else cfg.get("train.pipeline.lpips_from", 20_000))
     objective = Objective.rgba_avatar_defaults()
+    objective.domain_head = float(args.domain_head_weight)
+    objective.domain_torso = float(args.domain_torso_weight)
     # 几何初始化只监督 FLAME mask 内部，背景/头发/衣服不进入 L1。
     objective.mask_weight = 0.0 if stage == "hard_surface" else mask_weight
     objective.nv_hole = nv_hole
@@ -1138,20 +1194,44 @@ def main(argv: list[str] | None = None) -> int:
                  for i in range(int(mesh_verts.shape[0]))], dim=0)
             out.loss_mask = surface & batch.mask.to(device).bool()
         else:
-            warm = body is not None and int(iteration) < int(body_warmup)
-            if body is not None:
-                render_avatar.head_off = warm
-            out = forward_avatar(
-                render_avatar, rasterizer, mesh,
-                None if weight is None else weight.to(device), cam, bg,
-                options=base_forward, target_image=batch.image.to(device)).out
-            if warm:
-                # 颈部以下才计损失：体层只学衣服，不去学脸
-                rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
-                H = out.alpha.shape[-2]
-                yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
-                body_mask = yy >= rows.view(-1, 1, 1, 1)
-                out.loss_mask = batch.mask.to(device).bool() & body_mask
+            if welded is not None:
+                from live3dgsavatar.training.losses import masked_l1
+
+                gs = avatar.deform(mesh, None if weight is None
+                                   else weight.to(device))
+                neck_y, rows = welded_neck(mesh.verts, cam)
+                gs = welded_cut(gs, neck_y)
+                target = batch.image.to(device)
+                out = render_gaussians(gs, rasterizer, cam, bg,
+                                       target_image=target, build_graph=True)
+                out.loss_mask = batch.mask.to(device).bool()
+                if (objective.domain_head > 0 or objective.domain_torso > 0):
+                    H = out.alpha.shape[-2]
+                    yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
+                    mask = batch.mask.to(device).bool()
+                    head_m = mask & (yy < rows.view(-1, 1, 1, 1))
+                    body_m = mask & (yy >= rows.view(-1, 1, 1, 1))
+                    oh = render_gaussians(subset(gs, head_bound), rasterizer,
+                                          cam, bg, build_graph=True)
+                    ot = render_gaussians(subset(gs, ~head_bound), rasterizer,
+                                          cam, bg, build_graph=True)
+                    out.domain_head_loss = masked_l1(oh.color, target, head_m)
+                    out.domain_torso_loss = masked_l1(ot.color, target, body_m)
+            else:
+                warm = body is not None and int(iteration) < int(body_warmup)
+                if body is not None:
+                    render_avatar.head_off = warm
+                out = forward_avatar(
+                    render_avatar, rasterizer, mesh,
+                    None if weight is None else weight.to(device), cam, bg,
+                    options=base_forward, target_image=batch.image.to(device)).out
+                if warm:
+                    # 颈部以下才计损失：体层只学衣服，不去学脸
+                    rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
+                    H = out.alpha.shape[-2]
+                    yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
+                    body_mask = yy >= rows.view(-1, 1, 1, 1)
+                    out.loss_mask = batch.mask.to(device).bool() & body_mask
         if nv_enabled and (int(iteration) + 1) % int(nv_every) == 0:
             from live3dgsavatar.training.losses import (outside_alpha_loss,
                                                        surface_bg_alpha_loss,
@@ -1270,11 +1350,17 @@ def main(argv: list[str] | None = None) -> int:
         for batch in batches:
             mesh = make_mesh(batch.mesh)
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
-            out = forward_avatar(
-                eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
-                camera, bg,
-                options=(hard_eval if stage == "hard_surface"
-                         else base_eval)).out
+            if welded is not None:
+                gs = avatar.deform(mesh, batch.blend_weight.to(device))
+                neck_y, _ = welded_neck(mesh.verts, camera)
+                out = render_gaussians(welded_cut(gs, neck_y), rasterizer,
+                                       camera, bg)
+            else:
+                out = forward_avatar(
+                    eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
+                    camera, bg,
+                    options=(hard_eval if stage == "hard_surface"
+                             else base_eval)).out
             pred, tgt, mask = out.color, batch.image.to(device), batch.mask.to(device)
             mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
             total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
@@ -1380,6 +1466,9 @@ def main(argv: list[str] | None = None) -> int:
                     mesh = make_mesh(verts)
                     with torch.no_grad():
                         gs = eval_avatar.deform(mesh, weight_i)
+                        if welded is not None:
+                            neck_y, _ = welded_neck(mesh.verts, camera)
+                            gs = welded_cut(gs, neck_y)
                         center = verts[0].mean(dim=0).detach().cpu()
                         for view in robust_views(robust_cfg):
                             verts_v, gs_v = verts, gs
@@ -1391,6 +1480,9 @@ def main(argv: list[str] | None = None) -> int:
                                 mesh_v = make_mesh(verts_v)
                                 gs_v = eval_avatar.deform(
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
+                                if welded is not None:
+                                    neck_y, _ = welded_neck(mesh_v.verts, camera)
+                                    gs_v = welded_cut(gs_v, neck_y)
                                 cam = Camera(
                                     K=scene.K,
                                     w2c=w2c_data.unsqueeze(0).to(device),
@@ -1734,12 +1826,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  [densify] split +{added} → {int(avatar.num_gaussians)}", flush=True)
         densify_hook = densify_post
 
+    post_step = (densify_hook if densify_hook is not None else offset_guard)
+    if welded is not None and torso_basis_guard is not None:
+        post_step = torso_basis_guard
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
                       render_fn=render_fn, params=params_groups,
                       iterations=iterations, batch_size=batch_size,
                       blend_start=blend_start, hooks=hooks, device=device,
-                      post_step=(densify_hook if densify_hook is not None
-                                 else offset_guard))
+                      post_step=post_step)
     timing["t0"] = time.perf_counter()
     report = trainer.run()
 
@@ -1837,7 +1931,13 @@ def main(argv: list[str] | None = None) -> int:
                 pass
         (target / "welded_meta.json").write_text(
             json.dumps({"welded": str(Path(args.welded).resolve()),
-                        "base_frame": bf}, indent=2, ensure_ascii=False),
+                        "base_frame": bf,
+                        "head_cut_margin": float(args.welded_head_cut),
+                        "head_band": float(args.welded_head_band),
+                        "domain_head_weight": float(args.domain_head_weight),
+                        "domain_torso_weight": float(args.domain_torso_weight),
+                        "freeze_torso_basis": bool(args.freeze_torso_basis)},
+                       indent=2, ensure_ascii=False),
             encoding="utf-8")
     print(f"已装入：{target}")
     # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。

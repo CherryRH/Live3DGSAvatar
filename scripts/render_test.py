@@ -510,8 +510,14 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         from live3dgsavatar.data.welded_mesh import load as _load_welded
         _w = _json.loads(wmeta.read_text(encoding="utf-8"))
         _WELDED = _load_welded(_w["welded"]).to("cuda")
+        from live3dgsavatar.data.welded_mesh import WeldedAvatar
+        avatar = WeldedAvatar(
+            avatar, _WELDED,
+            head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
+            head_band=float(_w.get("head_band", 0.03)))
         print(f"  焊接  : {_w['welded']}  {_WELDED.num_verts} 顶点 / "
-              f"{_WELDED.num_faces} 面")
+              f"{_WELDED.num_faces} 面  "
+              f"头域切 {float(_w.get('head_cut_margin', 0.02))*100:.1f} cm")
     body = load_body_for_model(ply.parent)
     if body is not None and _WELDED is not None:
         raise SystemExit("[error] 模型同时有 body.npz 与 welded_meta.json；"

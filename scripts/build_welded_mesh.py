@@ -42,7 +42,7 @@ def parse_args(argv=None):
                    default=REPO_ROOT / "configs/torso.yaml")
     p.add_argument("--out-dir", type=Path,
                    default=REPO_ROOT / "data/shoulder_mesh")
-    p.add_argument("--band-rings", type=int, default=6,
+    p.add_argument("--band-rings", type=int, default=1,
                    help="颈根校正向下衰减的圈数（逐帧构建用）")
     p.add_argument("--preview", type=Path, default=None)
     return p.parse_args(argv)
