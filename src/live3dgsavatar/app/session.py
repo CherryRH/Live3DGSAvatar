@@ -199,6 +199,7 @@ class Session:
         # 否则 `mesh.verts[:, mesh.faces[...]]` 这类索引会抛设备不匹配。
         self.device = str(cfg.get("runtime.device", "cuda"))
         self.avatar = None
+        self._welded = None
         self.scene = None
         # 帧号推进状态（播放/单步）。total 在模型载入后确定。
         self.timeline: FrameTimeline | None = None
@@ -311,6 +312,16 @@ class Session:
                 hint = ("\n        该模型可能是早期容量实验（如 cap2）的产物；"
                         "当前版本只支持 v1 格式，请删除该目录或重新训练。")
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
+
+        # 焊接模型：模型目录有 welded_meta.json 时，逐帧用一张连续网格
+        self._welded = None
+        wmeta = model_ply.parent / "welded_meta.json"
+        if wmeta.is_file():
+            import json as _json
+            from ..data.welded_mesh import load as _load_welded
+            self._welded = _load_welded(
+                _json.loads(wmeta.read_text(encoding="utf-8"))["welded"]).to(
+                    self.device)
 
         # 头 + 躯干：模型目录里有 body.npz 就一起渲染（旧格式会告警退回头层）
         from ..core.body import LayeredAvatar
@@ -638,6 +649,15 @@ class Session:
                       width=self.scene.width,
                       height=self.scene.height).to(self.device)
 
+    def _mesh_from_head(self, mesh):
+        """头/牙齿 `[1,V,3]` → Mesh；焊接模型逐帧构建整张网格。"""
+        if self._welded is not None:
+            return Mesh(verts=self._welded.build_frame(mesh),
+                        faces=self._welded.faces, uvs=self._welded.uvs,
+                        uv_faces=self._welded.uv_faces)
+        return Mesh(verts=mesh, faces=self.scene.faces, uvs=self.scene.uvs,
+                    uv_faces=self.scene.uv_faces)
+
     def render(self) -> tuple[torch.Tensor, "torch.Tensor | None", dict]:
         """按当前参数渲染一帧。
 
@@ -670,8 +690,7 @@ class Session:
                 except Exception:
                     pass
 
-        m = Mesh(verts=mesh, faces=self.scene.faces,
-                 uvs=self.scene.uvs, uv_faces=self.scene.uv_faces)
+        m = self._mesh_from_head(mesh)
         bg = torch.tensor(self.params.background, dtype=torch.float32, device=self.device)
 
         # 相机与缩放系数可能在运行期改过

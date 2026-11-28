@@ -360,6 +360,23 @@ from live3dgsavatar.evaluation.protocol import (  # noqa: E402
 
 # ------------------------------------------------------------- 渲染 --
 
+#: 当前评测模型的焊接网格（由 `_render_model` 从模型目录的 welded_meta.json 设置）
+_WELDED = None
+
+
+def _mesh_from_head(scene, verts):
+    """头/牙齿顶点 → Mesh；焊接模型时逐帧构建整张网格。"""
+    from live3dgsavatar.core.types import Mesh
+    if _WELDED is not None:
+        return Mesh(verts=_WELDED.build_frame(verts), faces=_WELDED.faces,
+                    uvs=_WELDED.uvs, uv_faces=_WELDED.uv_faces)
+    return Mesh(verts=verts, faces=scene.faces, uvs=scene.uvs,
+                uv_faces=scene.uv_faces)
+
+
+def _faces(scene):
+    return _WELDED.faces if _WELDED is not None else scene.faces
+
 
 def _frontal_frame(scene, frames: list[int]) -> int:
     """在本次评测帧里选头姿最接近正脸的一帧做 showcase 基帧。"""
@@ -404,13 +421,12 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
     ref_sharp = None
     for yaw in [0.0] + yaws:
         turned = driver.turn(base, yaw, 0.0)
-        mesh = Mesh(verts=turned.mesh.unsqueeze(0).cuda(),
-                    faces=scene.faces, uvs=scene.uvs, uv_faces=scene.uv_faces)
+        mesh = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
         with torch.no_grad():
             res = render_frame(avatar, avatar_rasterizer[0], mesh,
                                turned.weight.unsqueeze(0).cuda(), camera,
                                torch.zeros(1, 3, 1, 1, device="cuda"))
-            ids = face_id_map(turned.mesh.unsqueeze(0).cuda(), scene.faces,
+            ids = face_id_map(turned.mesh.unsqueeze(0).cuda(), _faces(scene),
                               camera, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
         surf = (ids >= 0).cpu().numpy()
@@ -486,7 +502,20 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     from live3dgsavatar.core.body import LayeredAvatar
     from live3dgsavatar.data.torso import load_body_for_model
 
+    global _WELDED
+    _WELDED = None
+    wmeta = ply.parent / "welded_meta.json"
+    if wmeta.is_file():
+        import json as _json
+        from live3dgsavatar.data.welded_mesh import load as _load_welded
+        _w = _json.loads(wmeta.read_text(encoding="utf-8"))
+        _WELDED = _load_welded(_w["welded"]).to("cuda")
+        print(f"  焊接  : {_w['welded']}  {_WELDED.num_verts} 顶点 / "
+              f"{_WELDED.num_faces} 面")
     body = load_body_for_model(ply.parent)
+    if body is not None and _WELDED is not None:
+        raise SystemExit("[error] 模型同时有 body.npz 与 welded_meta.json；"
+                         "焊接模型不应再加载独立体层")
     if body is not None:
         body = body.to("cuda")
         base_verts = None
@@ -514,8 +543,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     haze_vals: list[float] = []
 
     def run_batch(idx: list[int]):
-        mesh = Mesh(verts=scene.frames_tensor(idx, device="cuda"),
-                    faces=scene.faces, uvs=scene.uvs, uv_faces=scene.uv_faces)
+        mesh = _mesh_from_head(scene, scene.frames_tensor(idx, device="cuda"))
         # 逐帧内参（每帧裁剪框可能不同）；数据集的各帧共用一份，走广播
         K = scene.intrinsics(idx, device="cuda")
         camera = Camera(K=K, w2c=w2c.expand(len(idx), 4, 4).contiguous(),
@@ -667,8 +695,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.pose import rot6d_to_matrix
 
-    mesh = Mesh(verts=scene.frames_tensor([frame_idx], device="cuda"),
-                faces=scene.faces, uvs=scene.uvs, uv_faces=scene.uv_faces)
+    mesh = _mesh_from_head(scene, scene.frames_tensor([frame_idx], device="cuda"))
     weight = scene.weights_tensor([frame_idx], device="cuda")
     K = scene.intrinsics([frame_idx], device="cuda")
     w2c_data = torch.eye(4, dtype=torch.float32)
@@ -697,9 +724,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         draw_gs = gs
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
-            mesh_t = Mesh(verts=turned.mesh.unsqueeze(0).cuda(),
-                          faces=scene.faces, uvs=scene.uvs,
-                          uv_faces=scene.uv_faces)
+            mesh_t = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())
             cam = Camera(K=K, w2c=w2c_data.unsqueeze(0),

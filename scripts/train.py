@@ -197,6 +197,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="hard_surface 阶段允许 --init-ply 热启动（带几何约束的 refine）")
     p.add_argument("--init-ply", type=Path, default=None,
                    help="从已有 PLY warm start（默认从 UV 绑定新建）")
+    p.add_argument("--welded", type=Path, default=None,
+                   help="使用焊接网格资产（如 data/shoulder_mesh/flame2023_welded.npz）；"
+                        "训练时逐帧替代 FLAME 头网格。需要统一模型的 --init-ply")
     p.add_argument("--lr-scale", type=float, default=1.0,
                    help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
     p.add_argument("--force", action="store_true",
@@ -544,6 +547,21 @@ def main(argv: list[str] | None = None) -> int:
                  if args.init_ply is not None else None)
     if init_path is not None and not init_path.is_file():
         raise SystemExit(f"[error] --init-ply 不存在：{init_path}")
+    if args.welded is not None:
+        if stage != "base":
+            raise SystemExit("[error] --welded 目前只用于 --stage base")
+        if init_path is None:
+            raise SystemExit(
+                "[error] --welded 需要 --init-ply：焊接模型的 binding（头 UV + 躯干面）"
+                "不能从 FLAME UV 直接重建；请用 scripts/init_welded.py 的产物")
+        if args.body or bool(cfg.get("train.pipeline.body.enabled", False)):
+            raise SystemExit("[error] --welded 与 --body 不能同时使用")
+        if args.densify:
+            raise SystemExit("[error] --welded 暂不支持 --densify（avatar 配方保持默认）")
+        if args.repair_dir is not None:
+            raise SystemExit("[error] --welded 暂不支持修复图（base 配方无修复图）")
+        if not Path(args.welded).is_file():
+            raise SystemExit(f"[error] --welded 不存在：{args.welded}")
     target_name = args.promote_name or work
     target_dir = models_dir / subject / target_name
     if not args.dry_run and target_dir.exists() and not args.force:
@@ -649,6 +667,33 @@ def main(argv: list[str] | None = None) -> int:
     # ---- 几何与相机 ----
     scene = load_scene(cfg, frames=1, device=str(device))
     glctx = dr.RasterizeCudaContext()
+
+    # 焊接网格：逐帧把头/牙齿 + 躯干合成一张连续 mesh；拓扑用资产里的
+    # faces/uvs（头 UV + 躯干独立 UV），binding 来自 init_ply。
+    welded = None
+    if args.welded is not None:
+        from live3dgsavatar.data.welded_mesh import load as load_welded
+
+        welded = load_welded(args.welded).to(device)
+        train_faces = welded.faces
+        train_uvs = welded.uvs
+        train_uv_faces = welded.uv_faces
+        print(f"  焊接   : {args.welded}  {welded.num_verts} 顶点 / "
+              f"{welded.num_faces} 面（颈根环 {len(welded.head_ring)} 点共享）")
+    else:
+        train_faces = scene.faces.to(device)
+        train_uvs = scene.uvs.to(device)
+        train_uv_faces = scene.uv_faces.to(device)
+
+    def make_mesh(verts: torch.Tensor) -> Mesh:
+        """head verts `[B,Vh,3]` → 训练用 Mesh（焊接或原始 FLAME）。"""
+        if welded is not None:
+            return Mesh(verts=welded.build_frame(verts.to(device)),
+                        faces=train_faces, uvs=train_uvs,
+                        uv_faces=train_uv_faces)
+        return Mesh(verts=verts.to(device), faces=train_faces, uvs=train_uvs,
+                    uv_faces=train_uv_faces)
+
     if init_path is not None:
         avatar = load_ply(init_path, config=avatar_cfg, device=str(device))
         print(f"  初始化 : {init_path}（warm start）")
@@ -1055,8 +1100,7 @@ def main(argv: list[str] | None = None) -> int:
     base_eval = ForwardOptions()
 
     def render_fn(mesh_verts, weight, batch, iteration):
-        mesh = Mesh(verts=mesh_verts.to(device), faces=scene.faces.to(device),
-                    uvs=scene.uvs.to(device), uv_faces=scene.uv_faces.to(device))
+        mesh = make_mesh(mesh_verts)
         if getattr(batch, "K", None) is not None:
             cam = Camera(K=batch.K.to(device), w2c=batch.w2c.to(device),
                          width=scene.width, height=scene.height).to(device)
@@ -1134,11 +1178,9 @@ def main(argv: list[str] | None = None) -> int:
                 cam_nv = Camera(K=scene.K, w2c=view_nv.unsqueeze(0).to(device),
                                 width=scene.width,
                                 height=scene.height).to(device)
-            mesh_nv = Mesh(verts=verts_nv, faces=scene.faces.to(device),
-                           uvs=scene.uvs.to(device),
-                           uv_faces=scene.uv_faces.to(device))
+            mesh_nv = make_mesh(verts_nv)
             with torch.no_grad():
-                ids_nv = face_id_map(verts_nv, scene.faces.to(device),
+                ids_nv = face_id_map(verts_nv, train_faces,
                                      cam_nv, glctx, flip_y=False)
                 surface_nv = ids_nv >= 0
                 supported_nv = None
@@ -1226,8 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[warn] 验证集遍历失败：{type(e).__name__}: {e}", flush=True)
             raise
         for batch in batches:
-            mesh = Mesh(verts=batch.mesh.to(device), faces=scene.faces.to(device),
-                        uvs=scene.uvs.to(device), uv_faces=scene.uv_faces.to(device))
+            mesh = make_mesh(batch.mesh)
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
             out = forward_avatar(
                 eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
@@ -1336,9 +1377,7 @@ def main(argv: list[str] | None = None) -> int:
                         continue
                     verts = batch.mesh[i:i + 1].to(device)
                     weight_i = batch.blend_weight[i:i + 1].to(device)
-                    mesh = Mesh(verts=verts, faces=scene.faces.to(device),
-                                uvs=scene.uvs.to(device),
-                                uv_faces=scene.uv_faces.to(device))
+                    mesh = make_mesh(verts)
                     with torch.no_grad():
                         gs = eval_avatar.deform(mesh, weight_i)
                         center = verts[0].mean(dim=0).detach().cpu()
@@ -1349,10 +1388,7 @@ def main(argv: list[str] | None = None) -> int:
                                 turned = pose_driver.turn(
                                     int(batch.indices[i]), view.yaw, view.pitch)
                                 verts_v = turned.mesh.unsqueeze(0).to(device)
-                                mesh_v = Mesh(verts=verts_v,
-                                              faces=scene.faces.to(device),
-                                              uvs=scene.uvs.to(device),
-                                              uv_faces=scene.uv_faces.to(device))
+                                mesh_v = make_mesh(verts_v)
                                 gs_v = eval_avatar.deform(
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
                                 cam = Camera(
@@ -1370,7 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
                             out = render_gaussians(
                                 gs_v, rasterizer, cam,
                                 torch.zeros(1, 3, 1, 1, device=device))
-                            ids = face_id_map(verts_v, scene.faces, cam, glctx)
+                            ids = face_id_map(verts_v, train_faces, cam, glctx)
                             surface = ids >= 0
                             if bool(surface.any()):
                                 alpha = out.alpha[0, 0]
@@ -1503,7 +1539,7 @@ def main(argv: list[str] | None = None) -> int:
 
             脖子/胸口在图像里是背景，mask 会排除，所以不会被当成"看到过"。
             """
-            n_faces = int(scene.faces.shape[0])
+            n_faces = int(train_faces.shape[0])
             counts = np.zeros(n_faces, np.int64)
             flip = None
             seen = 0
@@ -1515,16 +1551,14 @@ def main(argv: list[str] | None = None) -> int:
                     verts = batch.mesh[i:i + 1].to(device)
                     weight_i = batch.blend_weight[i:i + 1].to(device)
                     if flip is None:
-                        mesh = Mesh(verts=verts, faces=scene.faces.to(device),
-                                    uvs=scene.uvs.to(device),
-                                    uv_faces=scene.uv_faces.to(device))
+                        mesh = make_mesh(verts)
                         with torch.no_grad():
                             out = render_frame(avatar, rasterizer, mesh,
                                                weight_i, camera, bg_stats)
                         flip, _ = detect_flip(
-                            verts, scene.faces, camera, glctx,
+                            verts, train_faces, camera, glctx,
                             out.alpha[0, 0].detach().cpu().numpy())
-                    ids = face_id_map(verts, scene.faces, camera, glctx,
+                    ids = face_id_map(verts, train_faces, camera, glctx,
                                       flip_y=flip).detach().cpu().numpy()
                     fg = batch.mask[i, 0].numpy() > 0.5
                     sel = fg & (ids >= 0)
@@ -1791,6 +1825,20 @@ def main(argv: list[str] | None = None) -> int:
             _src = out_dir / _name
             if _src.is_file():
                 _sh.copyfile(_src, target / _dst)
+    if welded is not None:
+        # 焊接模型需要知道逐帧网格资产；写进模型目录供 eval/GUI 复用。
+        bf = 845
+        sib = init_path.with_name("welded_meta.json") if init_path else None
+        if sib is not None and sib.is_file():
+            try:
+                import json as _json
+                bf = int(_json.loads(sib.read_text())["base_frame"])
+            except (OSError, KeyError, ValueError):
+                pass
+        (target / "welded_meta.json").write_text(
+            json.dumps({"welded": str(Path(args.welded).resolve()),
+                        "base_frame": bf}, indent=2, ensure_ascii=False),
+            encoding="utf-8")
     print(f"已装入：{target}")
     # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。
     for duplicate in (final_ply, best_ply, out_dir / "body_best.npz",

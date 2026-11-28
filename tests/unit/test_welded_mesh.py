@@ -94,3 +94,14 @@ def test_torso_lower_rings_do_not_rotate_with_head() -> None:
     assert not torch.allclose(out[3:6], asset.verts[3:6], atol=1e-4)
     shift = head.mean(0) - asset.verts[:3].mean(0)
     assert torch.allclose(out[6:9], asset.verts[6:9] + shift, atol=1e-5)
+
+
+def test_build_frame_batch_matches_loop() -> None:
+    asset = _asset()
+    heads = torch.stack([
+        torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        torch.tensor([[0.2, 0.1, 0.0], [1.2, 0.1, 0.0], [0.2, 1.1, 0.0]]),
+    ])
+    batched = asset.build_frame(heads)
+    looped = torch.stack([asset.build_frame(h) for h in heads])
+    assert torch.allclose(batched, looped, atol=1e-6)

@@ -51,37 +51,40 @@ class WeldedMesh:
                           band_rings=self.band_rings, meta=self.meta)
 
     def build_frame(self, head_verts: torch.Tensor) -> torch.Tensor:
-        """头/牙齿当前帧顶点 `[V_head,3]` → 焊接后的整张网格 `[V,3]`。
+        """头/牙齿当前帧顶点 `[V_head,3]` 或 `[B,V_head,3]` → 焊接网格。
 
         头环顶点在返回张量里就是 `head_verts[head_ring]`（**逐位相同**），
         躯干面引用这些下标，所以交界处没有重复顶点、没有缝。
         """
-        if head_verts.shape[0] < int(self.n_head):
+        single = head_verts.ndim == 2
+        src = head_verts[None] if single else head_verts
+        if src.shape[1] < int(self.n_head):
             raise ValueError(
-                f"头顶点数 {head_verts.shape[0]} 少于焊接资产要求的 {self.n_head}")
-        device = head_verts.device
-        dtype = head_verts.dtype
+                f"头顶点数 {src.shape[1]} 少于焊接资产要求的 {self.n_head}")
+        device = src.device
+        dtype = src.dtype
         ring = torch.as_tensor(self.head_ring, device=device)
-        cur_ring = head_verts[ring].to(torch.float64)
+        cur_ring = src[:, ring].to(torch.float64)             # [B,R,3]
         can_ring = self.verts[ring].to(device=device, dtype=torch.float64)
         # 躯干只跟身体**平移**：如果把颈根环的 Kabsch 旋转也带下去，头一仰/一转
         # 整个胸腔会跟着转（侧视会看到前胸/后背前后颠倒的错觉）。
-        t = cur_ring.mean(0) - can_ring.mean(0)
-        torso = self.verts[self.n_head:].to(device=device, dtype=torch.float64) + t
-        ring_t = can_ring + t
-        corr = cur_ring - ring_t                             # [R,3] 逐点残差
+        t = cur_ring.mean(1) - can_ring.mean(0)              # [B,3]
+        torso = (self.verts[self.n_head:].to(device=device, dtype=torch.float64)
+                 + t[:, None, :])                            # [B,Vt,3]
+        ring_t = can_ring[None] + t[:, None, :]
+        corr = cur_ring - ring_t                             # [B,R,3]
         n = int(self.torso_ring_count)
         band = max(1, int(self.band_rings))
         for k in range(1, int(self.torso_rings) + 1):
-            # k=1 完全跟随头环，k>=band 完全交给 body 刚体
+            # k=1 完全跟随头环，k>=band 完全交给 body 平移
             u = min(1.0, max(0.0, (k - 1) / max(1, band - 1)))
             w = 1.0 - (u * u * (3.0 - 2.0 * u))
             if w <= 0:
                 continue
             sl = slice((k - 1) * n, k * n)
-            # 该圈的角向顺序与 ring 相同
-            torso[sl] = torso[sl] + w * corr
-        return torch.cat([head_verts.to(torch.float64), torso], dim=0).to(dtype)
+            torso[:, sl] = torso[:, sl] + w * corr
+        out = torch.cat([src.to(torch.float64), torso], dim=1).to(dtype)
+        return out[0] if single else out
 
     @property
     def num_verts(self) -> int:
