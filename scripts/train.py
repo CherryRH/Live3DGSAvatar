@@ -209,7 +209,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--domain-torso-weight", type=float, default=0.0,
                    help="绑定域分区：torso-bound 子集在下半区的 L1 权重")
     p.add_argument("--freeze-torso-basis", action="store_true",
-                   help="焊接模型：把 torso-bound 高斯的 blendshape 基清零（保持静态）")
+                   help="焊接模型：把 torso-bound 高斯的 xyz/rotation/color 基都清零")
+    p.add_argument("--freeze-torso-geometry", action="store_true",
+                   help="焊接模型：只冻结 torso-bound 的 xyz_b/rotation_b（几何静态，颜色基可学）")
+    p.add_argument("--torso-color-basis", type=int, default=-1,
+                   help="torso-bound 只保留前 K 个颜色基（-1=全保留；0=颜色基也冻结）")
     p.add_argument("--lr-scale", type=float, default=1.0,
                    help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
     p.add_argument("--force", action="store_true",
@@ -1007,12 +1011,27 @@ def main(argv: list[str] | None = None) -> int:
                         color=gs.color[:, mask], space=gs.space)
 
     torso_basis_guard = None
-    if welded is not None and args.freeze_torso_basis:
+    if welded is not None and (args.freeze_torso_basis
+                               or args.freeze_torso_geometry
+                               or args.torso_color_basis >= 0):
+        freeze_all = bool(args.freeze_torso_basis)
+        kb = int(args.torso_color_basis)
+
         def torso_basis_guard() -> None:
             with torch.no_grad():
-                for tensor in (avatar.xyz_b, avatar.rotation_b, avatar.color_b):
-                    tensor.data[:, ~head_bound] = 0.0
-        print("  体层基 : torso-bound 的 xyz_b/rotation_b/color_b 保持 0（静态）")
+                if freeze_all or args.freeze_torso_geometry:
+                    avatar.xyz_b.data[:, ~head_bound] = 0.0
+                    avatar.rotation_b.data[:, ~head_bound] = 0.0
+                if freeze_all or kb >= 0:
+                    if kb <= 0:
+                        avatar.color_b.data[:, ~head_bound] = 0.0
+                    else:
+                        avatar.color_b.data[kb:, ~head_bound] = 0.0
+
+        label = ("全部基" if freeze_all
+                 else f"几何基；颜色基前 {kb} 个" if kb >= 0
+                 else "几何基")
+        print(f"  体层基 : torso-bound 冻结 {label}")
 
     # 几何初始化允许微小形变（补偿 FLAME/RDF 误差），但每步把切空间偏移投影到
     # 上限之内：否则长期训练时 1% 的高斯会慢慢漂到表面外 8mm+，既不再是
