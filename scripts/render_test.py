@@ -514,7 +514,9 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         avatar = WeldedAvatar(
             avatar, _WELDED,
             head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
-            head_band=float(_w.get("head_band", 0.03)))
+            head_band=float(_w.get("head_band", 0.03)),
+            body_color_kb=int(_w.get("body_color_kb", 0)),
+            body_slice=tuple(_w.get("body_slice", (126, 129))))
         print(f"  焊接  : {_w['welded']}  {_WELDED.num_verts} 顶点 / "
               f"{_WELDED.num_faces} 面  "
               f"头域切 {float(_w.get('head_cut_margin', 0.02))*100:.1f} cm")

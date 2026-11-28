@@ -130,11 +130,15 @@ class WeldedAvatar:
 
     def __init__(self, avatar, welded: "WeldedMesh", *,
                  head_cut_margin: float = 0.02,
-                 head_band: float = 0.03) -> None:
+                 head_band: float = 0.03,
+                 body_color_kb: int = 0,
+                 body_slice: tuple[int, int] = (126, 129)) -> None:
         self.avatar = avatar
         self.welded = welded
         self.head_cut_margin = float(head_cut_margin)
         self.head_band = max(1e-6, float(head_band))
+        self.body_color_kb = int(body_color_kb)
+        self.body_slice = (int(body_slice[0]), int(body_slice[1]))
         n_head_faces = int(welded.meta.get("n_head_faces", 0))
         self.head_bound = (avatar.binding_face_id < n_head_faces)
 
@@ -147,6 +151,21 @@ class WeldedAvatar:
         from ..core.types import GaussianSet
 
         gs = self.avatar.deform(mesh, weight)
+        if self.body_color_kb > 0:
+            coeff = (weight[:, self.body_slice[0]:self.body_slice[1]]
+                     if weight is not None else None)
+            if coeff is None:
+                coeff = torch.zeros(gs.color.shape[0], self.body_color_kb,
+                                    device=gs.color.device)
+            basis = self.avatar.color_b[:self.body_color_kb][
+                :, ~self.head_bound].reshape(self.body_color_kb, -1, 1, 3)
+            delta = torch.einsum("bk,knmc->bnmc", coeff, basis)
+            color = gs.color.clone()
+            color[:, ~self.head_bound] = (self.avatar.color[~self.head_bound]
+                                          + delta)
+            gs = GaussianSet(xyz=gs.xyz, rotation=gs.rotation,
+                             scaling=gs.scaling, opacity=gs.opacity,
+                             color=color, space=gs.space)
         ring = torch.as_tensor(self.welded.head_ring, device=gs.xyz.device)
         neck_y = mesh.verts[:, ring].mean(1)[:, 1]
         x = ((gs.xyz[..., 1] - (neck_y[:, None] - self.head_cut_margin))

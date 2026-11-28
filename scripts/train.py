@@ -214,6 +214,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="焊接模型：只冻结 torso-bound 的 xyz_b/rotation_b（几何静态，颜色基可学）")
     p.add_argument("--torso-color-basis", type=int, default=-1,
                    help="torso-bound 只保留前 K 个颜色基（-1=全保留；0=颜色基也冻结）")
+    p.add_argument("--body-color-driver", choices=("head", "trans"), default="head",
+                   help="torso 颜色基的驱动：head=共享 head 系数；trans=只用 [126:129] 平移"
+                        "（配合 --freeze-torso-geometry --torso-color-basis 3）")
     p.add_argument("--lr-scale", type=float, default=1.0,
                    help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
     p.add_argument("--force", action="store_true",
@@ -1010,6 +1013,25 @@ def main(argv: list[str] | None = None) -> int:
                         scaling=gs.scaling[:, mask], opacity=gs.opacity[:, mask],
                         color=gs.color[:, mask], space=gs.space)
 
+    body_color_kb = 3 if (welded is not None
+                          and args.body_color_driver == "trans") else 0
+    body_slice = (126, 129)
+
+    def body_color(gs, weight):
+        """torso 颜色改用 body 平移驱动的小基（与 head 系数解耦）。"""
+        if body_color_kb <= 0:
+            return gs
+        coeff = (torch.zeros(gs.color.shape[0], body_color_kb,
+                             device=gs.color.device) if weight is None
+                 else weight[:, body_slice[0]:body_slice[1]])
+        basis = avatar.color_b[:body_color_kb][:, ~head_bound].reshape(
+            body_color_kb, -1, 1, 3)
+        delta = torch.einsum("bk,knmc->bnmc", coeff, basis)
+        color = gs.color.clone()
+        color[:, ~head_bound] = avatar.color[~head_bound] + delta
+        return type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+                        opacity=gs.opacity, color=color, space=gs.space)
+
     torso_basis_guard = None
     if welded is not None and (args.freeze_torso_basis
                                or args.freeze_torso_geometry
@@ -1218,6 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 gs = avatar.deform(mesh, None if weight is None
                                    else weight.to(device))
+                gs = body_color(gs, None if weight is None else weight.to(device))
                 neck_y, rows = welded_neck(mesh.verts, cam)
                 gs = welded_cut(gs, neck_y)
                 target = batch.image.to(device)
@@ -1371,6 +1394,7 @@ def main(argv: list[str] | None = None) -> int:
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
             if welded is not None:
                 gs = avatar.deform(mesh, batch.blend_weight.to(device))
+                gs = body_color(gs, batch.blend_weight.to(device))
                 neck_y, _ = welded_neck(mesh.verts, camera)
                 out = render_gaussians(welded_cut(gs, neck_y), rasterizer,
                                        camera, bg)
@@ -1485,6 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
                     mesh = make_mesh(verts)
                     with torch.no_grad():
                         gs = eval_avatar.deform(mesh, weight_i)
+                        gs = body_color(gs, weight_i)
                         if welded is not None:
                             neck_y, _ = welded_neck(mesh.verts, camera)
                             gs = welded_cut(gs, neck_y)
@@ -1499,6 +1524,8 @@ def main(argv: list[str] | None = None) -> int:
                                 mesh_v = make_mesh(verts_v)
                                 gs_v = eval_avatar.deform(
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
+                                gs_v = body_color(
+                                    gs_v, turned.weight.unsqueeze(0).to(device))
                                 if welded is not None:
                                     neck_y, _ = welded_neck(mesh_v.verts, camera)
                                     gs_v = welded_cut(gs_v, neck_y)
@@ -1955,7 +1982,10 @@ def main(argv: list[str] | None = None) -> int:
                         "head_band": float(args.welded_head_band),
                         "domain_head_weight": float(args.domain_head_weight),
                         "domain_torso_weight": float(args.domain_torso_weight),
-                        "freeze_torso_basis": bool(args.freeze_torso_basis)},
+                        "freeze_torso_basis": bool(args.freeze_torso_basis),
+                        "body_color_driver": args.body_color_driver,
+                        "body_color_kb": int(body_color_kb),
+                        "body_slice": list(body_slice)},
                        indent=2, ensure_ascii=False),
             encoding="utf-8")
     print(f"已装入：{target}")
