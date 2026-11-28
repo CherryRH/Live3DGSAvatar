@@ -30,7 +30,7 @@ paths:
   models_dir: models
 
   # FLAME 资产目录（含 generic_model.pkl 与 flame_uv.npz）。
-  flame_dir: data/FLAME2020
+  flame_dir: data/FLAME2023
 
   # 模型文件名（相对 <models_dir>/<对象>/<版本>/）。
   # 若模型放在别处，可写绝对路径（脚本的 --ply 就是这么用的）。

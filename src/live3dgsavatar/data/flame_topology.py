@@ -66,9 +66,16 @@ _F_TEETH_LOWER = torch.tensor([
 
 
 def asset_paths(flame_dir: Path) -> tuple[Path, Path]:
-    """FLAME 资产路径：`(generic_model.pkl, flame_uv.npz)`。"""
+    """FLAME 资产路径：`(几何 pkl, flame_uv.npz)`。
+
+    FLAME2020 叫 `generic_model.pkl`，2023 叫 `flame2023.pkl`；两者拓扑一致
+    （5023 顶点 + 同一套 UV），优先用 2020，缺失时回退 2023。
+    """
     d = Path(flame_dir)
-    return d / "generic_model.pkl", d / "flame_uv.npz"
+    geom = d / "generic_model.pkl"
+    if not geom.is_file():
+        geom = d / "flame2023.pkl"
+    return geom, d / "flame_uv.npz"
 
 
 def fingerprint(flame_dir: Path) -> str:
@@ -94,7 +101,8 @@ def build(flame_dir: Path) -> dict[str, torch.Tensor]:
     if not geom_path.exists():
         raise FileNotFoundError(
             f"缺少 FLAME 模型：{geom_path}\n"
-            "请从 https://flame.is.tue.mpg.de/ 下载 FLAME 2020 并解压到 data/FLAME2020/")
+            "需要 FLAME2020 的 generic_model.pkl 或 FLAME2023 的 flame2023.pkl；"
+            "目录由 paths.flame_dir 指定")
     if not uv_path.exists():
         raise FileNotFoundError(
             f"缺少 FLAME UV 资产：{uv_path}（随本项目提供，应已在仓库中）")

@@ -226,9 +226,9 @@ def main(argv=None) -> int:
     data = REPO_ROOT / "datasets" / args.subject
     import numpy as np
     from live3dgsavatar.data.flame_topology import load as load_topo
-    from live3dgsavatar.config import REPO_ROOT as ROOT
+    from live3dgsavatar.config import REPO_ROOT as ROOT, load_config
 
-    flame_dir = ROOT / "data" / "FLAME2020"
+    flame_dir = load_config().get("paths.flame_dir") or (ROOT / "data" / "FLAME2023")
     manifest = data / "render_inputs.npz"
     if manifest.is_file():
         # 世界坐标的帧网格：躯干必须和数据集/相机在同一坐标系
