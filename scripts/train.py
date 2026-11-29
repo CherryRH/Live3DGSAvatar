@@ -212,6 +212,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="焊接模型：只冻结 torso-bound 的 xyz_b/rotation_b（几何静态，颜色基可学）")
     p.add_argument("--torso-color-basis", type=int, default=-1,
                    help="torso-bound 只保留前 K 个颜色基（-1=全保留；0=颜色基也冻结）")
+    p.add_argument("--freeze-torso-color", action="store_true",
+                   help="冻结 torso-bound 的 base color/color_b（用于 baked anchors）")
     p.add_argument("--body-color-driver", choices=("head", "trans"), default="head",
                    help="torso 颜色基的驱动：head=共享 head 系数；trans=只用 [126:129] 平移"
                         "（配合 --freeze-torso-geometry --torso-color-basis 3）")
@@ -1041,6 +1043,15 @@ def main(argv: list[str] | None = None) -> int:
         color[:, ~head_bound] = avatar.color[~head_bound] + delta
         return type(gs)(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
                         opacity=gs.opacity, color=color, space=gs.space)
+
+    torso_color_guard = None
+    if welded is not None and args.freeze_torso_color:
+        color_ref = avatar.color.data[~head_bound].clone()
+
+        def torso_color_guard() -> None:
+            with torch.no_grad():
+                avatar.color.data[~head_bound] = color_ref
+                avatar.color_b.data[:, ~head_bound] = 0.0
 
     torso_basis_guard = None
     if welded is not None and (args.freeze_torso_basis
@@ -1909,6 +1920,8 @@ def main(argv: list[str] | None = None) -> int:
     post_step = (densify_hook if densify_hook is not None else offset_guard)
     if welded is not None and torso_basis_guard is not None:
         post_step = torso_basis_guard
+    if torso_color_guard is not None:
+        post_step = torso_color_guard
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
                       render_fn=render_fn, params=params_groups,
                       iterations=iterations, batch_size=batch_size,
@@ -2022,6 +2035,7 @@ def main(argv: list[str] | None = None) -> int:
                         "domain_head_weight": float(args.domain_head_weight),
                         "domain_torso_weight": float(args.domain_torso_weight),
                         "freeze_torso_basis": bool(args.freeze_torso_basis),
+                        "freeze_torso_color": bool(args.freeze_torso_color),
                         "body_color_driver": args.body_color_driver,
                         "body_color_kb": int(body_color_kb),
                         "body_slice": list(body_slice)},
