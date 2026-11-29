@@ -256,6 +256,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="归属过渡带（像素，默认 10）")
     p.add_argument("--anchor-texture", type=Path, default=None,
                    help="共享 torso UV texture npz（bake_torso_texture.py 产物）")
+    p.add_argument("--neck-guard", action="store_true",
+                   help="纯头层：只约束颈根附近，忽略颈下衣服/背景")
+    p.add_argument("--neck-margin", type=float, default=0.02)
+    p.add_argument("--neck-band", type=float, default=0.03)
+    p.add_argument("--neck-radius", type=float, default=0.12)
+    p.add_argument("--neck-loss-margin", type=float, default=0.03)
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -697,6 +703,14 @@ def main(argv: list[str] | None = None) -> int:
     scene = load_scene(cfg, frames=1, device=str(device))
     glctx = dr.RasterizeCudaContext()
 
+    neck_ring = None
+    if args.neck_guard:
+        from live3dgsavatar.core.neck_guard import find_neck_ring
+        neck_ring = find_neck_ring(scene.faces.cpu(),
+                                   scene.frames_tensor([0]).cpu())
+        print(f"  neck   : 颈根环 {len(neck_ring)} 点（局部保护，margin "
+              f"{args.neck_margin*100:.1f} cm）")
+
     # 焊接网格：逐帧把头/牙齿 + 躯干合成一张连续 mesh；拓扑用资产里的
     # faces/uvs（头 UV + 躯干独立 UV），binding 来自 init_ply。
     welded = None
@@ -746,6 +760,12 @@ def main(argv: list[str] | None = None) -> int:
         anchor_avatar = TorsoTexAvatar(avatar, tex, uv, hb).to(device)
         print(f"  anchor : {args.anchor_texture}  texture "
               f"{tuple(tex.shape)}  torso {int((~hb).sum())}")
+    neck_guard = None
+    if args.neck_guard:
+        from live3dgsavatar.core.neck_guard import NeckGuardAvatar
+        neck_guard = NeckGuardAvatar(
+            avatar, neck_ring, margin=args.neck_margin,
+            band=args.neck_band, radius=args.neck_radius).to(device)
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
@@ -975,7 +995,8 @@ def main(argv: list[str] | None = None) -> int:
         if body_warmup > 0:
             print(f"  躯干课程：前 {body_warmup} 步头层透明，只学颈线以下")
 
-    render_avatar = anchor_avatar if anchor_avatar is not None else avatar
+    render_avatar = neck_guard if neck_guard is not None else (
+        anchor_avatar if anchor_avatar is not None else avatar)
     if body is not None:
         render_avatar = LayeredAvatar(
             avatar, body, base_verts=base_sample.mesh,
@@ -1321,6 +1342,26 @@ def main(argv: list[str] | None = None) -> int:
                     render_avatar, rasterizer, mesh,
                     None if weight is None else weight.to(device), cam, bg,
                     options=base_forward, target_image=batch.image.to(device)).out
+                if neck_guard is not None:
+                    ring = torch.as_tensor(neck_ring, device=device)
+                    c = mesh.verts[:, ring].mean(1)
+                    b = int(c.shape[0])
+                    w2c = (cam.w2c if cam.w2c.shape[0] == b
+                           else cam.w2c[:1].expand(b, -1, -1))
+                    Kc = (cam.K if cam.K.shape[0] == b
+                          else cam.K[:1].expand(b, -1, -1))
+                    x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
+                    uv = torch.einsum("bij,bj->bi", Kc, x)
+                    rows = (uv[:, 1] / x[:, 2].clamp_min(1e-6)).round().long()
+                    c2 = c.clone(); c2[:, 1] += float(args.neck_loss_margin)
+                    x2 = (torch.einsum("bij,bj->bi", w2c[:, :3, :3], c2)
+                          + w2c[:, :3, 3])
+                    uv2 = torch.einsum("bij,bj->bi", Kc, x2)
+                    rows2 = (uv2[:, 1] / x2[:, 2].clamp_min(1e-6)).round().long()
+                    H = out.alpha.shape[-2]
+                    yy = torch.arange(H, device=device).view(1, 1, H, 1)
+                    keep = yy <= rows2.view(-1, 1, 1, 1)
+                    out.loss_mask = batch.mask.to(device).bool() & keep
                 if warm:
                     # 颈部以下才计损失：体层只学衣服，不去学脸
                     rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
@@ -1660,6 +1701,7 @@ def main(argv: list[str] | None = None) -> int:
     def save(iteration: int) -> None:
         path = out_dir / f"model_{iteration:06d}.ply"
         save_ply(avatar, path)
+        save_neck()
         secs = _elapsed()
         timing["saves"].append({"iteration": iteration, "file": path.name,
                                 "seconds": round(secs, 1)})
@@ -1674,6 +1716,16 @@ def main(argv: list[str] | None = None) -> int:
                  tex=anchor_avatar.tex.detach().cpu().numpy()[0],
                  uv=anchor_avatar.uv_torso.detach().cpu().numpy(),
                  head_faces=np.int64(anchor_head_faces))
+
+    def save_neck() -> None:
+        if neck_guard is None:
+            return
+        (out_dir / "neck_guard.json").write_text(json.dumps({
+            "neck_ring": [int(i) for i in neck_ring],
+            "margin": float(args.neck_margin),
+            "band": float(args.neck_band),
+            "radius": float(args.neck_radius),
+        }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def body_meta() -> dict:
         from dataclasses import asdict
@@ -1714,6 +1766,7 @@ def main(argv: list[str] | None = None) -> int:
         """验证指标刷新最好成绩时存一份 —— 后训变差也能拿回好的那份。"""
         save_ply(avatar, out_dir / "model_best.ply")
         save_texture()
+        save_neck()
         save_body("_best")
         secs = _elapsed()
         timing["best"] = secs
@@ -2036,6 +2089,11 @@ def main(argv: list[str] | None = None) -> int:
     except (FileExistsError, FileNotFoundError) as e:
         print(f"[error] {e}", file=sys.stderr)
         return 1
+    if neck_guard is not None:
+        import shutil as _sh3
+        _src_neck = out_dir / "neck_guard.json"
+        if _src_neck.is_file():
+            _sh3.copyfile(_src_neck, target / "neck_guard.json")
     if anchor_avatar is not None:
         import shutil as _sh2
         _src_tex = out_dir / "torso_tex.npz"

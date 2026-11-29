@@ -316,6 +316,16 @@ class Session:
                         "当前版本只支持 v1 格式，请删除该目录或重新训练。")
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
 
+        _neck_meta = model_ply.parent / "neck_guard.json"
+        if _neck_meta.is_file():
+            import json as _json_n
+            from ..core.neck_guard import NeckGuardAvatar
+            _n = _json_n.loads(_neck_meta.read_text(encoding="utf-8"))
+            avatar = NeckGuardAvatar(avatar, _n["neck_ring"],
+                                     margin=float(_n["margin"]),
+                                     band=float(_n["band"]),
+                                     radius=float(_n["radius"]))
+
         # 焊接模型：模型目录有 welded_meta.json 时，逐帧用一张连续网格
         self._welded = None
         wmeta = model_ply.parent / "welded_meta.json"

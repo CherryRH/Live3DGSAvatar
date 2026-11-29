@@ -518,6 +518,16 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     from live3dgsavatar.core.body import LayeredAvatar
     from live3dgsavatar.data.torso import load_body_for_model
 
+    _neck_meta = ply.parent / "neck_guard.json"
+    if _neck_meta.is_file():
+        import json as _json2
+        from live3dgsavatar.core.neck_guard import NeckGuardAvatar
+        _n = _json2.loads(_neck_meta.read_text(encoding="utf-8"))
+        avatar = NeckGuardAvatar(avatar, _n["neck_ring"],
+                                 margin=float(_n["margin"]),
+                                 band=float(_n["band"]),
+                                 radius=float(_n["radius"]))
+        print(f"  颈根保护: {len(_n['neck_ring'])} 点")
     global _WELDED
     _WELDED = None
     wmeta = ply.parent / "welded_meta.json"
