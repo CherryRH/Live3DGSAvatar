@@ -324,6 +324,7 @@ class Session:
             from ..data.welded_mesh import WeldedAvatar
             avatar = WeldedAvatar(
                 avatar, self._welded,
+                head_cut=bool(_w.get("head_cut", True)),
                 head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
                 head_band=float(_w.get("head_band", 0.03)),
                 body_color_kb=int(_w.get("body_color_kb", 0)),

@@ -170,13 +170,15 @@ class WeldedAvatar:
                  head_cut_margin: float = 0.02,
                  head_band: float = 0.03,
                  body_color_kb: int = 0,
-                 body_slice: tuple[int, int] = (126, 129)) -> None:
+                 body_slice: tuple[int, int] = (126, 129),
+                 head_cut: bool = True) -> None:
         self.avatar = avatar
         self.welded = welded
         self.head_cut_margin = float(head_cut_margin)
         self.head_band = max(1e-6, float(head_band))
         self.body_color_kb = int(body_color_kb)
         self.body_slice = (int(body_slice[0]), int(body_slice[1]))
+        self.head_cut = bool(head_cut)
         n_head_faces = int(welded.meta.get("n_head_faces", 0))
         self.head_bound = (avatar.binding_face_id < n_head_faces)
 
@@ -204,6 +206,8 @@ class WeldedAvatar:
             gs = GaussianSet(xyz=gs.xyz, rotation=gs.rotation,
                              scaling=gs.scaling, opacity=gs.opacity,
                              color=color, space=gs.space)
+        if not self.head_cut:
+            return gs
         ring = torch.as_tensor(self.welded.head_ring, device=gs.xyz.device)
         neck_y = mesh.verts[:, ring].mean(1)[:, 1]
         x = ((gs.xyz[..., 1] - (neck_y[:, None] - self.head_cut_margin))

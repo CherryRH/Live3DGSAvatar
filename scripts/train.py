@@ -197,9 +197,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="hard_surface 阶段允许 --init-ply 热启动（带几何约束的 refine）")
     p.add_argument("--init-ply", type=Path, default=None,
                    help="从已有 PLY warm start（默认从 UV 绑定新建）")
-    p.add_argument("--welded", type=Path, default=None,
-                   help="使用焊接网格资产（如 data/shoulder_mesh/flame2023_welded.npz）；"
-                        "训练时逐帧替代 FLAME 头网格。需要统一模型的 --init-ply")
+    p.add_argument("--welded", type=Path, default=None, help=argparse.SUPPRESS)
     p.add_argument("--welded-head-cut", type=float, default=0.02,
                    help="焊接模型：头域高斯在颈根环中心下方多少米关闭（默认 0.02）")
     p.add_argument("--welded-head-band", type=float, default=0.03,
@@ -245,8 +243,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="前 N 步头层透明、只学颈线以下（默认取 "
                         "train.pipeline.body.warmup_steps，0=关闭）")
     p.add_argument("--body", action="store_true",
-                   help="加载躯干层（torso.obj）联合训练；参数见 "
-                        "train.pipeline.body，另存 body.npz")
+                   help="使用 FLAME2023 上半身扩展资产（统一 mesh/高斯）；"
+                        "默认不加域监督，可再开 --domain-*")
+    p.add_argument("--body-asset", type=Path,
+                   default=REPO_ROOT / "data/shoulder_mesh/flame2023_extended.pkl",
+                   help="上半身扩展 pkl（默认 data/shoulder_mesh/flame2023_extended.pkl）")
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -565,20 +566,21 @@ def main(argv: list[str] | None = None) -> int:
     if init_path is not None and not init_path.is_file():
         raise SystemExit(f"[error] --init-ply 不存在：{init_path}")
     if args.welded is not None:
+        raise SystemExit("[error] 旧 --welded 路径已移除；请用 --body 加载 "
+                         "flame2023_extended.pkl")
+    if args.body:
         if stage != "base":
-            raise SystemExit("[error] --welded 目前只用于 --stage base")
+            raise SystemExit("[error] --body 只用于 --stage base")
         if init_path is None:
             raise SystemExit(
-                "[error] --welded 需要 --init-ply：焊接模型的 binding（头 UV + 躯干面）"
-                "不能从 FLAME UV 直接重建；请用 scripts/init_welded.py 的产物")
-        if args.body or bool(cfg.get("train.pipeline.body.enabled", False)):
-            raise SystemExit("[error] --welded 与 --body 不能同时使用")
+                "[error] --body 需要 --init-ply：上半身模型的 binding 来自 "
+                "scripts/init_welded.py 的产物")
         if args.densify:
-            raise SystemExit("[error] --welded 暂不支持 --densify（avatar 配方保持默认）")
+            raise SystemExit("[error] --body 暂不支持 --densify")
         if args.repair_dir is not None:
-            raise SystemExit("[error] --welded 暂不支持修复图（base 配方无修复图）")
-        if not Path(args.welded).is_file():
-            raise SystemExit(f"[error] --welded 不存在：{args.welded}")
+            raise SystemExit("[error] --body 暂不支持修复图（base 配方无修复图）")
+        if not Path(args.body_asset).is_file():
+            raise SystemExit(f"[error] --body-asset 不存在：{args.body_asset}")
     target_name = args.promote_name or work
     target_dir = models_dir / subject / target_name
     if not args.dry_run and target_dir.exists() and not args.force:
@@ -688,14 +690,14 @@ def main(argv: list[str] | None = None) -> int:
     # 焊接网格：逐帧把头/牙齿 + 躯干合成一张连续 mesh；拓扑用资产里的
     # faces/uvs（头 UV + 躯干独立 UV），binding 来自 init_ply。
     welded = None
-    if args.welded is not None:
+    if args.body:
         from live3dgsavatar.data.welded_mesh import load as load_welded
 
-        welded = load_welded(args.welded).to(device)
+        welded = load_welded(args.body_asset).to(device)
         train_faces = welded.faces
         train_uvs = welded.uvs
         train_uv_faces = welded.uv_faces
-        print(f"  焊接   : {args.welded}  {welded.num_verts} 顶点 / "
+        print(f"  上半身 : {args.body_asset}  {welded.num_verts} 顶点 / "
               f"{welded.num_faces} 面（颈根环 {len(welded.head_ring)} 点共享）")
     else:
         train_faces = scene.faces.to(device)
@@ -880,7 +882,8 @@ def main(argv: list[str] | None = None) -> int:
         from dataclasses import replace
 
         body_cfg = replace(body_cfg, **body_over)
-    use_body = bool(args.body or body_cfg.enabled)
+    # 旧独立躯干层退役：--body 现在走上面的上半身扩展 pkl（welded 变量）。
+    use_body = bool(body_cfg.enabled) and welded is None
     body_torso = None
     body = None
     body_warmup = int(args.body_warmup if args.body_warmup is not None
@@ -1013,6 +1016,8 @@ def main(argv: list[str] | None = None) -> int:
                         scaling=gs.scaling[:, mask], opacity=gs.opacity[:, mask],
                         color=gs.color[:, mask], space=gs.space)
 
+    domain_supervision = (args.domain_head_weight > 0
+                          or args.domain_torso_weight > 0)
     body_color_kb = 3 if (welded is not None
                           and args.body_color_driver == "trans") else 0
     body_slice = (126, 129)
@@ -1242,12 +1247,13 @@ def main(argv: list[str] | None = None) -> int:
                                    else weight.to(device))
                 gs = body_color(gs, None if weight is None else weight.to(device))
                 neck_y, rows = welded_neck(mesh.verts, cam)
-                gs = welded_cut(gs, neck_y)
+                if domain_supervision:
+                    gs = welded_cut(gs, neck_y)
                 target = batch.image.to(device)
                 out = render_gaussians(gs, rasterizer, cam, bg,
                                        target_image=target, build_graph=True)
                 out.loss_mask = batch.mask.to(device).bool()
-                if (objective.domain_head > 0 or objective.domain_torso > 0):
+                if domain_supervision:
                     H = out.alpha.shape[-2]
                     yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
                     mask = batch.mask.to(device).bool()
@@ -1395,9 +1401,10 @@ def main(argv: list[str] | None = None) -> int:
             if welded is not None:
                 gs = avatar.deform(mesh, batch.blend_weight.to(device))
                 gs = body_color(gs, batch.blend_weight.to(device))
-                neck_y, _ = welded_neck(mesh.verts, camera)
-                out = render_gaussians(welded_cut(gs, neck_y), rasterizer,
-                                       camera, bg)
+                if domain_supervision:
+                    neck_y, _ = welded_neck(mesh.verts, camera)
+                    gs = welded_cut(gs, neck_y)
+                out = render_gaussians(gs, rasterizer, camera, bg)
             else:
                 out = forward_avatar(
                     eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
@@ -1510,7 +1517,7 @@ def main(argv: list[str] | None = None) -> int:
                     with torch.no_grad():
                         gs = eval_avatar.deform(mesh, weight_i)
                         gs = body_color(gs, weight_i)
-                        if welded is not None:
+                        if domain_supervision:
                             neck_y, _ = welded_neck(mesh.verts, camera)
                             gs = welded_cut(gs, neck_y)
                         center = verts[0].mean(dim=0).detach().cpu()
@@ -1526,7 +1533,7 @@ def main(argv: list[str] | None = None) -> int:
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
                                 gs_v = body_color(
                                     gs_v, turned.weight.unsqueeze(0).to(device))
-                                if welded is not None:
+                                if domain_supervision:
                                     neck_y, _ = welded_neck(mesh_v.verts, camera)
                                     gs_v = welded_cut(gs_v, neck_y)
                                 cam = Camera(
@@ -1976,8 +1983,11 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, KeyError, ValueError):
                 pass
         (target / "welded_meta.json").write_text(
-            json.dumps({"welded": str(Path(args.welded).resolve()),
+            json.dumps({"welded": str(Path(
+                            args.body_asset if args.body else args.welded
+                        ).resolve()),
                         "base_frame": bf,
+                        "head_cut": bool(domain_supervision),
                         "head_cut_margin": float(args.welded_head_cut),
                         "head_band": float(args.welded_head_band),
                         "domain_head_weight": float(args.domain_head_weight),
