@@ -59,6 +59,8 @@ def main(argv=None) -> int:
                    default=REPO / "data/shoulder_mesh/flame2023_extended.pkl")
     p.add_argument("--flame-dir", default=None,
                    help="FLAME2023 目录（默认从 system.yaml）")
+    p.add_argument("--neck-band", type=int, default=0,
+                   help=">0 时用平滑 neck transition：body 权重在 N 圈内 smoothstep")
     args = p.parse_args(argv)
 
     from live3dgsavatar.config import load_config
@@ -81,7 +83,11 @@ def main(argv=None) -> int:
     bw[:nh] = 0.0
     for k in range(1, nr + 1):
         sl = slice(nh + (k - 1) * nt, nh + k * nt)
-        if k == 1:
+        if int(args.neck_band) > 0:
+            # 局部 neck transition field：从 ring0 的 head 平滑滚到 body。
+            u = min(1.0, max(0.0, (k - 1) / float(args.neck_band)))
+            bw[sl] = u * u * (3.0 - 2.0 * u)
+        elif k == 1:
             bw[sl] = 0.5       # 颈下第一圈：一半 head / 一半 body
         else:
             bw[sl] = 1.0       # 第二圈起纯 body
@@ -135,7 +141,9 @@ def main(argv=None) -> int:
         "torso_ring_count": nt, "torso_rings": nr,
         "body_joint": 5,
         "n_head_uv": n_head_uv,
-        "body_weight_profile": {"ring1": 0.5, "ring2+": 1.0},
+        "body_weight_profile": ({"smooth_band_rings": int(args.neck_band)}
+                                if int(args.neck_band) > 0 else
+                                {"ring1": 0.5, "ring2+": 1.0}),
         "uv_layout": "unified [0,1]: head scaled 0.62 + torso chart x>=0.65",
     }
     data = {
@@ -156,7 +164,10 @@ def main(argv=None) -> int:
         pickle.dump(data, fh, protocol=4)
     print(f"写出扩展资产：{out}")
     print(f"  头 {nh} + 躯干 {Vt} = {V} 顶点；{f.shape[0]} 面")
-    print("  body joint=5，权重滚降 ring1=0.5, ring2+=1.0")
+    if int(args.neck_band) > 0:
+        print(f"  body joint=5，neck transition field：{args.neck_band} 圈 smoothstep")
+    else:
+        print("  body joint=5，权重滚降 ring1=0.5, ring2+=1.0")
     print(f"  weights {w_ext.shape}，J_regressor {J.shape}，posedirs {posedirs.shape}")
     return 0
 
