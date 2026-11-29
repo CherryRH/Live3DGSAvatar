@@ -335,7 +335,7 @@ def _provenance(models: list[dict], *, background=(0, 0, 0)) -> dict:
         "git_dirty": bool(_git("status", "--porcelain")),
         "model_files": files,
         "metric_version": METRIC_VERSION,
-        "mask": "数据集人像 alpha>250（masked PSNR/SSIM）",
+        "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation.robustness",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -884,6 +884,8 @@ def load_gt(args, frames: list[int], offset: int = 0):
     """
     from PIL import Image
 
+    from live3dgsavatar.data.rgba import composite_rgba_uint8
+
     if not args.gt_dir.is_dir():
         return None
     files = sorted(args.gt_dir.iterdir())
@@ -896,14 +898,9 @@ def load_gt(args, frames: list[int], offset: int = 0):
         if arr.ndim == 2:
             arr = np.stack([arr] * 3, axis=-1)
         if arr.shape[2] == 4:
-            alpha = arr[..., 3]
-            mask = alpha > 250
-            # 新数据集用软 alpha 保留发丝；对比视频必须把 alpha 外
-            # 的背景合成到统一背景，否则会直接显示采集时的白墙。
-            rgb = arr[..., :3].copy()
-            bg = np.asarray(getattr(args, "background", [0, 0, 0]),
-                            dtype=np.float32) * 255.0
-            rgb[~mask] = bg.astype(rgb.dtype)
+            # 与训练/前端共用同一份 alpha 合成；软边保留发丝。
+            rgb, mask = composite_rgba_uint8(
+                arr, getattr(args, "background", [0, 0, 0]))
             out[i] = (rgb, mask)
         else:
             # 白底图没有 alpha：把"接近纯白"的像素当背景。

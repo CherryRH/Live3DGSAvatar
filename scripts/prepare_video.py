@@ -195,7 +195,11 @@ def clean_alpha(rgba: np.ndarray, *, erode: int, feather: float,
         af[..., None], 0.08)
     F = np.clip(F, 0, 255)
     F[af < 0.03] = 0
-    return np.concatenate([F, af[..., None] * 255.0], axis=-1).astype(np.uint8)
+    rgba = np.concatenate([F, af[..., None] * 255.0], axis=-1).astype(np.uint8)
+    # 和 BiRefNet 路径共用同一份"软边 RGB 取最近不透明前景"的清理，
+    # 避免两条 matting 路径产生不同的边缘约定。
+    from live3dgsavatar.data.rgba import clean_edge_rgb
+    return clean_edge_rgb(rgba)
 
 
 _WORKER_SESSION = None

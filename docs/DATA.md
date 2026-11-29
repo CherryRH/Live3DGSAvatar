@@ -14,7 +14,7 @@
 共用可选目录：
 
 ```text
-images/   抠图人像（RGBA），训练/评测目标
+images/   抠图人像（RGBA，直通 RGB），训练/评测目标
 input/    原始画面，RDF 实时驱动优先使用
 ```
 
@@ -39,6 +39,11 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
 5. 最终 `images/` 用 BiRefNet-portrait（PyTorch）做人像 matting；裁切阶段仍用
    U2Net 估人像 bbox。BiRefNet 输出的软 alpha 更适合发丝、耳饰和眼镜边缘，
    不再做硬内缩。
+   matting 后必须做一次**边缘 RGB 清理**：`alpha < 0.02` 的 RGB 置黑，
+   `0.02 <= alpha < 1` 的 RGB 用最近的不透明前景色替换
+   （`live3dgsavatar.data.rgba.clean_edge_rgb`）。只改 RGB，不改 alpha；
+   否则软边里会保留采集背景色，黑底 GT 上就是白边。
+   旧数据集可以用 `scripts/clean_dataset_edges.py` 原地重做这一步。
 6. 再用 SegFormer 衣服解析去掉 Upper-clothes/Dress，保留脸、头发、脖子和
    露出的胸口；肩部衣服变透明，不额外增加训练 mask。
    模型目录：`data/matting/birefnet_portrait/`、`data/matting/clothes_seg/`。
@@ -50,6 +55,11 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
      snapshot_download('mattmdjaga/segformer_b2_clothes', local_dir='data/matting/clothes_seg')"
    ```
    说明：衣服解析模型来自 ATR human parsing；使用前确认其许可证适用于项目。
+
+7. 所有消费端（训练 `ManifestSource`、`render_test` 的对比/视频/showcase、
+   GUI 对比帧）都必须用 `live3dgsavatar.data.rgba.composite_rgba*()` 按
+   `rgb*alpha + bg*(1-alpha)` 合成；mask 统一为 `alpha > 0.5`。不能再在
+   `alpha > 127` 处直接拿直通 RGB —— 这会把软边里的背景色当 GT 显示。
 
 `datasets.py`：
 

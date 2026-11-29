@@ -934,7 +934,10 @@ class Session:
         if (rgba.shape[1], rgba.shape[0]) != (w, h):
             im = Image.fromarray(rgba).resize((w, h), Image.LANCZOS)
             rgba = np.asarray(im)
-        return np.ascontiguousarray(rgba[..., :3]), rgba[..., 3] > 127
+        from ..data.rgba import composite_rgba_uint8
+
+        rgb, mask = composite_rgba_uint8(rgba, self.params.background)
+        return np.ascontiguousarray(rgb), mask
 
     def _get_target(self, index: int, w: int, h: int, key: tuple):
         """取目标帧：先查内存池，未命中则同步解码并**预取下一帧**。

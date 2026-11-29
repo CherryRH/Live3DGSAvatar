@@ -33,6 +33,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .rgba import composite_rgba
+
 #: 默认验证集比例（末尾 30%）
 DEFAULT_TEST_RATIO = 0.3
 
@@ -119,6 +121,7 @@ class ManifestSource:
         #: 避免模型把"背景恒为黑"当成捷径。
         self.random_bg = bool(random_bg)
         self.background = torch.tensor(background, dtype=torch.float32)
+        self._background_np = np.asarray(background, np.float32).reshape(3)
         self._cache: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         self._cache_limit = int(image_cache)
         self._memmap = None
@@ -217,16 +220,12 @@ class ManifestSource:
             return cached
 
         arr = self._read_array(i)
-        if arr.ndim == 2:
-            arr = np.stack([arr] * 3, axis=-1)
-        # HWC → CHW，与渲染输出 [3,H,W] 一致
-        rgb = torch.from_numpy(arr[..., :3].copy()).float().permute(2, 0, 1) / 255.0
-        if arr.shape[2] == 4:
-            mask = torch.from_numpy((arr[..., 3] > 127).copy())[None].bool()
-        else:
-            mask = torch.ones(1, *rgb.shape[-2:], dtype=torch.bool)
-        bg = self.background.reshape(3, 1, 1)
-        rgb = torch.where(mask, rgb, bg.expand_as(rgb))
+        # 直通 RGBA → 按 alpha 合成到背景；mask 只用于前景统计。
+        # 不能在 alpha>127 处直接拿直通 RGB：软边里如果是旧数据残留的
+        # 采集背景色，会在黑底 GT 上变成白边。
+        rgb_np, mask_np = composite_rgba(arr, self._background_np)
+        rgb = torch.from_numpy(rgb_np).permute(2, 0, 1).contiguous()
+        mask = torch.from_numpy(mask_np.copy())[None].bool()
         item = (rgb, mask)
         if self._cache_limit > 0:
             if len(self._cache) >= self._cache_limit:

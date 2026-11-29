@@ -83,6 +83,9 @@ def test_load_gt_composites_alpha_background(tmp_path) -> None:
     rgba[..., :3] = 230
     rgba[0, 0, 3] = 255
     rgba[0, 0, :3] = 10
+    # 软边：直通 RGB=200、alpha=128，正确合成应为 200*128/255≈100，
+    # 而不是 alpha>127 直接拿 200。
+    rgba[1, 1] = [200, 200, 200, 128]
     Image.fromarray(rgba).save(gt_dir / "00000.png")
 
     class Args:
@@ -92,8 +95,10 @@ def test_load_gt_composites_alpha_background(tmp_path) -> None:
     got = m.load_gt(args, [0])
     rgb, mask = got[0]
     assert tuple(rgb[0, 0]) == (10, 10, 10)
-    assert not mask[1, 1]
-    assert tuple(rgb[1, 1]) == (0, 0, 0)
+    assert mask[1, 1]
+    assert tuple(rgb[1, 1]) == (100, 100, 100)
+    assert not mask[2, 2]
+    assert tuple(rgb[2, 2]) == (0, 0, 0)
 
 
 def test_load_gt_follows_frame_offset(tmp_path) -> None:

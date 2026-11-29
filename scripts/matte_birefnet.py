@@ -8,10 +8,14 @@ BiRefNet-portrait 的权重和自定义模型代码放在
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -79,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("[error] 没有输入图")
     print(f"BiRefNet：{len(files)} 帧，模型 {args.model}，device={device}",
           flush=True)
+    from live3dgsavatar.data.rgba import clean_edge_rgb
+
     for k, p in enumerate(files, 1):
         rgb = Image.open(p).convert("RGB")
         small = rgb.resize((args.size, args.size), Image.LANCZOS)
@@ -111,9 +117,10 @@ def main(argv: list[str] | None = None) -> int:
             remove &= ~hair & (seg != 11) & m
             alpha[remove] = 0
         rgb_arr = np.asarray(rgb).copy()
-        # 数据集约定：alpha 外的 RGB 置黑，避免任何读取方看到采集白墙。
-        rgb_arr[alpha < 0.02] = 0
-        rgba = np.dstack([rgb_arr, np.round(alpha * 255).astype(np.uint8)])
+        # 数据集约定：软边/硬边内侧的 RGB 取最近的不透明前景色，
+        # alpha 保留；alpha 外的 RGB 置黑。只处理颜色，不重跑 matting。
+        rgba = clean_edge_rgb(np.dstack([rgb_arr,
+                                         np.round(alpha * 255).astype(np.uint8)]))
         Image.fromarray(rgba).save(args.out / p.name)
         if k % 500 == 0 or k == len(files):
             print(f"  {k}/{len(files)}", flush=True)
