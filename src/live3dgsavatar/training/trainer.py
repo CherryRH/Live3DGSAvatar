@@ -211,10 +211,18 @@ class Trainer:
         self.last_batch = batch
         self.last_out = out
         loss_mask = getattr(out, "loss_mask", batch.mask)
+        # 颈根保护：除了 loss_mask，还要给 L1 一个逐像素权重 0 的区域。
+        # mask_weight=1（训练默认）时 mask 外的背景仍参与 L1，只改 mask
+        # 不会排除颈下衣服；weight_map 才是真正把该区域从 L1 拿掉的地方。
+        weight_map = getattr(batch, "weight_map", None)
+        neck_keep = getattr(out, "neck_keep", None)
+        if neck_keep is not None:
+            weight_map = (neck_keep if weight_map is None
+                          else weight_map * neck_keep.to(weight_map.dtype))
         loss, parts = self.objective(
             pred=out.color, target=batch.image, mask=loss_mask,
             sample_weight=getattr(batch, "weight", None),
-            weight_map=getattr(batch, "weight_map", None),
+            weight_map=weight_map,
             alpha=getattr(out, "alpha", None),
             target_alpha=loss_mask.to(out.color.dtype),
             iteration=iteration,

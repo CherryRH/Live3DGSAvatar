@@ -263,7 +263,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neck-margin", type=float, default=None)
     p.add_argument("--neck-band", type=float, default=None)
     p.add_argument("--neck-radius", type=float, default=None)
-    p.add_argument("--neck-loss-margin", type=float, default=None)
+    p.add_argument("--neck-loss-margin", type=float, default=None,
+                   help="(兼容旧参数；纯头层 mask 现在直接用颈根边界环)")
+    p.add_argument("--neck-edge-offset", type=float, default=None,
+                   help="颈根边界环下边界再下移多少像素（正=保留更多领口）")
+    p.add_argument("--neck-edge-feather", type=float, default=None,
+                   help="边界处 loss 权重的羽化宽度（像素，0=硬切）")
+    p.add_argument("--neck-fade", dest="neck_fade", action="store_true",
+                   default=None, help="颈根以下 opacity 淡出（默认开）")
+    p.add_argument("--no-neck-fade", dest="neck_fade", action="store_false",
+                   help="只做 loss mask，不改 opacity")
     p.add_argument("--neck-spill-weight", type=float, default=None)
     p.add_argument("--neck-spill-band-px", type=int, default=None)
     p.add_argument("--neck-scale-cap", type=float, default=None)
@@ -321,6 +330,14 @@ def main(argv: list[str] | None = None) -> int:
     neck_loss_margin = (float(ng.get("loss_margin", 0.03))
                         if args.neck_loss_margin is None
                         else float(args.neck_loss_margin))
+    neck_edge_offset = (float(ng.get("edge_offset_px", 0.0))
+                        if args.neck_edge_offset is None
+                        else float(args.neck_edge_offset))
+    neck_edge_feather = (float(ng.get("edge_feather_px", 0.0))
+                         if args.neck_edge_feather is None
+                         else float(args.neck_edge_feather))
+    neck_fade = (bool(ng.get("fade", True)) if args.neck_fade is None
+                 else bool(args.neck_fade))
     neck_spill_weight = (float(ng.get("spill_weight", 1.0))
                          if args.neck_spill_weight is None
                          else float(args.neck_spill_weight))
@@ -801,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
             avatar, neck_ring, margin=neck_margin,
             band=neck_band, radius=neck_radius,
             scale_cap=neck_scale_cap, opacity_cap=neck_opacity_cap,
-            cap_height=neck_cap_height).to(device)
+            cap_height=neck_cap_height, fade=neck_fade).to(device)
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
@@ -1067,6 +1084,41 @@ def main(argv: list[str] | None = None) -> int:
             uv = torch.einsum("bij,bj->bi", Kc, x)
             z = x[:, 2].clamp_min(1e-6)
             return (uv[:, 1] / z).round().long()
+
+    def neck_edge_keep(mverts, cam, height, width, *, feather=False):
+        """颈根边界环（网格底边）投影出的 head 区域 mask。
+
+        返回 `(keep_bool, keep_w, bnd, outside)`；前两者是 `[B,1,H,W]`，
+        `bnd` 是逐列边界行号，`outside` 是该列没有网格边缘（两侧肩部）。
+        边界完全来自 mesh 的颈根环，不另找颈线。
+        """
+        if neck_ring is None:
+            return None, None, None, None
+        from live3dgsavatar.core.neck_guard import neck_edge_boundary
+
+        b = int(mverts.shape[0])
+        w2c = (cam.w2c if cam.w2c.shape[0] == b
+               else cam.w2c[:1].expand(b, -1, -1))
+        Kc = (cam.K if cam.K.shape[0] == b else cam.K[:1].expand(b, -1, -1))
+        ring = torch.as_tensor(neck_ring, device=device)
+        rv = mverts[:, ring]                                   # [B,R,3]
+        x = torch.einsum("bij,brj->bri", w2c[:, :3, :3], rv) \
+            + w2c[:, None, :3, 3]
+        p = torch.einsum("bij,brj->bri", Kc, x)
+        uv = p[..., :2] / p[..., 2:3].clamp_min(1e-6)
+        bnd, outside = neck_edge_boundary(
+            uv, int(height), int(width),
+            offset_px=neck_edge_offset, return_outside=True)
+        bnd = bnd.view(b, 1, 1, int(width))
+        outside = outside.view(b, 1, 1, int(width))
+        yy = torch.arange(int(height), device=device).view(1, 1, -1, 1)
+        keep = yy <= bnd
+        if feather and neck_edge_feather > 0:
+            fw = float(neck_edge_feather)
+            keep_w = ((bnd + fw - yy) / fw).clamp(0, 1)
+        else:
+            keep_w = keep.to(torch.float32)
+        return keep, keep_w, bnd, outside
 
     # 焊接统一模型：按绑定域区分头/躯干高斯，用颈线做平滑域切分。
     welded_head_faces = int(welded.meta["n_head_faces"]) if welded else 0
@@ -1380,31 +1432,27 @@ def main(argv: list[str] | None = None) -> int:
                     None if weight is None else weight.to(device), cam, bg,
                     options=base_forward, target_image=batch.image.to(device)).out
                 if neck_guard is not None:
-                    ring = torch.as_tensor(neck_ring, device=device)
-                    c = mesh.verts[:, ring].mean(1)
-                    b = int(c.shape[0])
-                    w2c = (cam.w2c if cam.w2c.shape[0] == b
-                           else cam.w2c[:1].expand(b, -1, -1))
-                    Kc = (cam.K if cam.K.shape[0] == b
-                          else cam.K[:1].expand(b, -1, -1))
-                    x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
-                    uv = torch.einsum("bij,bj->bi", Kc, x)
-                    rows = (uv[:, 1] / x[:, 2].clamp_min(1e-6)).round().long()
-                    c2 = c.clone(); c2[:, 1] += float(neck_loss_margin)
-                    x2 = (torch.einsum("bij,bj->bi", w2c[:, :3, :3], c2)
-                          + w2c[:, :3, 3])
-                    uv2 = torch.einsum("bij,bj->bi", Kc, x2)
-                    rows2 = (uv2[:, 1] / x2[:, 2].clamp_min(1e-6)).round().long()
-                    H = out.alpha.shape[-2]
-                    yy = torch.arange(H, device=device).view(1, 1, H, 1)
-                    keep = yy <= rows2.view(-1, 1, 1, 1)
+                    H = int(out.alpha.shape[-2]); W = int(out.alpha.shape[-1])
+                    keep, keep_w, bnd, outside = neck_edge_keep(
+                        mesh.verts, cam, H, W, feather=True)
                     out.loss_mask = batch.mask.to(device).bool() & keep
+                    # 逐像素权重：边界以下为 0，直接排除出 L1（mask_weight=1
+                    # 时单靠 loss_mask 不会排除，background 仍参与）。
+                    # 背景（data mask 外）仍然全图监督，避免两侧高斯失学；
+                    # 前景只保留颈根边界以上。
+                    out.neck_keep = torch.where(
+                        batch.mask.to(device).bool(), keep_w,
+                        torch.ones_like(keep_w)).to(out.alpha.dtype)
                     # training-time alpha spill：颈线以下 alpha 压到 0。
                     # 这能直接约束“中心在颈上、splat 到颈下”的高斯；不是后处理。
-                    below = (yy > rows2.view(-1, 1, 1, 1))
+                    yy = torch.arange(H, device=device).view(1, 1, H, 1)
+                    below = yy > bnd
                     if int(neck_spill_band_px) > 0:
-                        below = below & (yy <= (rows2.view(-1, 1, 1, 1)
-                                               + int(neck_spill_band_px)))
+                        # 边界环投影范围之外没有"头"，整列都算颈下；
+                        # 这种列不受 band 限制（否则肩部永远不压 alpha）。
+                        in_band = ((yy <= bnd + int(neck_spill_band_px))
+                                   | outside)
+                        below = below & in_band
                     out.neck_spill_loss = (out.alpha * below.float()).mean()
                 if warm:
                     # 颈部以下才计损失：体层只学衣服，不去学脸
@@ -1551,6 +1599,12 @@ def main(argv: list[str] | None = None) -> int:
                     options=(hard_eval if stage == "hard_surface"
                              else base_eval)).out
             pred, tgt, mask = out.color, batch.image.to(device), batch.mask.to(device)
+            if neck_guard is not None:
+                # 纯头层只对颈根边界以上负责：验证/选模也必须用同一区域，
+                # 否则"颈下衣服没渲染"会被当成巨大误差，选模完全失真。
+                _keep, _, _, _ = neck_edge_keep(
+                    mesh.verts, camera, int(pred.shape[-2]), int(pred.shape[-1]))
+                mask = mask & _keep
             mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
             total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
             n += len(batch)
@@ -1772,6 +1826,12 @@ def main(argv: list[str] | None = None) -> int:
             "scale_cap": float(neck_scale_cap),
             "opacity_cap": float(neck_opacity_cap),
             "cap_height": float(neck_cap_height),
+            "fade": bool(neck_fade),
+            # 以下只用于复现实验；推理端不读，边界每次由 mesh 颈根环算。
+            "edge_offset_px": float(neck_edge_offset),
+            "edge_feather_px": float(neck_edge_feather),
+            "spill_weight": float(neck_spill_weight),
+            "spill_band_px": int(neck_spill_band_px),
         }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def body_meta() -> dict:

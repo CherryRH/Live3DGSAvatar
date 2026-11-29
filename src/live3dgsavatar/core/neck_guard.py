@@ -15,6 +15,43 @@ import torch
 from .types import GaussianSet
 
 
+def neck_edge_boundary(uv: torch.Tensor, height: int, width: int,
+                       *, window_px: float = 10.0,
+                       offset_px: float = 0.0,
+                       return_outside: bool = False):
+    """颈根环投影后的**下边界行号** `[B,W]`。
+
+    直接取网格颈根边界环（`find_neck_ring`）的投影：每个像素列取环上
+    距离该列 `window_px` 内的最大行号，就是该列网格边缘的最低位置。
+    环投影范围之外的列退回到环的**最高行号**（保留头/发两侧、排除肩部）。
+    这样不需要另找一条"颈线"，边界完全由网格边缘决定；`offset_px>0`
+    把边界往下放（保留更多领口）。`return_outside=True` 时额外返回
+    "该列没有网格边缘"的掩码，供 spill 决定是否整列压 alpha。
+    """
+    if uv.ndim != 3 or uv.shape[-1] != 2:
+        raise ValueError(f"uv 需为 [B,R,2]，实际 {tuple(uv.shape)}")
+    b, r, _ = uv.shape
+    device = uv.device
+    xs = uv[..., 0]
+    ys = uv[..., 1]
+    cols = torch.arange(width, device=device, dtype=uv.dtype).view(1, 1, width)
+    # [B,R,W]：每个环点覆盖的列范围
+    near = (xs.unsqueeze(-1) - cols).abs() <= float(window_px)
+    cand = torch.where(near, ys.unsqueeze(-1),
+                       torch.full_like(near, -1e9, dtype=uv.dtype))
+    bnd = cand.max(dim=1).values                            # [B,W]
+    has = bnd > -1e8
+    # 颈环投影范围之外（两侧）没有"网格边缘"：退回环的**最高行号**，
+    # 保留头/发两侧，同时排除低于该行的肩/衣服。退回最低行号会留下
+    # 白肩带；退回 -inf 会把转头时的侧脸一起切掉。
+    fallback = ys.min(dim=1).values
+    bnd = torch.where(has, bnd, fallback[:, None])
+    out = bnd + float(offset_px)
+    if return_outside:
+        return out, ~has
+    return out
+
+
 def find_neck_ring(faces: torch.Tensor, verts: torch.Tensor) -> list[int]:
     """从开放边里找颈根环：边界环中平均 y 最低、且顶点数最多的一圈。"""
     from collections import Counter
@@ -50,7 +87,7 @@ def find_neck_ring(faces: torch.Tensor, verts: torch.Tensor) -> list[int]:
 class NeckGuardAvatar(torch.nn.Module):
     def __init__(self, avatar, neck_ring: list[int], *, margin=0.02,
                  band=0.03, radius=0.12, scale_cap=0.0,
-                 opacity_cap=0.0, cap_height=0.06) -> None:
+                 opacity_cap=0.0, cap_height=0.06, fade=True) -> None:
         super().__init__()
         self.avatar = avatar
         self.register_buffer("neck_ring", torch.as_tensor(neck_ring, dtype=torch.long))
@@ -59,6 +96,7 @@ class NeckGuardAvatar(torch.nn.Module):
         self.scale_cap = float(scale_cap)
         self.opacity_cap = float(opacity_cap)
         self.cap_height = float(cap_height)
+        self.fade = bool(fade)
 
     def __getattr__(self, name):
         try:
@@ -84,7 +122,11 @@ class NeckGuardAvatar(torch.nn.Module):
         near = (dx * dx + dz * dz) < self.radius ** 2
         cap_band = ((y - neck_y[:, None]).abs() < self.cap_height)
         local = near & cap_band
-        op = torch.where(near[..., None], gs.opacity * w[..., None], gs.opacity)
+        if self.fade:
+            op = torch.where(near[..., None], gs.opacity * w[..., None],
+                             gs.opacity)
+        else:
+            op = gs.opacity
         scaling = gs.scaling
         if self.scale_cap > 0:
             cap = torch.tensor(self.scale_cap, device=scaling.device,

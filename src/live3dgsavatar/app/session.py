@@ -327,7 +327,8 @@ class Session:
                                      radius=float(_n["radius"]),
                                      scale_cap=float(_n.get("scale_cap", 0.0)),
                                      opacity_cap=float(_n.get("opacity_cap", 0.0)),
-                                     cap_height=float(_n.get("cap_height", 0.06)))
+                                     cap_height=float(_n.get("cap_height", 0.06)),
+                                     fade=bool(_n.get("fade", True)))
 
         # 焊接模型：模型目录有 welded_meta.json 时，逐帧用一张连续网格
         self._welded = None

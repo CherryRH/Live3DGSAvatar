@@ -72,6 +72,20 @@ def main(argv=None) -> int:
         raise SystemExit(f"[error] 找不到模型：{ply}")
     avatar = load_ply(ply, config=AvatarConfig.from_yaml(ply.parent / "config.yaml"),
                       device="cuda")
+    # 纯头层模型：按 neck_guard.json 装回颈根局部保护（fade/cap），
+    # 否则转头时会渲染出训练时已经压掉的颈下衣服/肩部。
+    _meta = ply.parent / "neck_guard.json"
+    if _meta.is_file():
+        import json as _json
+        from live3dgsavatar.core.neck_guard import NeckGuardAvatar
+        _n = _json.loads(_meta.read_text(encoding="utf-8"))
+        avatar = NeckGuardAvatar(
+            avatar, _n["neck_ring"], margin=float(_n["margin"]),
+            band=float(_n["band"]), radius=float(_n["radius"]),
+            scale_cap=float(_n.get("scale_cap", 0.0)),
+            opacity_cap=float(_n.get("opacity_cap", 0.0)),
+            cap_height=float(_n.get("cap_height", 0.06)),
+            fade=bool(_n.get("fade", True)))
     rasterizer = SimpleRasterizer()
     cam = Camera.from_intrinsics_extrinsics(
         K=scene.K, R=scene.R, T=scene.T,

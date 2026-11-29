@@ -529,7 +529,8 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                                  radius=float(_n["radius"]),
                                  scale_cap=float(_n.get("scale_cap", 0.0)),
                                  opacity_cap=float(_n.get("opacity_cap", 0.0)),
-                                 cap_height=float(_n.get("cap_height", 0.06)))
+                                 cap_height=float(_n.get("cap_height", 0.06)),
+                                 fade=bool(_n.get("fade", True)))
         print(f"  颈根保护: {len(_n['neck_ring'])} 点")
     global _WELDED
     _WELDED = None
