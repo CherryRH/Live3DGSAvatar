@@ -78,6 +78,9 @@ train:
       loss_margin: 0.03     # loss mask 允许的领口 margin（米）
       spill_weight: 0.2     # 颈下 alpha→0 的 loss 权重（1.0 会过度抑制）
       spill_band_px: 40     # 颈下多少像素内压 alpha（0=整幅）
+      scale_cap: 0.0        # 颈根局部 scale 上限（米，0=关闭；实验值 0.004 会伤头部）
+      opacity_cap: 0.0      # 颈根局部 opacity 上限（0=关闭）
+      cap_height: 0.06      # 局部 cap 的纵向半高（米）
 
     novel_view:
       every: 4

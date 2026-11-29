@@ -266,6 +266,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neck-loss-margin", type=float, default=None)
     p.add_argument("--neck-spill-weight", type=float, default=None)
     p.add_argument("--neck-spill-band-px", type=int, default=None)
+    p.add_argument("--neck-scale-cap", type=float, default=None)
+    p.add_argument("--neck-opacity-cap", type=float, default=None)
+    p.add_argument("--neck-cap-height", type=float, default=None)
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -321,9 +324,18 @@ def main(argv: list[str] | None = None) -> int:
     neck_spill_weight = (float(ng.get("spill_weight", 1.0))
                          if args.neck_spill_weight is None
                          else float(args.neck_spill_weight))
-    neck_spill_band_px = (int(ng.get("spill_band_px", 80))
+    neck_spill_band_px = (int(ng.get("spill_band_px", 40))
                           if args.neck_spill_band_px is None
                           else int(args.neck_spill_band_px))
+    neck_scale_cap = (float(ng.get("scale_cap", 0.004))
+                      if args.neck_scale_cap is None
+                      else float(args.neck_scale_cap))
+    neck_opacity_cap = (float(ng.get("opacity_cap", 0.9))
+                        if args.neck_opacity_cap is None
+                        else float(args.neck_opacity_cap))
+    neck_cap_height = (float(ng.get("cap_height", 0.06))
+                       if args.neck_cap_height is None
+                       else float(args.neck_cap_height))
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
@@ -787,7 +799,9 @@ def main(argv: list[str] | None = None) -> int:
         from live3dgsavatar.core.neck_guard import NeckGuardAvatar
         neck_guard = NeckGuardAvatar(
             avatar, neck_ring, margin=neck_margin,
-            band=neck_band, radius=neck_radius).to(device)
+            band=neck_band, radius=neck_radius,
+            scale_cap=neck_scale_cap, opacity_cap=neck_opacity_cap,
+            cap_height=neck_cap_height).to(device)
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
@@ -1755,6 +1769,9 @@ def main(argv: list[str] | None = None) -> int:
             "margin": float(neck_margin),
             "band": float(neck_band),
             "radius": float(neck_radius),
+            "scale_cap": float(neck_scale_cap),
+            "opacity_cap": float(neck_opacity_cap),
+            "cap_height": float(neck_cap_height),
         }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def body_meta() -> dict:

@@ -49,12 +49,16 @@ def find_neck_ring(faces: torch.Tensor, verts: torch.Tensor) -> list[int]:
 
 class NeckGuardAvatar(torch.nn.Module):
     def __init__(self, avatar, neck_ring: list[int], *, margin=0.02,
-                 band=0.03, radius=0.12) -> None:
+                 band=0.03, radius=0.12, scale_cap=0.0,
+                 opacity_cap=0.0, cap_height=0.06) -> None:
         super().__init__()
         self.avatar = avatar
         self.register_buffer("neck_ring", torch.as_tensor(neck_ring, dtype=torch.long))
         self.margin = float(margin); self.band = max(float(band), 1e-4)
         self.radius = float(radius)
+        self.scale_cap = float(scale_cap)
+        self.opacity_cap = float(opacity_cap)
+        self.cap_height = float(cap_height)
 
     def __getattr__(self, name):
         try:
@@ -78,6 +82,18 @@ class NeckGuardAvatar(torch.nn.Module):
         x = ((y - (neck_y[:, None] - self.margin)) / self.band).clamp(0, 1)
         w = x * x * (3.0 - 2.0 * x)
         near = (dx * dx + dz * dz) < self.radius ** 2
+        cap_band = ((y - neck_y[:, None]).abs() < self.cap_height)
+        local = near & cap_band
         op = torch.where(near[..., None], gs.opacity * w[..., None], gs.opacity)
-        return GaussianSet(xyz=gs.xyz, rotation=gs.rotation, scaling=gs.scaling,
+        scaling = gs.scaling
+        if self.scale_cap > 0:
+            cap = torch.tensor(self.scale_cap, device=scaling.device,
+                               dtype=scaling.dtype).log()
+            scaling = torch.where(local[..., None],
+                                  torch.minimum(scaling, cap), scaling)
+        if self.opacity_cap > 0:
+            capo = torch.tensor(self.opacity_cap, device=op.device,
+                                dtype=op.dtype).clamp(1e-4, 1 - 1e-4).logit()
+            op = torch.where(local[..., None], torch.minimum(op, capo), op)
+        return GaussianSet(xyz=gs.xyz, rotation=gs.rotation, scaling=scaling,
                            opacity=op, color=gs.color, space=gs.space)
