@@ -362,6 +362,9 @@ from live3dgsavatar.evaluation.protocol import (  # noqa: E402
 
 #: 当前评测模型的焊接网格（由 `_render_model` 从模型目录的 welded_meta.json 设置）
 _WELDED = None
+_OWNED = False
+_OWNED_BAND = 10.0
+_HEAD_FACES = 0
 
 
 def _mesh_from_head(scene, verts):
@@ -376,6 +379,13 @@ def _mesh_from_head(scene, verts):
 
 def _faces(scene):
     return _WELDED.faces if _WELDED is not None else scene.faces
+
+
+def _owned_render(avatar, gs, mesh, cam, bg, rasterizer):
+    from live3dgsavatar.core.ownership import render_owned
+    return render_owned(gs, avatar.binding_face_id < _HEAD_FACES,
+                        mesh.verts, _WELDED, cam, bg, rasterizer,
+                        band=_OWNED_BAND)
 
 
 def _frontal_frame(scene, frames: list[int]) -> int:
@@ -423,9 +433,15 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         turned = driver.turn(base, yaw, 0.0)
         mesh = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
         with torch.no_grad():
-            res = render_frame(avatar, avatar_rasterizer[0], mesh,
-                               turned.weight.unsqueeze(0).cuda(), camera,
-                               torch.zeros(1, 3, 1, 1, device="cuda"))
+            if _OWNED:
+                gs = avatar.deform(mesh, turned.weight.unsqueeze(0).cuda())
+                res = _owned_render(avatar, gs, mesh, camera,
+                                    torch.zeros(1, 3, 1, 1, device="cuda"),
+                                    avatar_rasterizer[0])
+            else:
+                res = render_frame(avatar, avatar_rasterizer[0], mesh,
+                                   turned.weight.unsqueeze(0).cuda(), camera,
+                                   torch.zeros(1, 3, 1, 1, device="cuda"))
             ids = face_id_map(turned.mesh.unsqueeze(0).cuda(), _faces(scene),
                               camera, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
@@ -510,6 +526,10 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         from live3dgsavatar.data.welded_mesh import load as _load_welded
         _w = _json.loads(wmeta.read_text(encoding="utf-8"))
         _WELDED = _load_welded(_w["welded"]).to("cuda")
+        global _OWNED, _OWNED_BAND, _HEAD_FACES
+        _OWNED = bool(_w.get("ownership", False))
+        _OWNED_BAND = float(_w.get("ownership_band", 10.0))
+        _HEAD_FACES = int(_WELDED.meta.get("n_head_faces", 0))
         from live3dgsavatar.data.welded_mesh import WeldedAvatar
         avatar = WeldedAvatar(
             avatar, _WELDED,
@@ -567,6 +587,10 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                 gs = frontface_gaussians(gs, camera, mesh,
                                          avatar.binding_face_id)
                 out = render_gaussians(gs, rasterizer, camera, bg)
+        elif _OWNED:
+            with torch.no_grad():
+                gs = avatar.deform(mesh, weight)
+                out = _owned_render(avatar, gs, mesh, camera, bg, rasterizer)
         else:
             out = render_frame(avatar, rasterizer, mesh, weight, camera, bg,
                                timings=timings if args.profile else None,
@@ -731,9 +755,11 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     images = []
     for yaw in yaws:
         draw_gs = gs
+        mesh_use = mesh
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
             mesh_t = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
+            mesh_use = mesh_t
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())
             cam = Camera(K=K, w2c=w2c_data.unsqueeze(0),
@@ -747,7 +773,10 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
             from live3dgsavatar.core.render.frontface import frontface_gaussians
             draw_gs = frontface_gaussians(draw_gs, cam, mesh,
                                           avatar.binding_face_id)
-        out = render_gaussians(draw_gs, rasterizer, cam, bg)
+        if _OWNED and not getattr(args, "frontface", False):
+            out = _owned_render(avatar, draw_gs, mesh_use, cam, bg, rasterizer)
+        else:
+            out = render_gaussians(draw_gs, rasterizer, cam, bg)
         arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte()
         images.append(np.asarray(Image.fromarray(arr[0].cpu().numpy())))
 

@@ -248,6 +248,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--body-asset", type=Path,
                    default=REPO_ROOT / "data/shoulder_mesh/flame2023_extended.pkl",
                    help="上半身扩展 pkl（默认 data/shoulder_mesh/flame2023_extended.pkl）")
+    p.add_argument("--ownership", action="store_true",
+                   help="头/躯干按颈线做屏幕空间归属合成（Gaussian ownership）")
+    p.add_argument("--ownership-band", type=float, default=10.0,
+                   help="归属过渡带（像素，默认 10）")
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -1018,6 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
 
     domain_supervision = (args.domain_head_weight > 0
                           or args.domain_torso_weight > 0)
+    ownership = bool(args.ownership)
     body_color_kb = 3 if (welded is not None
                           and args.body_color_driver == "trans") else 0
     body_slice = (126, 129)
@@ -1246,14 +1251,21 @@ def main(argv: list[str] | None = None) -> int:
                 gs = avatar.deform(mesh, None if weight is None
                                    else weight.to(device))
                 gs = body_color(gs, None if weight is None else weight.to(device))
-                neck_y, rows = welded_neck(mesh.verts, cam)
-                if domain_supervision:
-                    gs = welded_cut(gs, neck_y)
                 target = batch.image.to(device)
-                out = render_gaussians(gs, rasterizer, cam, bg,
-                                       target_image=target, build_graph=True)
+                if ownership:
+                    from live3dgsavatar.core.ownership import render_owned
+                    out = render_owned(gs, head_bound, mesh.verts, welded,
+                                       cam, bg, rasterizer,
+                                       band=float(args.ownership_band))
+                else:
+                    neck_y, rows = welded_neck(mesh.verts, cam)
+                    if domain_supervision:
+                        gs = welded_cut(gs, neck_y)
+                    out = render_gaussians(gs, rasterizer, cam, bg,
+                                           target_image=target,
+                                           build_graph=True)
                 out.loss_mask = batch.mask.to(device).bool()
-                if domain_supervision:
+                if domain_supervision and not ownership:
                     H = out.alpha.shape[-2]
                     yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
                     mask = batch.mask.to(device).bool()
@@ -1401,10 +1413,16 @@ def main(argv: list[str] | None = None) -> int:
             if welded is not None:
                 gs = avatar.deform(mesh, batch.blend_weight.to(device))
                 gs = body_color(gs, batch.blend_weight.to(device))
-                if domain_supervision:
-                    neck_y, _ = welded_neck(mesh.verts, camera)
-                    gs = welded_cut(gs, neck_y)
-                out = render_gaussians(gs, rasterizer, camera, bg)
+                if ownership:
+                    from live3dgsavatar.core.ownership import render_owned
+                    out = render_owned(gs, head_bound, mesh.verts, welded,
+                                       camera, bg, rasterizer,
+                                       band=float(args.ownership_band))
+                else:
+                    if domain_supervision:
+                        neck_y, _ = welded_neck(mesh.verts, camera)
+                        gs = welded_cut(gs, neck_y)
+                    out = render_gaussians(gs, rasterizer, camera, bg)
             else:
                 out = forward_avatar(
                     eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
@@ -1517,7 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
                     with torch.no_grad():
                         gs = eval_avatar.deform(mesh, weight_i)
                         gs = body_color(gs, weight_i)
-                        if domain_supervision:
+                        if domain_supervision and not ownership:
                             neck_y, _ = welded_neck(mesh.verts, camera)
                             gs = welded_cut(gs, neck_y)
                         center = verts[0].mean(dim=0).detach().cpu()
@@ -1533,7 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
                                     mesh_v, turned.weight.unsqueeze(0).to(device))
                                 gs_v = body_color(
                                     gs_v, turned.weight.unsqueeze(0).to(device))
-                                if domain_supervision:
+                                if domain_supervision and not ownership:
                                     neck_y, _ = welded_neck(mesh_v.verts, camera)
                                     gs_v = welded_cut(gs_v, neck_y)
                                 cam = Camera(
@@ -1548,9 +1566,18 @@ def main(argv: list[str] | None = None) -> int:
                                              w2c=view_w2c.unsqueeze(0).to(device),
                                              width=scene.width,
                                              height=scene.height).to(device)
-                            out = render_gaussians(
-                                gs_v, rasterizer, cam,
-                                torch.zeros(1, 3, 1, 1, device=device))
+                            if ownership:
+                                from live3dgsavatar.core.ownership import render_owned
+                                mv = mesh_v if pose_driver is not None else mesh
+                                out = render_owned(
+                                    gs_v, head_bound, mv.verts, welded, cam,
+                                    torch.zeros(1, 3, 1, 1, device=device),
+                                    rasterizer,
+                                    band=float(args.ownership_band))
+                            else:
+                                out = render_gaussians(
+                                    gs_v, rasterizer, cam,
+                                    torch.zeros(1, 3, 1, 1, device=device))
                             ids = face_id_map(verts_v, train_faces, cam, glctx)
                             surface = ids >= 0
                             if bool(surface.any()):
@@ -1987,7 +2014,9 @@ def main(argv: list[str] | None = None) -> int:
                             args.body_asset if args.body else args.welded
                         ).resolve()),
                         "base_frame": bf,
-                        "head_cut": bool(domain_supervision),
+                        "ownership": bool(ownership),
+                        "ownership_band": float(args.ownership_band),
+                        "head_cut": bool(domain_supervision and not ownership),
                         "head_cut_margin": float(args.welded_head_cut),
                         "head_band": float(args.welded_head_band),
                         "domain_head_weight": float(args.domain_head_weight),

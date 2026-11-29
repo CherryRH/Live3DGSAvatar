@@ -200,6 +200,9 @@ class Session:
         self.device = str(cfg.get("runtime.device", "cuda"))
         self.avatar = None
         self._welded = None
+        self._owned = False
+        self._owned_band = 10.0
+        self._head_faces = 0
         self.scene = None
         # 帧号推进状态（播放/单步）。total 在模型载入后确定。
         self.timeline: FrameTimeline | None = None
@@ -321,6 +324,9 @@ class Session:
             from ..data.welded_mesh import load as _load_welded
             _w = _json.loads(wmeta.read_text(encoding="utf-8"))
             self._welded = _load_welded(_w["welded"]).to(self.device)
+            self._owned = bool(_w.get("ownership", False))
+            self._owned_band = float(_w.get("ownership_band", 10.0))
+            self._head_faces = int(self._welded.meta.get("n_head_faces", 0))
             from ..data.welded_mesh import WeldedAvatar
             avatar = WeldedAvatar(
                 avatar, self._welded,
@@ -703,9 +709,16 @@ class Session:
         # 相机与缩放系数可能在运行期改过
         self._rasterizer.scaling_modifier = self.params.scaling_modifier
         cam = self._view_camera(mesh)
-        out = render_frame(self.avatar, self._rasterizer, m, blend_weight,
-                           cam, bg, timings=timings, sync=True,
-                           frontface=bool(getattr(self, "_frontface", False)))
+        if self._owned and not getattr(self, "_frontface", False):
+            from ..core.ownership import render_owned
+            gs = self.avatar.deform(m, blend_weight)
+            out = render_owned(gs, self.avatar.binding_face_id < self._head_faces,
+                               m.verts, self._welded, cam, bg,
+                               self._rasterizer, band=self._owned_band)
+        else:
+            out = render_frame(self.avatar, self._rasterizer, m, blend_weight,
+                               cam, bg, timings=timings, sync=True,
+                               frontface=bool(getattr(self, "_frontface", False)))
 
         rgb = (out.color[0].clamp(0, 1).permute(1, 2, 0) * 255).byte().cpu()
 
