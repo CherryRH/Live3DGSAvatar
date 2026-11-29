@@ -74,7 +74,7 @@ recipe_shell="$("${PY_RUN[@]}" scripts/show_recipe.py --name avatar --shell)" ||
   die "读取 configs/train_avatar.yaml 失败"
 eval "$recipe_shell"
 
-REPAIR="${AVATAR_REPAIR:-${RECIPE_REPAIR:-2}}"
+REPAIR="${AVATAR_REPAIR:-${RECIPE_REPAIR_PER_BATCH:-2}}"
 SSIM="${AVATAR_SSIM_WEIGHT:-${RECIPE_SSIM_WEIGHT:-0.1}}"
 ALPHA_W="${AVATAR_ALPHA_WEIGHT:-${RECIPE_ALPHA_WEIGHT:-0.2}}"
 SPILL_W="${AVATAR_SPILL_WEIGHT:-${RECIPE_SPILL_WEIGHT:-0.05}}"

@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 """可见性感知地烘焙 torso 共享 UV texture。
 
+旧分层躯干纹理实验：当前主路线不使用；保留作对照。
+
 只把「当前帧 front face id == 该高斯 binding face」的样本写进 texture，
 避免背面/遮挡/背景污染；多帧累积后孔洞用最近邻填充。
 """

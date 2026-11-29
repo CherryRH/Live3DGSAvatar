@@ -76,6 +76,8 @@
 `protocol.py`：
 
 - `frame_metrics(image, ref_rgb, ref_mask, with_lpips=...)`：单帧 PSNR/SSIM/LPIPS/锐度；
+- GT 读取：RGBA 一律按 `rgb*alpha + bg*(1-alpha)` 合成，mask 为 `alpha>0.5`
+  （`live3dgsavatar.data.rgba`）；训练/评测/视频/前端共用这套口径。
 - 口径：PSNR 在 mask 内；SSIM 把 mask 外**置 0** 后再滤波（与背景色无关）；
   LPIPS 是 full-image；锐度统一用 `core.metrics.sharpness`（mask 内平均梯度）；
 - `summarize_quality`：汇总 PSNR（全图/mask）、SSIM、LPIPS、锐度；

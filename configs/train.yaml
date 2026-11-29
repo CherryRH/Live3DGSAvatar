@@ -11,7 +11,7 @@ train:
   # 关闭时，任何训练入口都应直接报错退出，而不是静默跳过 ——
   # 静默跳过会让人以为"训练过了"。
   pipeline:
-    # 训练入口：scripts/train.py。默认 batch 10、50000 步、blend_start 3000；
+    # 训练入口：scripts/train.py。默认 batch 8、20000 步、blend_start 0；
     # 验证集统一取**末尾 30%**（test_ratio），不再使用固定的 350 帧。
     enabled: true
     # 选模型/早停：PSNR + 50·SSIM + 50·(1−LPIPS)（感知项在抽样帧上算）
@@ -100,10 +100,10 @@ train:
       # 早停指标里"面外溢出"的权重；0 = 不计（保持旧行为）
       robust_spill_weight: 0.0
 
-    # 躯干层（`--body` 打开；只有带肩部衣服的数据集需要，例如 user1）。
-    # 网格来自 `configs/torso.yaml` + `scripts/build_torso.py`；这里只放
-    # **高斯初始化/训练**参数。学习率默认复制头层同名组（lr_scale=1），
-    # 不再在 train.py 里写死一套。
+    # 旧分层躯干（body.npz）：仅保留推理/实验，**不是当前 `--body`**。
+    # 当前 `--body` 用 flame2023_extended.pkl 的统一上半身网格，不读本节。
+    # 网格来自 `configs/torso.yaml` + `scripts/build_torso.py`；本节只放
+    # **高斯初始化/训练**参数。学习率默认复制头层同名组（lr_scale=1）。
     body:
       enabled: false
       # 跟随方式：translate = 只平移（头转时肩胸完全不动，推荐）；

@@ -62,7 +62,7 @@ src/live3dgsavatar/
       faceid.py        面 id 图 / y 翻转
       normals.py       法线图
       camera_utils.py  行主序 → 列主序
-  data/                datasets / scene / sources / flame_* / pose / models / checkpoint_loader
+  data/                datasets / scene / sources / rgba / flame_* / pose / models / checkpoint_loader
   training/            trainer / losses / objectives / plans / schedule / observations / updater / color_fit
   evaluation/          defects / views / expressions / selection / robustness / protocol / anatomy
   app/                 protocol / server / session / settings
@@ -77,6 +77,7 @@ src/live3dgsavatar/
 | 入口 | 作用 |
 |---|---|
 | `build_dataset.sh` | 跟踪、烘焙数据集 |
+| `train_rgb.sh` | RGBAvatar 风格参照 |
 | `train_base.sh` / `scripts/train.py` | 基础训练 |
 | `train_avatar.sh` | 单阶段头像重建，可选挂加密 |
 | `eval.sh` / `scripts/render_test.py` | 留出集评测 |

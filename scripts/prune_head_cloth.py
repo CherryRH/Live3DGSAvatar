@@ -1,5 +1,8 @@
 #!/usr/bin/env python
-"""删掉“绑在头面、但物理上在衣服/领口上”的高斯，避免两层衣服纹理。"""
+"""删掉“绑在头面、但物理上在衣服/领口上”的高斯，避免两层衣服纹理。
+
+旧 welded 诊断/实验：当前纯头层路线不使用；保留用于旧模型分析。
+"""
 from __future__ import annotations
 import argparse, json, shutil, sys
 from pathlib import Path

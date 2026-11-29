@@ -3,6 +3,10 @@
 
 BiRefNet-portrait 的权重和自定义模型代码放在
 `data/matting/birefnet_portrait/`，在 GPU 上单帧约 0.08 s。
+
+输出直通 RGBA；软边/硬边内侧的 RGB 已由
+`live3dgsavatar.data.rgba.clean_edge_rgb()` 换成最近的不透明前景色，
+alpha 保留。消费端必须按 alpha 合成，不能 `alpha>127` 直出 RGB。
 """
 
 from __future__ import annotations

@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 """为 torso 高斯烘焙多帧 anchor 颜色（Anchor-guided torso texture 的最小版）。
 
+旧分层躯干/Anchor 纹理实验：当前主路线不使用；保留作对照。
+
 在 base frame 的 torso 高斯位置上，把训练帧图像投影过来取色，逐高斯取中位数；
 写成新的 init PLY，训练时冻结 torso 基色（几何/opacity 仍可训练），
 让衣服颜色成为独立于 head 的静态 anchor，而不是 head-driven 的残差。

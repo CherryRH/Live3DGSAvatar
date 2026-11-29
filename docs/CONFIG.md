@@ -74,9 +74,9 @@ LIVE3DGS_OUTPUT_DIR
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `iterations` | `10000` | 总步数上限（三个训练入口共用） |
-| `batch_size` | `10` | 每步真实帧数 |
-| `blend_start` | `3000` | 开始启用形变基 |
+| `iterations` | `20000` | 总步数上限（三个训练入口共用） |
+| `batch_size` | `8` | 每步真实帧数 |
+| `blend_start` | `0` | 开始启用形变基 |
 | `scene_extent` | `1.0` | 位置类学习率尺度 |
 | `test_ratio` | `0.3` | 末尾留出比例 |
 | `mask_weight` | `1.0` | 背景/前景权重 |
@@ -106,8 +106,8 @@ LIVE3DGS_OUTPUT_DIR
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `steps` / `batch` | `10000` / `8` | 步数上限 / 批大小 |
-| `repair` | `2` | 每批混入的修复图张数（0 = 关） |
+| `steps` / `batch` | `20000` / `8` | 步数上限 / 批大小 |
+| `repair_per_batch` | `2` | 每批混入的修复图张数（0 = 关） |
 | `repair_schedule` | `ratio` | 退火：`ratio` 只改占比（2/8→1/8）；`linear`/`cosine` 只改 L1 权重 |
 | `repair_final_weight` | `0.2` | `linear`/`cosine` 结束时的修复图权重（仅 L1） |
 | `blend_start` | `0` | 形变基启用步（0 = 立即） |
@@ -126,19 +126,20 @@ LIVE3DGS_OUTPUT_DIR
 | `split_hole_weight` | `0.0` | 选点权重（缺口 vs 颜色残差） |
 | `split_pattern` / `split_mode` / `split_scale` | `random` / `copy` / `0.7` | 分裂方向/方式/尺度 |
 
-### 躯干层 `train.pipeline.body`（`--body` 打开）
+### 旧分层躯干 `train.pipeline.body`（不是当前 `--body`）
 
-只有带肩部衣服的数据集（如 `user1`）需要。网格由 `configs/torso.yaml` +
-`scripts/build_torso.py` 生成；本节只管**高斯初始化与训练**。学习率默认复制
-头层同名组，不再在 `train.py` 里写死一套。
+**旧路线，仅保留推理/实验**：网格由 `configs/torso.yaml` +
+`scripts/build_torso.py` 生成，训练产物是 `body.npz`，推理时与头层拼接。
+当前 `--body` 用的是 `flame2023_extended.pkl` 统一上半身网格，不读本节。
+学习率默认复制头层同名组。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `false` | 配置层是否默认启用；命令行 `--body` 也可打开 |
-| `follow` | `kabsch` | `kabsch`=颈根环刚体（含几度旋转，领口贴合）；`translate`=只平移 |
+| `enabled` | `false` | 配置层是否默认启用旧分层躯干 |
+| `follow` | `translate` | `translate`=只平移（肩胸不动）；`kabsch`=颈根环刚体 |
 | `spacing` | `0.0025` | 表面采样间距（米）；数量 ≈ 网格面积 / spacing² |
 | `max_gaussians` | `120000` | 采样上限，超出时自动放大 spacing（不静默丢面） |
-| `scale_tangent` / `scale_normal` | `1.0` / `0.0004` | 盘状初始化：切向 = spacing×倍率；法向厚度（米） |
+| `scale_tangent` / `scale_normal` | `0.32` / `0.0008` | 切向 = spacing×倍率；法向厚度（米） |
 | `max_scale` / `max_offset` | `0.02` / `0.08` | 尺度 / 相对锚点位移上限（米） |
 | `normal` | `smooth` | `smooth`=顶点法线插值；`face`=面法线 |
 | `color_init` | `image` | `image`=base 帧原图投影取色；`neutral`=SH DC 0（与头层一致） |
@@ -147,6 +148,22 @@ LIVE3DGS_OUTPUT_DIR
 | `head_cut_margin` | `0.02` | 头层在「颈根环中心 − 该余量」以下不绘制（0=关）；躯干接管颈线以下 |
 | `blend_basis` | `false` | 体层也吃头层 K 维 blendshape 系数（xyz/rotation/color；系数 detach）。K=20 在 user1 上过拟合，默认关 |
 | `lr_scale` | `1.0` | 体层学习率相对头层同名组的倍率（1=完全对齐） |
+
+### 颈根保护 `train.pipeline.neck_guard`（纯头层）
+
+默认关闭；user1 等纯头层训练用 `--neck-guard` 显式打开。边界直接取 FLAME
+网格的颈根环投影，不另找颈线。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 是否默认启用；命令行 `--neck-guard` / `--no-neck-guard` 覆盖 |
+| `edge_offset_px` / `edge_feather_px` | `0` / `0` | 颈根边界下移 / loss 权重羽化（像素） |
+| `fade` | `false` | `true` 才在颈根以下淡出 opacity；否则只做 loss mask |
+| `spill_weight` / `spill_band_px` | `0.1` / `32` | 边界以下 alpha→0 的权重和像素带 |
+| `scale_cap` / `opacity_cap` / `cap_height` | `0` / `0` / `0.06` | 颈根局部 cap；默认关（实验负结果） |
+| `margin` / `band` / `radius` | `0.02` / `0.03` / `0.12` | 仅 `fade: true` 时使用的 3D 淡出参数 |
+
+三个训练入口（`train_base/train_rgb/train_avatar`）都接受 `--neck-guard`。
 
 ### 新视角监督 `train.pipeline.novel_view`
 
@@ -161,9 +178,10 @@ LIVE3DGS_OUTPUT_DIR
 | `yaws` | `±10…±50` | 候选角度 |
 | `robust_spill_weight` | `0.0` | 验证指标中的外溢权重 |
 
-## 6. torso.yaml
+## 6. torso.yaml（旧分层躯干，实验）
 
-`build_torso.py` 读取，决定「从 FLAME 颈根环挤出」的肩/胸网格形状。
+`build_torso.py` 读取，决定「从 FLAME 颈根环挤出」的静态肩/胸网格形状。
+当前 `--body` 的统一上半身网格不读本文件。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|

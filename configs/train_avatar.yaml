@@ -3,12 +3,12 @@ recipe: avatar
 model_config: configs/model.yaml
 xyz_lr: 0.0002
 ssim_weight: 0.1
-lpips_weight: 0.0        # --lpips 时启用
+lpips_weight: 0.01       # --lpips 时启用
 lpips_from: 5000
 spill_weight: 0.05
 alpha_weight: 0.2
-repair: 2
-repair_schedule: none
+repair_schedule: ratio
+repair_per_batch: 2
 repair_final_weight: 0.2
 merge_tex: 512
 densify:

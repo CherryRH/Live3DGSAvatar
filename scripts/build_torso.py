@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """从 FLAME 的脖子边界环挤出参数化肩部/上半身网格（静态）。
 
+旧分层躯干路线（实验）：`body.npz` 方案使用；当前 `--body` 是统一扩展网格，
+不读本脚本产物。
+
 只给高斯提供点位与大致形状，衣服/轮廓由训练帧拟合；参数见 configs/torso.yaml。
 输出：
     datasets/<subject>/torso.obj          # 肩部网格（单独文件）

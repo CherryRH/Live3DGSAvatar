@@ -1,11 +1,12 @@
 # training
 
 `src/live3dgsavatar/training/` 是训练循环与参数计划。三个入口共用同一套
-步数上限（10k）、早停规则（每 500 步验证、patience 4、min_delta 0.05）和
+步数上限（20k）、早停规则（每 500 步验证、patience 4、min_delta 0.05）和
 模型选择指标（组合分 `PSNR + 50·SSIM + 50·(1−LPIPS)`）：
 
 | 入口 | 用途 |
 |---|---|
+| `train_rgb.sh` | RGBAvatar 风格参照（各向同性球、L1+SSIM、无 spill/alpha/修复图） |
 | `train_base.sh` / `scripts/train.py` | 基础训练（单段，从 FLAME 初始化） |
 | `train_avatar.sh` | 单阶段头像重建（UV 初始化 → 统一集合），可选挂加密 |
 
@@ -183,71 +184,39 @@ v' = v + w_head · (D·(v − J) + J − v)
 
 指标口径、留出集用法、报告字段见 `docs/EVALUATION.md`。
 
-## 11. 躯干层（实验中）
+## 11. 肩部扩展（实验中，未收尾）
 
-FLAME 网格只到颈根，肩/胸/衣服在它之外。躯干层从 FLAME 的脖子边界环向下挤出
-静态网格（`scripts/build_torso.py` + `configs/torso.yaml`），在网格表面铺高斯，
-逐帧只做颈根环刚体跟随；衣服/轮廓由训练帧拟合。只有带肩部衣服的数据集需要
-（`user1`），三个入口默认都不加载，用 `--body` 打开：
+FLAME 头网格只到颈根，肩/胸/衣服在它之外。这里记录两条路线，**不要把旧分层
+躯干当成当前 `--body` 的行为**。
+
+### 11.1 当前主路线：统一上半身网格（`--body`）
+
+`scripts/build_extended_flame.py` 在 FLAME2023 头/牙齿网格上向下延伸肩/胸，
+生成 `data/shoulder_mesh/flame2023_extended.pkl`（5683 顶点 / 11232 面，共享
+颈根环）。训练时头、颈、肩、衣服是**同一张 mesh、同一批高斯**，没有独立的
+`body.npz`，也没有分层拼接/归属合成。
 
 ```bash
-python scripts/build_torso.py --subject user1 --save-template  # 改过 torso.yaml 后
 bash train_base.sh --subject user1 --work-name base_body \
      --no-eval -- --body --iterations 6000
 ```
 
-### 与头层对齐的参数化
+- 默认仍是纯头层；只有需要上半身的数据集（如 `user1`）加 `--body`。
+- 体层关节/权重在扩展 pkl 里，逐顶点回滚到 body joint；旧的
+  `flame2023_welded.npz` 只作为生成扩展资产的历史输入保留。
+- 这条路线目前是**实验**：没有解决头驱动外观与独立躯干外观的冲突，也没有
+  可靠超过“纯头层 + 颈根保护”的指标；但代码和资产保留，方便继续做。
 
-| 项 | 头层 | 躯干层 |
-|---|---|---|
-| 位置 | 绑定面 + `xyz` 切空间偏移 | 采样锚点 + `xyz` 偏移（`max_offset` 按长度夹住） |
-| 尺度 | `log` → `exp()` | 同（`max_scale` 兜底） |
-| 朝向 | 盘状，局部 z = 面法线 | 采样点法线构造旋转，局部 z = 法线 |
-| 形变 | K=20 blendshape（xyz/rotation/color） | 可选的同一套 K 维系数（`blend_basis`，取头层权重投影并 detach）；默认关——K=20 在 user1 上过拟合 |
-| 颜色 | SH DC | SH DC（`rgb2sh0`，默认用 base 帧原图取初值） |
-| 不透明度 | sigmoid(logit) | 同 |
-| 密度 | UV texel（tex 256 ≈ 6 万） | 按面积铺点，`spacing` 2.5 mm ≈ 8.8 万（`max_gaussians` 120k） |
-| 学习率 | `ParameterPlan` | **直接复制头层同名组**（`body_xyz` ← `xyz`，…），`lr_scale` 只做整体倍率 |
-| 训练域 | 统一损失 | 同；但头层在颈线以下不绘制（`head_cut_margin` 2 cm），躯干接管这一片梯度 |
+### 11.2 旧分层躯干（保留推理/实验，不是当前 `--body`）
 
-### 验证与产物
+旧实现用 `scripts/build_torso.py` + `configs/torso.yaml` 从颈根环挤出一张
+静态躯干 mesh，单独训练 `body.npz` 高斯层，推理时 `LayeredAvatar` 与头层
+拼接。相关代码仍在：
 
-验证渲染**训练时同一套层**（头 + 躯干），并额外记录：
+- 训练：`scripts/train_body.py`，或 `train.pipeline.body`（`configs/train.yaml`）；
+- 推理：`eval.sh` / `render_test.py` / GUI 检测到模型目录有 `body.npz` 会自动加载；
+- 约束：`head_cut_margin` 让头层在颈线以下不绘制，躯干层接管该区域。
 
-- `psnr_head` / `psnr_body`：颈线上下分别统计（颈线由躯干层自己的刚体变换投影得到）；
-- `alpha_body`：躯干区的平均 alpha（覆盖/压制诊断）。
-
-`model_best.ply` 刷新时同时写 `body_best.npz`，装入 `models/<对象>/<版本>/` 时
-按同一个 best 来源复制为 `body.npz` + `body_meta.json`。`body_meta.json` 里带
-`format: 2` 与完整 `config`，`body.npz` 额外存 `base_ring` / `ring_index`，
-所以 `BodyLayer.load_npz` 不需要再读数据集。
-
-### 早期版本为什么失败（已修）
-
-旧实现把躯干层内联在 `train.py`：
-
-1. `torso.obj` 是四边形面，只取前 3 个顶点 → 只覆盖半个面（体层 alpha 覆盖衣服约 58%）；
-2. `scaling` 存线性正数、`lr=0.025` → 几十步涨到亚米级，`abs()` 直接把整张图糊住；
-3. `f_dc` 按 RGB 初值 0.5 写入，但字段是 SH DC（0.5 相当于 rgb≈0.64）；
-4. `xyz` 是绝对世界坐标、没有锚点 → 位置漂到追踪区域外（y 到 −0.84 m）；
-5. 验证只渲染头层 → 躯干不进入选模/早停，报告里看不到躯干。
-
-第 1–4 条共同导致体层既糊又挡住脸：旧 `base_body*` 的头层 PSNR 比同配方纯头
-低约 6 dB。现在体层按 `core/body.py` 的参数化重建，验证也包含躯干。
-
-修完参数化后还剩一个**优化竞争**：体层单独训练（`--body-warmup 999999`）
-衣服区能到 19.9 dB，但头层同时渲染时只有 15.0 dB —— 头层的漂移高斯仍在
-颈线下贡献一部分 alpha，把体层的梯度摊薄。`head_cut_margin: 0.02` 让头层在
-颈线以下不绘制（推理时同样生效，参数写进 `body_meta.json`），体层才拿到完整
-梯度；2 cm 的余量保留颈线附近的两层重叠，避免接缝。
-
-### 渲染侧
-
-`eval.sh` / `scripts/render_test.py` / GUI 会自动读取模型目录里的 `body.npz`
-（`data/torso.load_body_for_model`），与头层组成 `LayeredAvatar` 一起渲染；
-指标、showcase、前端预览都是完整模型。旧格式 `body.npz`（缺 `base_ring/ring_index`）
-会告警并退回头层。
-
-**与 `avatar` 配方的组合还没接通**：修复图由 head-only 的 `base` 渲染，体层会
-把修复图里的"没有躯干"学成透明。当前体层只配 `base` 配方（无修复图）；
-若要把体层用于 avatar，需要先让 `make_repairs.py` 用同一套 `LayeredAvatar` 渲染。
+这条路线没有收尾：与 `avatar` 修复图的组合未接通（修复图由 head-only 的
+`base` 渲染，会把“没有躯干”学成透明），而且当前主路线已经改为统一网格。
+保留它只是为了旧模型可复现和对比，不应作为新训练入口。

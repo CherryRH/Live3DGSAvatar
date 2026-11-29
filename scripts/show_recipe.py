@@ -27,9 +27,14 @@ def main(argv=None) -> int:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     flat: dict[str, object] = {}
     for key, value in data.items():
-        if isinstance(value, dict):
+        if key == "densify" and isinstance(value, dict):
             for sub, sub_value in value.items():
                 flat[f"DENSIFY_{sub.upper()}"] = sub_value
+        elif key == "repair" and isinstance(value, dict):
+            # repair 的调参项由 make_repairs.py 直接读 config；这里不混进
+            # DENSIFY_*，否则会把修复图参数误当成加密参数。
+            for sub, sub_value in value.items():
+                flat[f"REPAIR_{sub.upper()}"] = sub_value
         else:
             flat[key.upper()] = value
     for key, value in flat.items():

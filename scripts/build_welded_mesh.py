@@ -1,6 +1,10 @@
 #!/usr/bin/env python
 """构建「FLAME2023 头/牙齿 + 肩胸网格」的**焊接模板**（独立资产）。
 
+旧 welded 路线（实验）：用来生成 `flame2023_welded.npz`。
+当前 `--body` 用的是 `build_extended_flame.py` 产出的统一上半身 pkl；
+本脚本只保留给旧资产/旧模型复现。
+
 输出（默认 `data/shoulder_mesh/`，与 `data/FLAME2023/` 独立）：
 
     flame2023_welded.npz   verts/faces/uvs/uv_faces + 颈根环信息

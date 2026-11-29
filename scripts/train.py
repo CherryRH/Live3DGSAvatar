@@ -13,9 +13,8 @@
     conda activate live3dgs
     python scripts/train.py --subject <对象> --work-name <版本>
 
-默认超参与 模型目录的 `config.yaml` 一致：batch 10、50000 步、
-L1 + 新视角 spill；SSIM/LPIPS 可选（默认关，见 config 的 ssim_weight /
-lpips_weight）。验证集取末尾 30%。
+默认超参取 `configs/train.yaml`：batch 8、20000 步、blend_start 0、
+L1 + SSIM 0.1 + 新视角 spill；LPIPS 默认关。验证集取末尾 30%。
 """
 
 from __future__ import annotations
@@ -92,11 +91,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--iterations", type=int, default=None, help="覆盖训练步数")
     p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--blend-start", type=int, default=None,
-                   help="第几步开始启用形变基（默认 3000）")
+                   help="第几步开始启用形变基（默认取 config，当前 0）")
     p.add_argument("--mask-weight", type=float, default=None,
                    help="背景在损失里的权重；1 表示与前景同权（默认）")
     p.add_argument("--ssim-weight", type=float, default=None,
-                   help="SSIM 项权重（默认 0；基础训练可试 0.02–0.05）")
+                   help="SSIM 项权重（默认取 config，当前 0.1）")
     p.add_argument("--lpips-weight", type=float, default=None,
                    help="LPIPS 项权重（默认 0；建议 >=20000 步再开 0.01–0.03）")
     p.add_argument("--lpips-from", type=int, default=None,
@@ -269,7 +268,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neck-edge-feather", type=float, default=None,
                    help="边界处 loss 权重的羽化宽度（像素，0=硬切）")
     p.add_argument("--neck-fade", dest="neck_fade", action="store_true",
-                   default=None, help="颈根以下 opacity 淡出（默认开）")
+                   default=None, help="颈根以下 opacity 淡出（默认取 config，当前关）")
     p.add_argument("--no-neck-fade", dest="neck_fade", action="store_false",
                    help="只做 loss mask，不改 opacity")
     p.add_argument("--neck-spill-weight", type=float, default=None)
@@ -278,7 +277,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neck-opacity-cap", type=float, default=None)
     p.add_argument("--neck-cap-height", type=float, default=None)
     p.add_argument("--body-spacing", type=float, default=None,
-                   help="覆盖 train.pipeline.body.spacing（米）")
+                   help="旧分层躯干：覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
                    help="覆盖 body.scale_tangent（切向尺度 = spacing×倍率）")
     p.add_argument("--body-scale-normal", type=float, default=None,

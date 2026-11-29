@@ -19,7 +19,7 @@
 tex 分辨率变化，默认几万级）。每帧由 129 维驱动参数生成切空间变换，再绑定回
 世界空间；高斯属性包括位置、旋转、尺度、不透明度和 SH DC 颜色。
 
-**两组配方**（组内只差一个变量，便于归因）：
+**三组配方**（组内只差一个变量，便于归因）：
 
 | | `rgb`（参照） | `base` | `avatar` |
 |---|---|---|---|
@@ -31,9 +31,9 @@ tex 分辨率变化，默认几万级）。每帧由 129 维驱动参数生成�
 | 训练数据 | 真实帧 | 真实帧 | 真实帧 + **修复图 2 张/批**（默认退火：前 50% 步 2 张，之后 1 张） |
 | 背景 | 黑底 | 黑底 | 黑底 |
 | 加密 | — | — | 可选（默认关） |
-| 步数/早停/选模 | 10k / patience 4 / 组合分 | 同左 | 同左 |
+| 步数/早停/选模 | 20k / patience 4 / 组合分 | 同左 | 同左 |
 
-训练统一为 L1 + SSIM 0.1、黑底、10k 步上限、每 500 步验证、组合分
+训练统一为 L1 + SSIM 0.1、黑底、20k 步上限、每 500 步验证、组合分
 （`PSNR + 50·SSIM + 50·(1−LPIPS)`）选模、patience 4 早停；LPIPS 默认不进损失
 （`--lpips` 可选）。`avatar_norep` 是 `avatar` 关掉修复图的对照。
 
@@ -50,30 +50,22 @@ bash setup_env.sh
 conda activate live3dgs
 ```
 
-## 肩部/躯干层（实验中）
+## 肩部扩展（实验中，未收尾）
 
-从 FLAME 脖子边界环向下挤出参数化的静态肩部网格，再在表面铺贴面高斯，
-给肩/胸/衣服提供 FLAME 之外的表达容量；体层逐帧只跟颈根环做刚体跟随
-（`kabsch`，或 `translate` 只平移），没有 blendshape。
+当前主路线是**统一上半身网格**：`--body` 加载
+`data/shoulder_mesh/flame2023_extended.pkl`（头 5083 + 肩/胸），头和躯干共用
+一张 mesh、同一批高斯，不再生成 `body.npz`。默认仍是纯 FLAME 头层；只有
+`user1` 这类带肩部衣服的数据集需要加 `--body`：
 
 ```bash
-# 改过 configs/torso.yaml 后重建共用模板 + 当前数据集
-python scripts/build_torso.py --subject user1 --save-template --preview tmp/torso.png
-# 联合训练（其余训练参数同 base 配方）
+# 统一上半身网格（实验）
 bash train_base.sh --subject user1 --work-name base_body --no-eval -- --body
 ```
 
-网格参数（圈数、肩宽/胸宽、前后深度、`shoulder_at` 等）在 `configs/torso.yaml`；
-体层高斯（采样间距、盘状尺度、颜色初值、跟随方式、位移/尺度上限、学习率倍率）
-在 `configs/train.yaml` 的 `train.pipeline.body`，见 `docs/CONFIG.md`。
-体层的初始化/参数化与头层对齐（log 尺度、SH DC、法线朝向、学习率复制头层
-同名组），细节与早期失败原因见 `docs/TRAINING.md` 第 11 节。
-
-GUI 里点顶部「网格」按钮，会在渲染图右上角叠加 FLAME + 躯干的线框视图
-（后端 `/api/mesh_view`，按当前帧/头姿即时渲染，可随时关闭）。
-躯干参数在 `models/<对象>/<版本>/body.npz`；`eval.sh` / `render_test.py` / GUI
-会自动加载它并和头层一起渲染。体层目前只配 `base` 配方（修复图尚未接入），
-见 TRAINING.md 的「渲染侧」。
+旧的**分层躯干**路线仍保留代码和旧模型推理：`configs/torso.yaml` +
+`scripts/build_torso.py` 生成静态躯干，`train_body.py` / `train.pipeline.body`
+控制 `body.npz`；`eval.sh` / `render_test.py` / GUI 检测到 `body.npz` 仍会
+自动加载。它不再是 `--body` 的默认含义，细节和限制见 `docs/TRAINING.md` 第 11 节。
 
 ## 颈椎旋转修正
 
@@ -112,6 +104,7 @@ bash build_dataset.sh <图像目录> --name <对象>
 bash build_dataset.sh --video videos/<对象> --name <对象>   # 从视频直接构建
 bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes  # 只去背景，保留衣服
 bash train_base.sh --subject <对象>                    # 修复图的来源（work-name 默认 base）
+bash train_base.sh --subject user1 --neck-guard        # 纯头层：FLAME 颈根边界收住
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
 # 修复图（缺省时 train_avatar.sh 会用 base 自动生成；SyncFix 路径见 configs/local.yaml）
 bash train_avatar.sh --subject <对象>                    # 盘状 + 修复图 + 退火，默认不加密
@@ -140,7 +133,7 @@ bash run_gui.sh --subject <对象> --work-name base
 常用参数：
 
 ```bash
-# 训练（三个入口共用 10k 上限 / patience 4 / 组合分选模）
+# 训练（三个入口共用 20k 上限 / patience 4 / 组合分选模）
 bash train_base.sh --subject <对象> -- --iterations 8000
 bash train_base.sh --subject <对象> --work-name <版本> -- --no-spill
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """初始化一个「头 + 焊接触干」的统一 GaussianAvatar（不训练）。
 
+旧 welded 初始化（实验）：当前统一上半身训练走 `--body` +
+`flame2023_extended.pkl`，本脚本仅保留旧模型复现。
+
 输入：
 - 已训头层 `models/<subject>/<head-work>/model.ply`（默认 `base_body18`；
   它的头层高斯已较少覆盖衣服）；

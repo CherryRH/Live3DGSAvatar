@@ -1,8 +1,11 @@
 #!/usr/bin/env python
 """在已训好的头模型上，单独训练静态躯干高斯（衣服区域）。
 
+旧分层躯干训练（实验）：只训练 `body.npz` 静态体层；当前 `--body` 是统一
+上半身网格，本入口仅保留旧路线/对照。
+
 头层固定，只优化躯干层；渲染时头+躯干 concat 一次光栅化。
-产物：models/<subject>/<work>/body.ply + body_meta.json
+产物：models/<subject>/<work>/body.npz + body_meta.json
 """
 from __future__ import annotations
 
