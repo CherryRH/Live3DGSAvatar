@@ -257,14 +257,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--anchor-texture", type=Path, default=None,
                    help="共享 torso UV texture npz（bake_torso_texture.py 产物）")
     p.add_argument("--neck-guard", dest="neck_guard", action="store_true",
-                   default=None, help="纯头层：只约束颈根附近，忽略颈下衣服/背景")
+                   default=None,
+                   help="纯头层：按 FLAME 网格颈根边界环收住（loss mask + spill）")
     p.add_argument("--no-neck-guard", dest="neck_guard", action="store_false",
                    help="关闭颈根保护（覆盖 config）")
     p.add_argument("--neck-margin", type=float, default=None)
     p.add_argument("--neck-band", type=float, default=None)
     p.add_argument("--neck-radius", type=float, default=None)
-    p.add_argument("--neck-loss-margin", type=float, default=None,
-                   help="(兼容旧参数；纯头层 mask 现在直接用颈根边界环)")
     p.add_argument("--neck-edge-offset", type=float, default=None,
                    help="颈根边界环下边界再下移多少像素（正=保留更多领口）")
     p.add_argument("--neck-edge-feather", type=float, default=None,
@@ -327,27 +326,24 @@ def main(argv: list[str] | None = None) -> int:
                  else float(args.neck_band))
     neck_radius = (float(ng.get("radius", 0.12)) if args.neck_radius is None
                    else float(args.neck_radius))
-    neck_loss_margin = (float(ng.get("loss_margin", 0.03))
-                        if args.neck_loss_margin is None
-                        else float(args.neck_loss_margin))
     neck_edge_offset = (float(ng.get("edge_offset_px", 0.0))
                         if args.neck_edge_offset is None
                         else float(args.neck_edge_offset))
     neck_edge_feather = (float(ng.get("edge_feather_px", 0.0))
                          if args.neck_edge_feather is None
                          else float(args.neck_edge_feather))
-    neck_fade = (bool(ng.get("fade", True)) if args.neck_fade is None
+    neck_fade = (bool(ng.get("fade", False)) if args.neck_fade is None
                  else bool(args.neck_fade))
-    neck_spill_weight = (float(ng.get("spill_weight", 1.0))
+    neck_spill_weight = (float(ng.get("spill_weight", 0.1))
                          if args.neck_spill_weight is None
                          else float(args.neck_spill_weight))
-    neck_spill_band_px = (int(ng.get("spill_band_px", 40))
+    neck_spill_band_px = (int(ng.get("spill_band_px", 32))
                           if args.neck_spill_band_px is None
                           else int(args.neck_spill_band_px))
-    neck_scale_cap = (float(ng.get("scale_cap", 0.004))
+    neck_scale_cap = (float(ng.get("scale_cap", 0.0))
                       if args.neck_scale_cap is None
                       else float(args.neck_scale_cap))
-    neck_opacity_cap = (float(ng.get("opacity_cap", 0.9))
+    neck_opacity_cap = (float(ng.get("opacity_cap", 0.0))
                         if args.neck_opacity_cap is None
                         else float(args.neck_opacity_cap))
     neck_cap_height = (float(ng.get("cap_height", 0.06))
@@ -759,8 +755,10 @@ def main(argv: list[str] | None = None) -> int:
         from live3dgsavatar.core.neck_guard import find_neck_ring
         neck_ring = find_neck_ring(scene.faces.cpu(),
                                    scene.frames_tensor([0]).cpu())
-        print(f"  neck   : 颈根环 {len(neck_ring)} 点（局部保护，margin "
-              f"{neck_margin*100:.1f} cm）")
+        print(f"  neck   : 颈根环 {len(neck_ring)} 点（edge "
+              f"{neck_edge_offset:g}px / feather {neck_edge_feather:g}px，"
+              f"spill {neck_spill_weight:g}/{neck_spill_band_px}px，"
+              f"fade {'on' if neck_fade else 'off'}）")
 
     # 焊接网格：逐帧把头/牙齿 + 躯干合成一张连续 mesh；拓扑用资产里的
     # faces/uvs（头 UV + 躯干独立 UV），binding 来自 init_ply。

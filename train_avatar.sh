@@ -16,6 +16,7 @@
 #   bash train_avatar.sh --subject bala --lpips             # 额外开 LPIPS 损失
 #   bash train_avatar.sh --subject bala --no-repairs        # 等同 base 的对照
 #   bash train_avatar.sh --subject bala --plan              # 只打印命令
+#   bash train_avatar.sh --subject user1 --neck-guard       # 纯头层在颈根收住
 #   bash train_avatar.sh --subject bala --eval              # 训练后自动评测
 #
 # 环境变量：AVATAR_* 覆盖 train.pipeline.avatar，DENS_* 覆盖加密子项；
@@ -31,7 +32,7 @@ PY_RUN=(conda run -n "$MAIN_ENV" --no-capture-output python)
 
 die() { echo "[error] $*" >&2; exit 2; }
 info() { echo "[avatar] $*"; }
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 NAME="avatar"
@@ -41,6 +42,7 @@ NO_REPAIRS=0
 PLAN=0
 RUN_EVAL=1
 FORCE=0
+NECK_GUARD=()
 EXTRA=()
 
 while [[ $# -gt 0 ]]; do
@@ -53,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     --plan|--show-plan) PLAN=1; shift ;;
     --eval)        RUN_EVAL=1; shift ;;
     --no-eval)     RUN_EVAL=0; shift ;;
+    --neck-guard)     NECK_GUARD=(--neck-guard); shift ;;
+    --no-neck-guard)  NECK_GUARD=(--no-neck-guard); shift ;;
     --force)       FORCE=1; shift ;;
     --)            shift; EXTRA=("$@"); break ;;
     -h|--help)     usage ;;
@@ -173,6 +177,7 @@ run "${PY_RUN[@]}" scripts/train.py \
   --ssim-weight "$SSIM" --lpips-weight "$LPIPS" --lpips-from "$LPIPS_FROM" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" \
   --repair-schedule "$SCHEDULE" --repair-final-weight "$FINAL_W" \
+  "${NECK_GUARD[@]}" \
   "${DENSIFY_ARGS[@]}" "${FORCE_FLAG[@]}" "${EXTRA[@]}"
 
 info "完成：$MODELS/$NAME"
