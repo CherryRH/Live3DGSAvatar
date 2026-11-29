@@ -254,6 +254,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="头/躯干按颈线做屏幕空间归属合成（Gaussian ownership）")
     p.add_argument("--ownership-band", type=float, default=10.0,
                    help="归属过渡带（像素，默认 10）")
+    p.add_argument("--anchor-texture", type=Path, default=None,
+                   help="共享 torso UV texture npz（bake_torso_texture.py 产物）")
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -587,6 +589,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("[error] --body 暂不支持修复图（base 配方无修复图）")
         if not Path(args.body_asset).is_file():
             raise SystemExit(f"[error] --body-asset 不存在：{args.body_asset}")
+        if args.anchor_texture is not None and not Path(args.anchor_texture).is_file():
+            raise SystemExit(f"[error] --anchor-texture 不存在：{args.anchor_texture}")
     target_name = args.promote_name or work
     target_dir = models_dir / subject / target_name
     if not args.dry_run and target_dir.exists() and not args.force:
@@ -727,6 +731,21 @@ def main(argv: list[str] | None = None) -> int:
                                 tex_size=avatar_cfg.tex_size, glctx=glctx,
                                 device=device)
         avatar = GaussianAvatar(avatar_cfg, binding).to(device)
+
+    anchor_avatar = None
+    anchor_head_faces = 0
+    if args.anchor_texture is not None:
+        from live3dgsavatar.core.anchor_texture import TorsoTexAvatar
+
+        z = np.load(args.anchor_texture)
+        tex = torch.from_numpy(z["tex"]).float().to(device)[None]
+        uv = torch.from_numpy(z["uv"]).float().to(device)
+        nhf = int(z["head_faces"])
+        anchor_head_faces = nhf
+        hb = avatar.binding_face_id < nhf
+        anchor_avatar = TorsoTexAvatar(avatar, tex, uv, hb).to(device)
+        print(f"  anchor : {args.anchor_texture}  texture "
+              f"{tuple(tex.shape)}  torso {int((~hb).sum())}")
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
@@ -857,6 +876,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  硬位移 : xyz lr {hard_xyz_lr:g}（轻度）")
     if lr_scale != 1.0:
         plan = plan.scaled(lr_scale)
+    if anchor_avatar is not None:
+        from live3dgsavatar.training.plans import GroupPlan as _GP
+        plan.groups["torso_tex"] = _GP(lr=0.01, final_lr=0.001,
+                                       max_steps=30000)
 
     # ---- 躯干层（可选）----
     # 全部参数来自 `train.pipeline.body`（configs/train.yaml）：采样间距/尺度/
@@ -952,7 +975,7 @@ def main(argv: list[str] | None = None) -> int:
         if body_warmup > 0:
             print(f"  躯干课程：前 {body_warmup} 步头层透明，只学颈线以下")
 
-    render_avatar = avatar
+    render_avatar = anchor_avatar if anchor_avatar is not None else avatar
     if body is not None:
         render_avatar = LayeredAvatar(
             avatar, body, base_verts=base_sample.mesh,
@@ -960,6 +983,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def params_groups():
         p = avatar.parameter_groups()
+        if anchor_avatar is not None:
+            p["torso_tex"] = anchor_avatar.tex
         if body is not None:
             p.update(body.parameter_groups())
         return p
@@ -1259,8 +1284,8 @@ def main(argv: list[str] | None = None) -> int:
             if welded is not None:
                 from live3dgsavatar.training.losses import masked_l1
 
-                gs = avatar.deform(mesh, None if weight is None
-                                   else weight.to(device))
+                gs = render_avatar.deform(mesh, None if weight is None
+                                          else weight.to(device))
                 gs = body_color(gs, None if weight is None else weight.to(device))
                 target = batch.image.to(device)
                 if ownership:
@@ -1397,7 +1422,7 @@ def main(argv: list[str] | None = None) -> int:
         # 选模/早停，躯干好坏完全看不见。warm-up 结束后也显式关掉 head_off。
         if body is not None:
             render_avatar.head_off = False
-        eval_avatar = render_avatar if body is not None else avatar
+        eval_avatar = render_avatar
 
         total, n = 0.0, 0
         surf_psnr, surf_hole = 0.0, 0.0
@@ -1422,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
             mesh = make_mesh(batch.mesh)
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
             if welded is not None:
-                gs = avatar.deform(mesh, batch.blend_weight.to(device))
+                gs = eval_avatar.deform(mesh, batch.blend_weight.to(device))
                 gs = body_color(gs, batch.blend_weight.to(device))
                 if ownership:
                     from live3dgsavatar.core.ownership import render_owned
@@ -1640,6 +1665,15 @@ def main(argv: list[str] | None = None) -> int:
                                 "seconds": round(secs, 1)})
         print(f"  [save] 第 {iteration} 步 {path.name}（累计 {secs:.1f}s）",
               flush=True)
+        save_texture()
+
+    def save_texture() -> None:
+        if anchor_avatar is None:
+            return
+        np.savez(out_dir / "torso_tex.npz",
+                 tex=anchor_avatar.tex.detach().cpu().numpy()[0],
+                 uv=anchor_avatar.uv_torso.detach().cpu().numpy(),
+                 head_faces=np.int64(anchor_head_faces))
 
     def body_meta() -> dict:
         from dataclasses import asdict
@@ -1679,6 +1713,7 @@ def main(argv: list[str] | None = None) -> int:
     def save_best(iteration: int, metric: float) -> None:
         """验证指标刷新最好成绩时存一份 —— 后训变差也能拿回好的那份。"""
         save_ply(avatar, out_dir / "model_best.ply")
+        save_texture()
         save_body("_best")
         secs = _elapsed()
         timing["best"] = secs
@@ -2001,6 +2036,11 @@ def main(argv: list[str] | None = None) -> int:
     except (FileExistsError, FileNotFoundError) as e:
         print(f"[error] {e}", file=sys.stderr)
         return 1
+    if anchor_avatar is not None:
+        import shutil as _sh2
+        _src_tex = out_dir / "torso_tex.npz"
+        if _src_tex.is_file():
+            _sh2.copyfile(_src_tex, target / "torso_tex.npz")
     if body is not None:
         import shutil as _sh
 
@@ -2038,7 +2078,9 @@ def main(argv: list[str] | None = None) -> int:
                         "freeze_torso_color": bool(args.freeze_torso_color),
                         "body_color_driver": args.body_color_driver,
                         "body_color_kb": int(body_color_kb),
-                        "body_slice": list(body_slice)},
+                        "body_slice": list(body_slice),
+                        "torso_texture": (str(out_dir / "torso_tex.npz")
+                                          if anchor_avatar is not None else None)},
                        indent=2, ensure_ascii=False),
             encoding="utf-8")
     print(f"已装入：{target}")

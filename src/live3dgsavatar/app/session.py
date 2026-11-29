@@ -327,6 +327,18 @@ class Session:
             self._owned = bool(_w.get("ownership", False))
             self._owned_band = float(_w.get("ownership_band", 10.0))
             self._head_faces = int(self._welded.meta.get("n_head_faces", 0))
+            _tex_name = _w.get("torso_texture")
+            if _tex_name:
+                import numpy as _np
+                from ..core.anchor_texture import TorsoTexAvatar
+                _tp = model_ply.parent / "torso_tex.npz"
+                if not _tp.is_file():
+                    _tp = Path(_tex_name)
+                _tz = _np.load(_tp)
+                _tex = torch.from_numpy(_tz["tex"]).float().to(self.device)[None]
+                _uv = torch.from_numpy(_tz["uv"]).float().to(self.device)
+                _hb = avatar.binding_face_id < int(_tz["head_faces"])
+                avatar = TorsoTexAvatar(avatar, _tex, _uv, _hb)
             from ..data.welded_mesh import WeldedAvatar
             avatar = WeldedAvatar(
                 avatar, self._welded,

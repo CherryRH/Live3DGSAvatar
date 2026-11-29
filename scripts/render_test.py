@@ -526,6 +526,18 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         from live3dgsavatar.data.welded_mesh import load as _load_welded
         _w = _json.loads(wmeta.read_text(encoding="utf-8"))
         _WELDED = _load_welded(_w["welded"]).to("cuda")
+        _tex_name = _w.get("torso_texture")
+        if _tex_name:
+            import numpy as _np
+            from live3dgsavatar.core.anchor_texture import TorsoTexAvatar
+            _tp = Path(ply).parent / "torso_tex.npz"
+            if not _tp.is_file():
+                _tp = Path(_tex_name)
+            _tz = _np.load(_tp)
+            _tex = torch.from_numpy(_tz["tex"]).float().cuda()[None]
+            _uv = torch.from_numpy(_tz["uv"]).float().cuda()
+            _hb = avatar.binding_face_id < int(_tz["head_faces"])
+            avatar = TorsoTexAvatar(avatar, _tex, _uv, _hb)
         global _OWNED, _OWNED_BAND, _HEAD_FACES
         _OWNED = bool(_w.get("ownership", False))
         _OWNED_BAND = float(_w.get("ownership_band", 10.0))
