@@ -26,6 +26,31 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
 
+def _unify_uvs(uvs: np.ndarray, n_head_uv: int) -> np.ndarray:
+    """头 UV 均匀缩放到左上 0.62²，躯干 UV 归一化后放进右侧 [0.65,0.99]。
+
+    头的缩放是**均匀**的，TBN 的切/副切方向不变（compute_face_tbn 逐列归一化），
+    所以已有头层高斯的切空间绑定不受影响。躯干是独立 chart，不与头 UV 重叠。
+    """
+    head = uvs[:n_head_uv].astype(np.float32)
+    torso = uvs[n_head_uv:].astype(np.float32)
+    s_head = 0.62
+    head = head * s_head
+
+    tmin, tmax = torso.min(0), torso.max(0)
+    t = (torso - tmin) / np.clip(tmax - tmin, 1e-8, None)
+    # 右侧区域 0.34 x 0.34；保持躯干 UV 的宽高比，居中。
+    aspect = (tmax[0] - tmin[0]) / max(tmax[1] - tmin[1], 1e-8)
+    w = min(0.34, 0.34 * aspect)
+    h = w / max(aspect, 1e-8)
+    if h > 0.34:
+        h = 0.34; w = h * aspect
+    x0 = 0.65 + (0.34 - w) * 0.5
+    y0 = 0.02 + (0.34 - h) * 0.5
+    torso = t * np.array([w, h], np.float32) + np.array([x0, y0], np.float32)
+    return np.concatenate([head, torso], 0).astype(np.float32)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--welded", type=Path,
@@ -95,7 +120,10 @@ def main(argv=None) -> int:
     posedirs[:36, :nh * 3] = pd
 
     f = wm.faces.numpy().astype(np.int32)
-    uvs = wm.uvs.numpy().astype(np.float32)
+    n_head_uv = int(wm.meta.get("n_head_uv", 0))
+    if n_head_uv <= 0:
+        raise SystemExit("[error] welded meta 缺少 n_head_uv，无法统一 UV")
+    uvs = _unify_uvs(wm.uvs.numpy().astype(np.float32), n_head_uv)
     uv_faces = wm.uv_faces.numpy().astype(np.int32)
     meta = {
         "version": "flame2023_extended_v1",
@@ -106,8 +134,9 @@ def main(argv=None) -> int:
         "head_ring": [int(i) for i in wm.head_ring],
         "torso_ring_count": nt, "torso_rings": nr,
         "body_joint": 5,
+        "n_head_uv": n_head_uv,
         "body_weight_profile": {"ring1": 0.5, "ring2+": 1.0},
-        "uv_layout": "head UV + torso u>1 (兼容 welded)",
+        "uv_layout": "unified [0,1]: head scaled 0.62 + torso chart x>=0.65",
     }
     data = {
         "v_template": v_template,

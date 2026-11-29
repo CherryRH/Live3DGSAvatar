@@ -123,3 +123,18 @@ def test_extended_pkl_asset_has_body_weights() -> None:
     n = wm.torso_ring_count
     lower = slice(wm.n_head + n, wm.n_head + 2 * n)
     assert torch.allclose(out[lower], wm.verts[lower] + shift, atol=1e-5)
+
+
+def test_extended_pkl_has_unified_uv() -> None:
+    """扩展 pkl 的所有 UV 在 [0,1]，头/躯干 chart 不重叠。"""
+    path = Path("data/shoulder_mesh/flame2023_extended.pkl")
+    if not path.is_file():
+        return
+    wm = load(path)
+    uvs = wm.uvs
+    assert float(uvs.min()) >= 0.0 and float(uvs.max()) <= 1.0
+    n = int(wm.meta.get("n_head_uv", 0))
+    if n > 0:
+        head_max = float(uvs[:n, 0].max())
+        torso_min = float(uvs[n:, 0].min())
+        assert torso_min > head_max, "头/躯干 UV chart 重叠"
