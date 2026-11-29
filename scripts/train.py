@@ -256,12 +256,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="归属过渡带（像素，默认 10）")
     p.add_argument("--anchor-texture", type=Path, default=None,
                    help="共享 torso UV texture npz（bake_torso_texture.py 产物）")
-    p.add_argument("--neck-guard", action="store_true",
-                   help="纯头层：只约束颈根附近，忽略颈下衣服/背景")
-    p.add_argument("--neck-margin", type=float, default=0.02)
-    p.add_argument("--neck-band", type=float, default=0.03)
-    p.add_argument("--neck-radius", type=float, default=0.12)
-    p.add_argument("--neck-loss-margin", type=float, default=0.03)
+    p.add_argument("--neck-guard", dest="neck_guard", action="store_true",
+                   default=None, help="纯头层：只约束颈根附近，忽略颈下衣服/背景")
+    p.add_argument("--no-neck-guard", dest="neck_guard", action="store_false",
+                   help="关闭颈根保护（覆盖 config）")
+    p.add_argument("--neck-margin", type=float, default=None)
+    p.add_argument("--neck-band", type=float, default=None)
+    p.add_argument("--neck-radius", type=float, default=None)
+    p.add_argument("--neck-loss-margin", type=float, default=None)
+    p.add_argument("--neck-spill-weight", type=float, default=None)
+    p.add_argument("--neck-spill-band-px", type=int, default=None)
     p.add_argument("--body-spacing", type=float, default=None,
                    help="覆盖 train.pipeline.body.spacing（米）")
     p.add_argument("--body-scale-tangent", type=float, default=None,
@@ -302,6 +306,24 @@ def main(argv: list[str] | None = None) -> int:
     from live3dgsavatar.data.models import promote_model
 
     cfg = load_config()
+    ng = cfg.get("train.pipeline.neck_guard", {}) or {}
+    neck_enabled = (bool(ng.get("enabled", False)) if args.neck_guard is None
+                    else bool(args.neck_guard))
+    neck_margin = (float(ng.get("margin", 0.02)) if args.neck_margin is None
+                   else float(args.neck_margin))
+    neck_band = (float(ng.get("band", 0.03)) if args.neck_band is None
+                 else float(args.neck_band))
+    neck_radius = (float(ng.get("radius", 0.12)) if args.neck_radius is None
+                   else float(args.neck_radius))
+    neck_loss_margin = (float(ng.get("loss_margin", 0.03))
+                        if args.neck_loss_margin is None
+                        else float(args.neck_loss_margin))
+    neck_spill_weight = (float(ng.get("spill_weight", 1.0))
+                         if args.neck_spill_weight is None
+                         else float(args.neck_spill_weight))
+    neck_spill_band_px = (int(ng.get("spill_band_px", 80))
+                          if args.neck_spill_band_px is None
+                          else int(args.neck_spill_band_px))
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
@@ -704,12 +726,12 @@ def main(argv: list[str] | None = None) -> int:
     glctx = dr.RasterizeCudaContext()
 
     neck_ring = None
-    if args.neck_guard:
+    if neck_enabled:
         from live3dgsavatar.core.neck_guard import find_neck_ring
         neck_ring = find_neck_ring(scene.faces.cpu(),
                                    scene.frames_tensor([0]).cpu())
         print(f"  neck   : 颈根环 {len(neck_ring)} 点（局部保护，margin "
-              f"{args.neck_margin*100:.1f} cm）")
+              f"{neck_margin*100:.1f} cm）")
 
     # 焊接网格：逐帧把头/牙齿 + 躯干合成一张连续 mesh；拓扑用资产里的
     # faces/uvs（头 UV + 躯干独立 UV），binding 来自 init_ply。
@@ -761,11 +783,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  anchor : {args.anchor_texture}  texture "
               f"{tuple(tex.shape)}  torso {int((~hb).sum())}")
     neck_guard = None
-    if args.neck_guard:
+    if neck_enabled:
         from live3dgsavatar.core.neck_guard import NeckGuardAvatar
         neck_guard = NeckGuardAvatar(
-            avatar, neck_ring, margin=args.neck_margin,
-            band=args.neck_band, radius=args.neck_radius).to(device)
+            avatar, neck_ring, margin=neck_margin,
+            band=neck_band, radius=neck_radius).to(device)
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
@@ -1145,6 +1167,7 @@ def main(argv: list[str] | None = None) -> int:
     lpips_from = int(args.lpips_from if args.lpips_from is not None
                      else cfg.get("train.pipeline.lpips_from", 20_000))
     objective = Objective.rgba_avatar_defaults()
+    objective.neck_spill = float(neck_spill_weight) if neck_enabled else 0.0
     objective.domain_head = float(args.domain_head_weight)
     objective.domain_torso = float(args.domain_torso_weight)
     # 几何初始化只监督 FLAME mask 内部，背景/头发/衣服不进入 L1。
@@ -1353,7 +1376,7 @@ def main(argv: list[str] | None = None) -> int:
                     x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
                     uv = torch.einsum("bij,bj->bi", Kc, x)
                     rows = (uv[:, 1] / x[:, 2].clamp_min(1e-6)).round().long()
-                    c2 = c.clone(); c2[:, 1] += float(args.neck_loss_margin)
+                    c2 = c.clone(); c2[:, 1] += float(neck_loss_margin)
                     x2 = (torch.einsum("bij,bj->bi", w2c[:, :3, :3], c2)
                           + w2c[:, :3, 3])
                     uv2 = torch.einsum("bij,bj->bi", Kc, x2)
@@ -1362,6 +1385,13 @@ def main(argv: list[str] | None = None) -> int:
                     yy = torch.arange(H, device=device).view(1, 1, H, 1)
                     keep = yy <= rows2.view(-1, 1, 1, 1)
                     out.loss_mask = batch.mask.to(device).bool() & keep
+                    # training-time alpha spill：颈线以下 alpha 压到 0。
+                    # 这能直接约束“中心在颈上、splat 到颈下”的高斯；不是后处理。
+                    below = (yy > rows2.view(-1, 1, 1, 1))
+                    if int(neck_spill_band_px) > 0:
+                        below = below & (yy <= (rows2.view(-1, 1, 1, 1)
+                                               + int(neck_spill_band_px)))
+                    out.neck_spill_loss = (out.alpha * below.float()).mean()
                 if warm:
                     # 颈部以下才计损失：体层只学衣服，不去学脸
                     rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
@@ -1722,9 +1752,9 @@ def main(argv: list[str] | None = None) -> int:
             return
         (out_dir / "neck_guard.json").write_text(json.dumps({
             "neck_ring": [int(i) for i in neck_ring],
-            "margin": float(args.neck_margin),
-            "band": float(args.neck_band),
-            "radius": float(args.neck_radius),
+            "margin": float(neck_margin),
+            "band": float(neck_band),
+            "radius": float(neck_radius),
         }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def body_meta() -> dict:
