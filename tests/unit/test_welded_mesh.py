@@ -105,3 +105,21 @@ def test_build_frame_batch_matches_loop() -> None:
     batched = asset.build_frame(heads)
     looped = torch.stack([asset.build_frame(h) for h in heads])
     assert torch.allclose(batched, looped, atol=1e-6)
+
+
+def test_extended_pkl_asset_has_body_weights() -> None:
+    """扩展 pkl：ring0 逐位一致；ring>=2 只跟 body 平移。"""
+    path = Path("data/shoulder_mesh/flame2023_extended.pkl")
+    if not path.is_file():
+        return
+    wm = load(path)
+    assert wm.body_weight is not None
+    ring = torch.tensor(wm.head_ring)
+    head = wm.verts[:wm.n_head] + torch.tensor([0.01, -0.02, 0.03])
+    out = wm.build_frame(head)
+    assert torch.equal(out[ring], head[ring])
+    # 新躯干第 2 圈起 body=1：应等于 canonical + 平移
+    shift = head[ring].mean(0) - wm.verts[ring].mean(0)
+    n = wm.torso_ring_count
+    lower = slice(wm.n_head + n, wm.n_head + 2 * n)
+    assert torch.allclose(out[lower], wm.verts[lower] + shift, atol=1e-5)

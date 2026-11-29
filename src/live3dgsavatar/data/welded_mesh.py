@@ -41,6 +41,9 @@ class WeldedMesh:
     torso_rings: int          # 躯干圈数（20）
     band_rings: int           # 颈根校正往下衰减的圈数
     meta: dict
+    #: 每顶点 body 权重（0=跟 head ring，1=只跟 body 平移）。
+    #: `None` 时退回按圈衰减的旧行为（兼容 flame2023_welded.npz）。
+    body_weight: torch.Tensor | None = None
 
     def to(self, device) -> "WeldedMesh":
         return WeldedMesh(verts=self.verts.to(device), faces=self.faces.to(device),
@@ -48,7 +51,9 @@ class WeldedMesh:
                           head_ring=self.head_ring, n_head=self.n_head,
                           torso_ring_count=self.torso_ring_count,
                           torso_rings=self.torso_rings,
-                          band_rings=self.band_rings, meta=self.meta)
+                          band_rings=self.band_rings, meta=self.meta,
+                          body_weight=None if self.body_weight is None
+                          else self.body_weight.to(device))
 
     def build_frame(self, head_verts: torch.Tensor) -> torch.Tensor:
         """头/牙齿当前帧顶点 `[V_head,3]` 或 `[B,V_head,3]` → 焊接网格。
@@ -66,23 +71,37 @@ class WeldedMesh:
         ring = torch.as_tensor(self.head_ring, device=device)
         cur_ring = src[:, ring].to(torch.float64)             # [B,R,3]
         can_ring = self.verts[ring].to(device=device, dtype=torch.float64)
-        # 躯干只跟身体**平移**：如果把颈根环的 Kabsch 旋转也带下去，头一仰/一转
-        # 整个胸腔会跟着转（侧视会看到前胸/后背前后颠倒的错觉）。
-        t = cur_ring.mean(1) - can_ring.mean(0)              # [B,3]
-        torso = (self.verts[self.n_head:].to(device=device, dtype=torch.float64)
-                 + t[:, None, :])                            # [B,Vt,3]
-        ring_t = can_ring[None] + t[:, None, :]
-        corr = cur_ring - ring_t                             # [B,R,3]
-        n = int(self.torso_ring_count)
-        band = max(1, int(self.band_rings))
-        for k in range(1, int(self.torso_rings) + 1):
-            # k=1 完全跟随头环，k>=band 完全交给 body 平移
-            u = min(1.0, max(0.0, (k - 1) / max(1, band - 1)))
-            w = 1.0 - (u * u * (3.0 - 2.0 * u))
-            if w <= 0:
-                continue
-            sl = slice((k - 1) * n, k * n)
-            torso[:, sl] = torso[:, sl] + w * corr
+        can_torso = self.verts[self.n_head:].to(device=device,
+                                               dtype=torch.float64)
+        if self.body_weight is not None:
+            # FLAME 扩展资产：逐顶点权重在 head ring 刚体与 body 平移之间插值。
+            # ring0 权重 0（逐位等于头环），ring1/2 快速滚降到 1（body）。
+            from ..core.deform.rigid import kabsch_batch
+
+            R, t_head = kabsch_batch(can_ring, cur_ring)     # [B,3,3],[B,3]
+            t_body = cur_ring.mean(1) - can_ring.mean(0)     # [B,3]
+            head_v = (torch.einsum("bij,vj->bvi", R, can_torso)
+                      + t_head[:, None, :])
+            body_v = can_torso[None] + t_body[:, None, :]
+            bw = self.body_weight[self.n_head:].to(device=device,
+                                                   dtype=torch.float64)
+            torso = (1.0 - bw)[None, :, None] * head_v \
+                + bw[None, :, None] * body_v
+        else:
+            # 旧 welded 资产：按圈衰减（兼容）
+            t = cur_ring.mean(1) - can_ring.mean(0)
+            torso = can_torso[None] + t[:, None, :]
+            ring_t = can_ring[None] + t[:, None, :]
+            corr = cur_ring - ring_t
+            n = int(self.torso_ring_count)
+            band = max(1, int(self.band_rings))
+            for k in range(1, int(self.torso_rings) + 1):
+                u = min(1.0, max(0.0, (k - 1) / max(1, band - 1)))
+                w = 1.0 - (u * u * (3.0 - 2.0 * u))
+                if w <= 0:
+                    continue
+                sl = slice((k - 1) * n, k * n)
+                torso[:, sl] = torso[:, sl] + w * corr
         out = torch.cat([src.to(torch.float64), torso], dim=1).to(dtype)
         return out[0] if single else out
 
@@ -96,8 +115,27 @@ class WeldedMesh:
 
 
 def load(path: Path) -> WeldedMesh:
-    """读 `flame2023_welded.npz`（同目录 `meta.json` 可选）。"""
+    """读 `.npz`（旧 welded）或 `.pkl`（FLAME2023 扩展资产）。"""
     path = Path(path)
+    if path.suffix == ".pkl":
+        import pickle
+
+        with path.open("rb") as f:
+            data = pickle.load(f)
+        head_ring = [int(i) for i in np.asarray(data["head_ring"]).reshape(-1)]
+        meta = dict(data.get("meta", {}))
+        bw = data.get("body_weight")
+        return WeldedMesh(
+            verts=torch.from_numpy(np.asarray(data["verts"])).float(),
+            faces=torch.from_numpy(np.asarray(data["faces"])).long(),
+            uvs=torch.from_numpy(np.asarray(data["uvs"])).float(),
+            uv_faces=torch.from_numpy(np.asarray(data["uv_faces"])).long(),
+            head_ring=head_ring, n_head=int(data["n_head"]),
+            torso_ring_count=int(data["torso_ring_count"]),
+            torso_rings=int(data["torso_rings"]),
+            band_rings=int(data.get("band_rings", 1)), meta=meta,
+            body_weight=(torch.from_numpy(np.asarray(bw)).float()
+                         if bw is not None else None))
     with np.load(path) as z:
         verts = torch.from_numpy(z["verts"].copy()).float()
         faces = torch.from_numpy(z["faces"].copy()).long()
