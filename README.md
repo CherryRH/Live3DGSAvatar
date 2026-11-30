@@ -146,6 +146,8 @@ bash train_avatar.sh --subject <对象> --no-repairs   # 无修复图对照
 # 评测（默认末尾留出集全部；--frames 可只测前 N 帧）
 bash eval.sh --subject <对象> --work-name <版本> --frames 200
 bash eval.sh --subject <对象> --work-name <版本> --base-work <基线版本>
+# 纯头层（目录有 neck_guard.json）的 masked 指标自动只算颈根以上；
+# 全图 PSNR 只作参考，不能用它和干净人头数据集直接比。
 ```
 
 ## 产物

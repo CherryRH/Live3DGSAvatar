@@ -224,7 +224,8 @@ class Trainer:
             sample_weight=getattr(batch, "weight", None),
             weight_map=weight_map,
             alpha=getattr(out, "alpha", None),
-            target_alpha=loss_mask.to(out.color.dtype),
+            target_alpha=getattr(out, "alpha_target",
+                                 loss_mask).to(out.color.dtype),
             iteration=iteration,
             extras=self._extras(out),
         )

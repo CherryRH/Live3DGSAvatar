@@ -1434,12 +1434,17 @@ def main(argv: list[str] | None = None) -> int:
                         mesh.verts, cam, H, W, feather=True)
                     out.loss_mask = batch.mask.to(device).bool() & keep
                     # 逐像素权重：边界以下为 0，直接排除出 L1（mask_weight=1
-                    # 时单靠 loss_mask 不会排除，background 仍参与）。
-                    # 背景（data mask 外）仍然全图监督，避免两侧高斯失学；
-                    # 前景只保留颈根边界以上。
-                    out.neck_keep = torch.where(
-                        batch.mask.to(device).bool(), keep_w,
-                        torch.ones_like(keep_w)).to(out.alpha.dtype)
+                    # 时单靠 loss_mask 不会排除）。这里**前景/背景用同一份
+                    # keep_w**：旧版把背景恒设 1，导致颈下背景仍有梯度、前景
+                    # 没有，监督不对称；也让边界附近的高斯没有过渡。
+                    out.neck_keep = keep_w.to(out.alpha.dtype)
+                    # alpha 的目标也走软边界；只用硬 loss_mask 会把边界高斯
+                    # 的 alpha 直接压到 0，转头/发丝边缘不完整。注意必须乘
+                    # data mask：背景 alpha 目标始终是 0，不能因为“在边界以上”
+                    # 就把背景也标成 1。
+                    out.alpha_target = (
+                        keep_w * batch.mask.to(device).to(keep_w.dtype)
+                    ).to(out.alpha.dtype)
                     # training-time alpha spill：颈线以下 alpha 压到 0。
                     # 这能直接约束“中心在颈上、splat 到颈下”的高斯；不是后处理。
                     yy = torch.arange(H, device=device).view(1, 1, H, 1)

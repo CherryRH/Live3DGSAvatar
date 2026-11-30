@@ -154,6 +154,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="跳过 LPIPS（首次使用需下载 AlexNet 权重）")
     p.add_argument("--profile", action="store_true",
                    help="额外输出 deform / 光栅化分阶段耗时（诊断用）")
+    p.add_argument("--region", choices=("auto", "full", "head"), default="auto",
+                   help="指标统计区域：auto=有 neck_guard.json 时只算颈根以上；"
+                        "full=全图 mask；head=强制颈根以上")
     p.add_argument("--background", type=float, nargs=3, default=None,
                    metavar=("R", "G", "B"), help="背景色")
     p.add_argument("--tex-size", type=int, default=None)
@@ -287,7 +290,8 @@ def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
 METRIC_VERSION = "2026-11-20.pose-headturn.mask-ssim"
 
 
-def _provenance(models: list[dict], *, background=(0, 0, 0)) -> dict:
+def _provenance(models: list[dict], *, background=(0, 0, 0),
+                region: str = "full") -> dict:
     """报告溯源：commit / 模型哈希 / 口径版本 / mask 与阈值定义。"""
     import hashlib
     import subprocess
@@ -336,6 +340,7 @@ def _provenance(models: list[dict], *, background=(0, 0, 0)) -> dict:
         "model_files": files,
         "metric_version": METRIC_VERSION,
         "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
+        "region": region,
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation.robustness",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -808,6 +813,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
     # GT 使用与评测相同的 alpha 合成背景，避免把采集白墙带进拼图。
     gt = load_gt(args, [frame_idx])
+    gt = _apply_neck_region(gt, scene, args)
     if gt is not None and frame_idx in gt:
         gt_rgb, _ = gt[frame_idx]
         gt_img = gt_rgb.astype(np.uint8)
@@ -910,6 +916,37 @@ def load_gt(args, frames: list[int], offset: int = 0):
     return out or None
 
 
+def _apply_neck_region(gt: dict, scene, args) -> dict:
+    """把 GT 的 mask 再限制到 FLAME 颈根边界以上（纯头层口径）。"""
+    if not gt or not getattr(args, "_use_neck_region", False):
+        return gt
+    import torch
+
+    from live3dgsavatar.core.neck_guard import (find_neck_ring,
+                                                neck_edge_boundary)
+
+    idx = sorted(gt)
+    verts = scene.frames_tensor(idx, device="cpu")
+    ring = find_neck_ring(scene.faces.cpu(), verts[:1])
+    ring_t = torch.as_tensor(ring, dtype=torch.long)
+    R = scene.R.detach().cpu()
+    T = scene.T.detach().cpu()
+    K = scene.K.detach().cpu() if torch.is_tensor(scene.K) else scene.K
+    out = {}
+    H, W = scene.height, scene.width
+    ys = torch.arange(H).view(H, 1)
+    for k, i in enumerate(idx):
+        rv = verts[k:k + 1, ring_t]
+        x = (R @ rv[0].T).T + T
+        p = (K @ x.T).T
+        uv = (p[:, :2] / p[:, 2:3])[None]
+        bnd = neck_edge_boundary(uv, H, W)[0]
+        keep = (ys <= bnd.view(1, W)).numpy()
+        rgb, mask = gt[i]
+        out[i] = (rgb, mask & keep)
+    return out
+
+
 def _evaluate_images(images: dict[int, np.ndarray], gt, args):
     """单个模型：汇总质量 + 逐帧指标（视频标签用）。"""
     if gt is None:
@@ -1009,6 +1046,15 @@ def main() -> int:
     if stale:
         print(f"  清理旧产物：{stale} 张", flush=True)
 
+    # 指标区域：纯头层模型有 neck_guard.json 时默认只算颈根以上，
+    # 与训练验证/选模口径一致；否则全图 mask。
+    if args.region == "auto":
+        args._use_neck_region = any(
+            (Path(p).parent / "neck_guard.json").is_file()
+            for p in getattr(args, "plies", []))
+    else:
+        args._use_neck_region = (args.region == "head")
+
     # 逐个模型渲染。一次只把一套模型放上 GPU，渲染完释放显存；
     # 图像留在内存里，后面统一做指标、拼视频。
     models: list[dict] = []
@@ -1059,7 +1105,11 @@ def main() -> int:
              "num_gaussian": m["perf"].get("num_gaussian"),
              **m["perf"].get("structure", {})} for m in models],
         # 溯源：报告必须能落回具体 commit / 文件 / 口径版本（评审 A3/A4/C）
-        "provenance": _provenance(models, background=args.background),
+        "provenance": _provenance(
+            models, background=args.background,
+            region=("neck-root head region"
+                    if getattr(args, "_use_neck_region", False)
+                    else "full image")),
         # 评测口径：留出集同时用于选模型和报数，必须写明（评审 A1）
         "evaluation": {
             "test_split": f"last {args.test_ratio:.0%} (heldout)",
@@ -1114,6 +1164,7 @@ def main() -> int:
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
           flush=True)
     gt = load_gt(args, indices)
+    gt = _apply_neck_region(gt, scene, args)
     if gt is None:
         print("      [warn] 找不到数据集原图，改做无真值统计", flush=True)
     else:
@@ -1225,17 +1276,26 @@ def _print_summary(report: dict) -> None:
     print(sep)
 
     q = report.get("quality")
+    region = ((report.get("params") or {}).get("provenance")
+              or {}).get("region", "full image")
+    head_region = "head" in str(region)
     if q:
         print("\n[重建质量]  vs 数据集原图")
-        for label, key in (("PSNR（全图）", "psnr_full"),
-                           ("PSNR（mask 内）", "psnr_masked")):
+        if head_region:
+            print("  口径：纯头层，mask=FLAME 颈根边界以上；"
+                  "全图 PSNR 含主动不渲染的颈下衣服，不作判据")
+        for label, key in (
+                ("PSNR（全图，参考）" if head_region else "PSNR（全图）",
+                 "psnr_full"),
+                ("PSNR（mask 内/头区）" if head_region else "PSNR（mask 内）",
+                 "psnr_masked")):
             s = q.get(key)
             if s:
                 print(f"  {label:24s} 中位 {s['median']:.2f} dB  "
                       f"最小 {s['min']:.2f} dB  (n={s['n']})")
         s = q.get("ssim")
         if s:
-            print(f"  {'SSIM（mask 内）':24s} 中位 {s['median']:.4f}  "
+            print(f"  {('SSIM（头区）' if head_region else 'SSIM（mask 内）'):24s} 中位 {s['median']:.4f}  "
                   f"最小 {s['min']:.4f}  (n={s['n']})")
         s = q.get("lpips")
         if s:
