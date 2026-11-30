@@ -129,7 +129,9 @@ bash train_avatar.sh --subject <对象> --no-lpips # 快速实验
 
 `train_avatar.sh` 需要 `datasets/<对象>/repair/repairs/`。修复图由 **base 模型
 按目标头姿渲染 → SyncFix 修复 → 背景色键控抠图** 生成，只生成一次、训练时按
-batch 比例混入：
+batch 比例混入。基帧 `auto` 取训练段里 **`|yaw| + |pitch|` 最小**的帧，不能只看
+yaw：user1 的 00845 帧 yaw=0 但 pitch=-23.8°，整批修复图都会带仰头。基帧规则
+或数据集变化后，`train_avatar.sh` 会按 manifest 的 `base_frame` 自动重生成：
 
 ```bash
 # 角度与所有调参项都来自 configs/train.yaml 的 train.pipeline.repair

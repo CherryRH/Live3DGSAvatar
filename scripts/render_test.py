@@ -147,7 +147,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--showcase-fps", type=float, default=None,
                    help="展示视频帧率（默认与 --video-fps 一致）")
     p.add_argument("--showcase-frame", type=int, default=None,
-                   help="展示用的基础帧下标（默认取本次评测中头姿最正的一帧）")
+                   help="展示用的基础帧下标（默认取已加载数据中 |yaw|+|pitch| 最小的一帧）")
     p.add_argument("--frontface", action="store_true",
                    help="只渲染朝向相机的高斯（背面剔除）")
     p.add_argument("--no-lpips", action="store_true",
@@ -399,15 +399,18 @@ def _owned_render(avatar, gs, mesh, cam, bg, rasterizer):
 
 
 def _frontal_frame(scene, frames: list[int]) -> int:
-    """在本次评测帧里选头姿最接近正脸的一帧做 showcase 基帧。"""
-    import numpy as np
+    """选已加载数据里 ``|yaw| + |pitch|`` 最小的帧做 showcase 基帧。
 
-    from live3dgsavatar.data.pose import head_pitch, head_yaw
+    只搜评测帧不够：留出段可能没有真正正脸的帧（user1 的 2380 仍有 1.9°
+    pitch），而训练段里可能有 0.1°/0.1° 的帧。showcase 读 GT 不受 split 限制。
+    """
+    from live3dgsavatar.data.pose import frontal_index
 
-    w = scene.weights_tensor(frames, device="cpu").detach().cpu().numpy()
-    yaw = np.abs(head_yaw(w))
-    pitch = np.abs(head_pitch(w))
-    return int(frames[int(np.argmin(yaw + pitch))])
+    loaded = int(getattr(scene, "num_frames", 0))
+    cand = (list(range(loaded))
+            if loaded > max(frames, default=-1) else list(frames))
+    w = scene.weights_tensor(cand, device="cpu").detach().cpu().numpy()
+    return int(cand[frontal_index(w)])
 
 
 def _large_angle_metrics(avatar, scene, args) -> dict | None:

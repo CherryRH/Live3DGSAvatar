@@ -97,12 +97,10 @@ class PoseDriver:
         return int(self.mesh.shape[0])
 
     def base_index(self, train_only: int | None = None) -> int:
-        """最正脸的帧（可用 `train_only` 限制在前段训练帧内）。"""
-        from ..data.pose import head_yaw
+        """最正脸的帧（``|yaw| + |pitch|`` 最小，可用 ``train_only`` 限制）。"""
+        from ..data.pose import frontal_index
 
-        yaw = np.abs(head_yaw(self.weight.numpy()))
-        n = self.frames if train_only is None else max(1, int(train_only))
-        return int(np.argmin(yaw[:n]))
+        return frontal_index(self.weight.numpy(), train_only)
 
     def head_matrix(self, idx: int) -> torch.Tensor:
         """该帧的头姿（烘焙驱动里的 `[100:106]` rot6d，与训练同一口径）。"""

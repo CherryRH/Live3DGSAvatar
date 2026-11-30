@@ -346,3 +346,32 @@ def test_showcase_accepts_neck_offset() -> None:
 
     m = _load()
     assert "neck_offset" in inspect.signature(m.render_showcase).parameters
+
+
+def test_showcase_base_uses_pitch_too() -> None:
+    """showcase 基帧必须同时看 pitch，不能选 yaw=0 的仰头帧。"""
+    import math
+
+    import torch
+
+    m = _load()
+
+    def pitch_rot6d(deg: float) -> list[float]:
+        p = math.radians(deg)
+        return [1.0, 0.0, 0.0, 0.0, math.cos(p), -math.sin(p)]
+
+    def yaw_rot6d(deg: float) -> list[float]:
+        a = math.radians(deg)
+        return [math.cos(a), 0.0, math.sin(a), 0.0, 1.0, 0.0]
+
+    weights = torch.zeros(2, 129)
+    weights[0, 100:106] = torch.tensor(pitch_rot6d(20.0))
+    weights[1, 100:106] = torch.tensor(yaw_rot6d(5.0))
+
+    class _Scene:
+        num_frames = 2
+
+        def weights_tensor(self, idx, device=None):
+            return weights[idx]
+
+    assert m._frontal_frame(_Scene(), [0, 1]) == 1

@@ -110,13 +110,12 @@ echo "  产物 : $MODELS/$NAME"
 (( PLAN )) && echo "  --plan : 只打印命令，不执行"
 echo "=============================================================="
 
-# ---- 依赖：修复图（缺失时用 base 自动生成）----
+# ---- 依赖：修复图（缺失或基帧过期时用 base 自动生成）----
 REPAIRS="$DATA/repair/repairs"
-if (( NO_REPAIRS )); then
-  info "不使用修复图（对照 base）：跳过生成与 surface_masks"
-elif [[ ! -d "$REPAIRS" ]] || [[ -z "$(ls -A "$REPAIRS" 2>/dev/null)" ]]; then
+
+generate_repairs() {
   if [[ -f "$MODELS/base/model.ply" ]]; then
-    info "缺少修复图，用 $MODELS/base 自动生成（p90 起点、只做 yaw 扇）"
+    info "用 $MODELS/base 生成修复图（auto 基帧：|yaw|+|pitch| 最小）"
     run "${PY_RUN[@]}" scripts/make_repairs.py --subject "$SUBJECT" \
       --work-name base --auto \
       --out "output/repair/$SUBJECT" --out-dir "$REPAIRS" \
@@ -125,6 +124,46 @@ elif [[ ! -d "$REPAIRS" ]] || [[ -z "$(ls -A "$REPAIRS" 2>/dev/null)" ]]; then
     info "缺少修复图，将用 base 自动生成（plan 模式只打印）"
   else
     die "缺少修复图且没有 $MODELS/base：先跑 bash train_base.sh --subject $SUBJECT --work-name base"
+  fi
+}
+
+if (( NO_REPAIRS )); then
+  info "不使用修复图（对照 base）：跳过生成与 surface_masks"
+else
+  need_repairs=0
+  repair_reason=""
+  if [[ ! -d "$REPAIRS" ]] || [[ -z "$(ls -A "$REPAIRS" 2>/dev/null)" ]]; then
+    need_repairs=1
+    repair_reason="缺少修复图"
+  else
+    # 旧版只按 |yaw| 选基帧，user1 会选中 yaw=0 但 pitch=-23.8° 的 00845。
+    # 基帧规则改了以后必须重生成，否则 train_avatar 会一直吃旧的仰头修复图。
+    expected_base="$("${PY_RUN[@]}" - "$DATA" <<'INNER'
+import sys
+import numpy as np
+import yaml
+from live3dgsavatar.data.pose import frontal_index
+data = sys.argv[1]
+cfg = yaml.safe_load(open("configs/train.yaml", encoding="utf-8"))
+ratio = float(cfg["train"]["pipeline"].get("test_ratio", 0.3))
+with np.load(f"{data}/render_inputs.npz", allow_pickle=True) as d:
+    w = np.asarray(d["blend_weight"], np.float32)
+n = len(w)
+held = max(1, int(round(n * ratio)))
+print(frontal_index(w, n - held))
+INNER
+)"
+    manifest="$DATA/repair/manifest.json"
+    current_base=""
+    [[ -f "$manifest" ]] && current_base="$("${PY_RUN[@]}" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_frame", ""))' "$manifest" 2>/dev/null || true)"
+    if [[ -z "$current_base" || "$current_base" != "$expected_base" ]]; then
+      need_repairs=1
+      repair_reason="修复图基帧过期（当前 ${current_base:-无}，应为 $expected_base）"
+    fi
+  fi
+  if (( need_repairs )); then
+    info "$repair_reason"
+    generate_repairs
   fi
 fi
 (( NO_REPAIRS )) || [[ -d "$REPAIRS" ]] || die "修复图生成失败：$REPAIRS"

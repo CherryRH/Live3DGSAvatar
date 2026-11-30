@@ -46,7 +46,7 @@ def parse_args(argv=None):
     p.add_argument("--pitches", default="0",
                    help="逗号分隔的相对 pitch（度），如 -30,...,30；与 yaws 做叉积")
     p.add_argument("--base-frame", default="auto",
-                   help="基帧：auto=训练段里 |yaw| 最小的帧；或给帧号")
+                   help="基帧：auto=训练段里 |yaw|+|pitch| 最小的帧；或给帧号")
     p.add_argument("--refs", type=Path, default=None,
                    help="参考图目录（真实帧）；缺省用 datasets/<obj>/repair/refs")
     p.add_argument("--out", type=Path, required=True,
@@ -338,7 +338,8 @@ def main(argv=None) -> int:
     from live3dgsavatar.core.render import SimpleRasterizer, render_frame
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.datasets import resolve_dataset_dir
-    from live3dgsavatar.data.pose import head_yaw, rot6d_to_matrix
+    from live3dgsavatar.data.pose import (frontal_index, head_pitch,
+                                          head_yaw, rot6d_to_matrix)
     from live3dgsavatar.data.scene import load_scene
 
     cfg = load_config()
@@ -361,16 +362,19 @@ def main(argv=None) -> int:
         weights = torch.from_numpy(d["blend_weight"].copy()).float()
     total = int(meshes.shape[0])
 
-    yaw_all = np.abs(head_yaw(weights.numpy()))
+    yaw_all = head_yaw(weights.numpy())
+    pitch_all = head_pitch(weights.numpy())
     held = max(1, int(round(total * float(cfg.get("train.pipeline.test_ratio", 0.3)))))
     train_end = total - held
     if str(args.base_frame).lower() == "auto":
-        base_idx = int(np.argmin(yaw_all[:train_end]))
+        # 不能只看 yaw：|yaw|≈0 的帧可能正仰头/低头 20°+，会把整批修复图带歪。
+        base_idx = frontal_index(weights.numpy(), train_end)
     else:
         base_idx = int(args.base_frame)
     print(f"  数据集 : {data_dir}（{total} 帧，训练段 {train_end}）")
     print(f"  模型   : {ply}")
-    print(f"  基帧   : {base_idx:05d}（|yaw| {yaw_all[base_idx]:.1f}°）")
+    print(f"  基帧   : {base_idx:05d}"
+          f"（yaw {yaw_all[base_idx]:+.1f}°, pitch {pitch_all[base_idx]:+.1f}°）")
     if args.auto:
         yaws, pitches = _auto_angles(
             data_dir, train_end, step=float(args.angle_step),
@@ -494,9 +498,17 @@ def main(argv=None) -> int:
         from live3dgsavatar.data.pose import head_yaw
 
         refs_src = args.refs or (data_dir / "repair" / "refs")
+        # 旧 refs 里可能还有上一版 base_00845.png；SyncFix 会把它当成身份参考，
+        # 基帧改了也会被旧图带回去。只在来源不是本目录时清空，避免自删。
+        if Path(refs_src).resolve() != refs_dir.resolve():
+            for stale in refs_dir.glob("*.png"):
+                stale.unlink()
         copied = 0
         if Path(refs_src).is_dir():
             for p in sorted(Path(refs_src).glob("*.png")):
+                # base_*/auto_* 是本脚本生成的，不是用户提供的真实参考图。
+                if p.name.startswith(("base_", "auto_")):
+                    continue
                 shutil.copyfile(p, refs_dir / p.name)
                 copied += 1
         target_refs = max(3, int(args.refs_auto))
@@ -538,6 +550,8 @@ def main(argv=None) -> int:
         print(f"  参考图 : {copied} 张（目标 ≥{target_refs}）-> {refs_dir}")
         (out / "selected.json").write_text(json.dumps({
             "subject": subject, "model": str(ply), "base_frame": base_idx,
+            "base_yaw": float(yaw_all[base_idx]),
+            "base_pitch": float(pitch_all[base_idx]),
             "yaws": yaws, "views": labels, "refs": copied,
         }, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"  输出   : {views_dir}")
@@ -695,6 +709,10 @@ def main(argv=None) -> int:
                         stale.unlink()
             for p in views_dir.glob("*.png"):
                 shutil.copyfile(p, root / "views" / p.name)
+            cur_refs = {p.name for p in refs_dir.glob("*.png")}
+            for stale in (root / "refs").glob("*.png"):
+                if stale.name not in cur_refs:
+                    stale.unlink()
             for p in refs_dir.glob("*.png"):
                 shutil.copyfile(p, root / "refs" / p.name)
             # masks/ 直接取最终 RGBA 的 alpha（已做渲染先验 + 去暗块），
@@ -713,6 +731,8 @@ def main(argv=None) -> int:
                     shutil.copyfile(p, dst)
             (root / "manifest.json").write_text(json.dumps({
                 "subject": subject, "base_frame": base_idx, "yaws": yaws,
+                "base_yaw": float(yaw_all[base_idx]),
+                "base_pitch": float(pitch_all[base_idx]),
                 "pitches": pitches,
                 "source": "SyncFix (batched, refs per batch) + BiRefNet alpha",
                 "files": {"views": "views/", "repairs": "repairs/",

@@ -38,7 +38,7 @@ def parse_args(argv=None):
     p.add_argument("--preview", type=Path, default=None,
                    help="同时画一张正/侧视预览 PNG")
     p.add_argument("--frame", type=int, default=None,
-                   help="用哪一帧的网格建躯干（默认 |yaw| 最小的训练帧）")
+                   help="用哪一帧的网格建躯干（默认 |yaw|+|pitch| 最小的训练帧）")
     p.add_argument("--save-template", action="store_true",
                    help="把本次结果存为 data/torso_template.obj 供所有数据集共用")
     return p.parse_args(argv)
@@ -238,9 +238,8 @@ def main(argv=None) -> int:
         d = np.load(manifest, allow_pickle=True)
         mesh = np.asarray(d["mesh"], np.float32)
         if args.frame is None:
-            from live3dgsavatar.data.pose import head_yaw
-            yaw = np.abs(head_yaw(np.asarray(d["blend_weight"], np.float32)))
-            frame = int(np.argmin(yaw))
+            from live3dgsavatar.data.pose import frontal_index
+            frame = frontal_index(np.asarray(d["blend_weight"], np.float32))
         else:
             frame = int(args.frame)
         V = mesh[frame][:5023].astype(np.float64)

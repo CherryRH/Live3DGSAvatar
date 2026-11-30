@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["rot6d_to_matrix", "head_yaw", "head_pitch", "angle_weights"]
+__all__ = ["rot6d_to_matrix", "head_yaw", "head_pitch",
+           "frontal_index", "angle_weights"]
 
 #: 头姿在 blend_weight 中的切片
 HEAD_ROT_SLICE = slice(100, 106)
@@ -47,6 +48,27 @@ def head_pitch(blend_weight) -> np.ndarray:
         raise ValueError(f"blend_weight 应为 [N,>=106]，实际 {w.shape}")
     R = rot6d_to_matrix(w[:, HEAD_ROT_SLICE])
     return np.degrees(np.arcsin(np.clip(R[..., 2, 1], -1.0, 1.0)))
+
+
+def frontal_index(blend_weight, limit: int | None = None) -> int:
+    """返回头姿最接近正脸的帧下标（``|yaw| + |pitch|`` 最小）。
+
+    只按 ``|yaw|`` 选会挑到"yaw=0 但仰头/低头 20°+"的帧；基帧会把这套
+    pitch 带进修复图、showcase 和大角度指标。这里把两个欧拉角等权相加，
+    保证选中的是同时接近 0 的帧。
+
+    Args:
+        blend_weight: ``[N, >=106]`` 驱动参数
+        limit: 只在前 ``limit`` 帧里找；``None`` 表示全部
+    """
+    yaw = np.abs(head_yaw(blend_weight))
+    pitch = np.abs(head_pitch(blend_weight))
+    score = yaw + pitch
+    if limit is not None:
+        score = score[:max(1, int(limit))]
+    if score.size == 0:
+        raise ValueError("blend_weight 为空，无法选正脸帧")
+    return int(np.argmin(score))
 
 
 def angle_weights(yaw, *, scale: float = 20.0, floor: float = 1.0) -> np.ndarray:

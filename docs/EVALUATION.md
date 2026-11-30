@@ -98,8 +98,9 @@
 
 `showcase` 的 yaw/pitch 是**头转**（不是绕头心转相机）：有 RDF/烘焙数据时
 由 `tracking/pose_drive.py` 把基帧的头绕颈关节转过去，相机不动；只有网格拓扑
-对不上时才退回相机绕转。默认基帧从本次评测帧里取头姿最接近正脸的一帧，
-也可用 `--showcase-frame` 指定；会写进报告的 `params.render.showcase_frame`。
+对不上时才退回相机绕转。默认基帧从**已加载数据**里取 `|yaw| + |pitch|` 最小的一帧（不局限评测段：
+留出段可能没有真正正脸的帧），也可用 `--showcase-frame` 指定；会写进报告的
+`params.render.showcase_frame`。
 
 多版本对比用 `--work-names`：
 

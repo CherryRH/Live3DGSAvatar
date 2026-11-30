@@ -14,6 +14,7 @@
 | 2026-11 | 伪标签把锐度 0.913/0.957 的视角判为糊 | mean-gradient 把渲染噪点算进去，大掩码下阈值过严 | 放宽默认阈值并暴露配置；先看 accepted 再收紧 | 已修复 |
 | 2026-11 | normal 图上下颠倒、mask/observed 跟着错 | `pseudo_label` 逐视角按 alpha IoU 重判 y 翻转，近似对称轮廓下 0.768 vs 0.765 | `find_defects` 统一判定 `raster_flip` 写入 `selected.json`，下游复用；旧结果回退 | 已修复 |
 | 2026-11 | 基帧仰头 36° 时 `pitch+10` 渲染成 roll | 只减 Euler yaw/pitch，基帧 pitch 较大时合成残留 roll | 改用 `R_target @ R_head.T` 精确补偿；过滤极端基帧 | 已修复 |
+| 2026-11 | 修复图整批仰头：base 选 00845（yaw=0, pitch=-23.8°） | `make_repairs`/`PoseDriver.base_index` 只按 `|yaw|` 选基帧 | 统一用 `frontal_index`（`|yaw|+|pitch|`）；`train_avatar.sh` 检查 manifest 基帧并自动重生成 | 已修复 |
 | 2026-11 | 参考图角度过大、补偿旋转过大 | 缺陷簇 medoid 可能选到极端头姿帧 | 基帧默认限制 `|yaw|≤30°`、`|pitch|≤20°` | 已修复 |
 | 2026-11 | syncfix 报“没有可用伪标签” | 合并路径固定找 `gendir/accepted`，SyncFix 输出直接在 `gendir` | 按模式选择 `refined_src` | 已修复 |
 | 2026-11 | `--frame-mode tail` 仍显示“起始 0” | 配置行打印的是 `--frame-offset`，tail 不使用 | 配置行标注 frame-mode，载入后打印实际帧范围 | 已修复 |
