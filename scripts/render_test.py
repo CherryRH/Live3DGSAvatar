@@ -341,6 +341,9 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "metric_version": METRIC_VERSION,
         "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
         "region": region,
+        "neck_offsets_px": {
+            m["work_name"]: _neck_offset(Path(m["model_path"]))
+            for m in models},
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -480,7 +483,7 @@ avatar_rasterizer: list = [None]
 
 def render_core(args, scene, frames: list[int], out_dir: Path,
                 share_dir: Path | None = None, *, ply: Path | None = None,
-                draw_angle: bool = True):
+                draw_angle: bool = True, neck_offset: float = 0.0):
     """用本项目 `core/` 渲染一个模型。
 
     Args:
@@ -792,7 +795,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
     # GT 使用与评测相同的 alpha 合成背景，避免把采集白墙带进拼图。
     gt = load_gt(args, [frame_idx])
-    gt = _apply_neck_region(gt, scene, args)
+    gt = _apply_neck_region(gt, scene, args, offset_px=neck_offset)
     if gt is not None and frame_idx in gt:
         gt_rgb, _ = gt[frame_idx]
         gt_img = gt_rgb.astype(np.uint8)
@@ -895,8 +898,27 @@ def load_gt(args, frames: list[int], offset: int = 0):
     return out or None
 
 
-def _apply_neck_region(gt: dict, scene, args) -> dict:
-    """把 GT 的 mask 再限制到 FLAME 颈根边界以上（纯头层口径）。"""
+def _neck_offset(ply: Path) -> float:
+    """模型目录 sidecar 里的训练边界偏移（像素）；无 sidecar 时为 0。"""
+    meta = Path(ply).parent / "neck_guard.json"
+    if not meta.is_file():
+        return 0.0
+    try:
+        import json
+        return float(json.loads(meta.read_text(encoding="utf-8"))
+                     .get("edge_offset_px", 0.0))
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def _apply_neck_region(gt: dict, scene, args, *,
+                       offset_px: float = 0.0) -> dict:
+    """把 GT 的 mask 再限制到 FLAME 颈根边界以上（纯头层口径）。
+
+    `offset_px` 必须与训练时 `neck_guard.edge_offset_px` 一致：训练 PSNR
+    只在“边界 + offset”以上统计。旧实现固定用 0，导致训练 >30 dB、
+    render_test <11 dB 的假差异。
+    """
     if not gt or not getattr(args, "_use_neck_region", False):
         return gt
     import torch
@@ -919,7 +941,7 @@ def _apply_neck_region(gt: dict, scene, args) -> dict:
         x = (R @ rv[0].T).T + T
         p = (K @ x.T).T
         uv = (p[:, :2] / p[:, 2:3])[None]
-        bnd = neck_edge_boundary(uv, H, W)[0]
+        bnd = neck_edge_boundary(uv, H, W, offset_px=float(offset_px))[0]
         keep = (ys <= bnd.view(1, W)).numpy()
         rgb, mask = gt[i]
         out[i] = (rgb, mask & keep)
@@ -1045,9 +1067,11 @@ def main() -> int:
             model_share = (images_root / name) if args._multi else images_root
             model_share.mkdir(parents=True, exist_ok=True)
         draw_angle = not args._multi
+        _offset = _neck_offset(args.plies[k])
         model_images, model_perf, model_showcase = render_core(
             args, scene, indices, out_root, model_share,
-            ply=args.plies[k], draw_angle=draw_angle)
+            ply=args.plies[k], draw_angle=draw_angle,
+            neck_offset=_offset)
         models.append({
             "work_name": name,
             "model_path": str(args.plies[k]),
@@ -1143,14 +1167,15 @@ def main() -> int:
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
           flush=True)
     gt = load_gt(args, indices)
-    gt = _apply_neck_region(gt, scene, args)
     if gt is None:
         print("      [warn] 找不到数据集原图，改做无真值统计", flush=True)
     else:
         print(f"  原图就绪：{len(gt)} 张", flush=True)
 
     for m in models:
-        quality, per_frame = _evaluate_images(m["images"], gt, args)
+        _gt_model = _apply_neck_region(
+            gt, scene, args, offset_px=_neck_offset(Path(m["model_path"])))
+        quality, per_frame = _evaluate_images(m["images"], _gt_model, args)
         if quality is not None:
             quality["haze"] = {"median": m["perf"].get("haze")}
         m["quality"] = quality
@@ -1261,8 +1286,8 @@ def _print_summary(report: dict) -> None:
     if q:
         print("\n[重建质量]  vs 数据集原图")
         if head_region:
-            print("  口径：纯头层，mask=FLAME 颈根边界以上；"
-                  "全图 PSNR 含主动不渲染的颈下衣服，不作判据")
+            print("  口径：纯头层，mask=FLAME 颈根边界以上（按模型的 "
+                  "edge_offset_px）；全图 PSNR 含主动不渲染的颈下衣服，不作判据")
         for label, key in (
                 ("PSNR（全图，参考）" if head_region else "PSNR（全图）",
                  "psnr_full"),

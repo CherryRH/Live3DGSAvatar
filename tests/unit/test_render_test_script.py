@@ -319,3 +319,19 @@ def test_showcase_base_prefers_frontal_frame() -> None:
             return weights[idx]
 
     assert m._frontal_frame(_Scene(), [0, 1, 2]) == 1
+
+
+# ------------------------------------------------------- neck guard offset --
+
+
+def test_neck_offset_reads_sidecar(tmp_path) -> None:
+    """评测 mask 必须跟随训练时的 edge_offset_px，否则训练/评测差 20 dB。"""
+    import json
+
+    m = _load()
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "neck_guard.json").write_text(
+        json.dumps({"edge_offset_px": -70}), encoding="utf-8")
+    assert m._neck_offset(model / "model.ply") == -70.0
+    assert m._neck_offset(tmp_path / "plain" / "model.ply") == 0.0
