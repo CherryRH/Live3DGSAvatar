@@ -77,6 +77,10 @@ blend_weight: [exp 100][head 6][jaw 6][eyes 12][eyelids 2][trans 3]
 
 - 轴角 → rot6d（旋转矩阵前两行）；
 - 头姿是 `global @ neck` 的复合；`compose_head=False` 可只看 global；
+- 注意：`build_dataset` 对 RDF 来源还会把 `mesh` 重烘焙成颈椎蒙皮
+  （`cervicalize_dir`），但 `blend_weight` 的头姿段仍保留复合值，不拆分；
+  直接读 `rdf_tracking.npz` 或 `live` 的 `verts` 不经过这一步。
+  目前只有 `user1` 有原始 RDF 并重建过；旧数据集仍是整头语义。
 - 眼睑 RDF 不输出，填 0；
 - RDF `trans` 在其相机空间，不能直接当世界平移；需要标定。
 

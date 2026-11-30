@@ -12,19 +12,31 @@ import numpy as np
 import pytest
 import torch
 
-from live3dgsavatar.tracking.pose_drive import PoseDriver
+from live3dgsavatar.data.pose import rot6d_to_matrix
+from live3dgsavatar.tracking.pose_drive import PoseDriver, _kabsch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASET = REPO_ROOT / "datasets" / "bala"
-FLAME = REPO_ROOT / "data" / "FLAME2020"
+USER1 = REPO_ROOT / "datasets" / "user1"
+
+
+def _flame_dir() -> Path | None:
+    """本机可用的 FLAME 资产：优先 2020，其次仓库里的 2023。"""
+    for name, files in (("FLAME2020", ("generic_model.pkl",)),
+                        ("FLAME2023", ("generic_model.pkl", "flame2023.pkl"))):
+        path = REPO_ROOT / "data" / name
+        if any((path / f).is_file() for f in files):
+            return path
+    return None
 
 
 def _driver() -> PoseDriver:
+    flame = _flame_dir()
     if not (DATASET / "render_inputs.npz").is_file():
         pytest.skip("缺少 datasets/bala（仅本地可用）")
-    if not (FLAME / "generic_model.pkl").is_file():
+    if flame is None:
         pytest.skip("缺少 FLAME 资产")
-    return PoseDriver(DATASET, flame_dir=FLAME)
+    return PoseDriver(DATASET, flame_dir=flame)
 
 
 def test_turn_zero_is_identity() -> None:
@@ -41,12 +53,13 @@ def test_turn_zero_is_identity() -> None:
             f"frame {idx}: turn(0) 不应改驱动参数"
 
 
-def test_turn_rotates_whole_head_about_neck_root() -> None:
-    """头转与 RDF/烘焙数据一致：整头绕颈根刚性旋转。
+def test_turn_skins_head_and_keeps_neck_root() -> None:
+    """头转是颈椎蒙皮：颈根带几乎不动、头骨随头转。
 
-    - 颈根带的**质心**几乎不动（支点在脖子底，不是颅骨中心）；
-    - 头骨顶点明显移动；
-    - 不再用 1-root 权重混合（否则颈根带不动、脖子中段扭一圈，和数据不一致）。
+    权重是 FLAME LBS 的 `1 - root`（与 `cervicalize_dir` 重烘焙时一致）：
+    - `w≈1` 的头骨/牙齿随 D 转；
+    - `w≈0` 的颈根几乎不动（支点在颈根，且权重为 0）；
+    - 中间带按权重过渡，**不是**整头刚性旋转。
     """
     driver = _driver()
     idx = driver.base_index()
@@ -58,8 +71,8 @@ def test_turn_rotates_whole_head_about_neck_root() -> None:
     root_move = float((turned.mesh[root].mean(dim=0)
                        - mesh[root].mean(dim=0)).norm())
     head_move = float((turned.mesh[head] - mesh[head]).norm(dim=-1).mean())
-    assert root_move < 0.04, f"颈根质心移动 {root_move:.3f} m"
-    assert head_move > 0.03, f"头骨移动 {head_move:.3f} m"
+    assert root_move < 0.02, f"颈根质心移动 {root_move:.3f} m"
+    assert head_move > 0.08, f"头骨移动 {head_move:.3f} m"
 
 
 def test_body_transform_is_translation_not_head_yaw() -> None:
@@ -94,3 +107,44 @@ def test_head_weight_covers_teeth() -> None:
     assert driver.head_weight.shape[0] == 5083
     teeth = driver.head_weight[-60:]
     assert float(teeth.min()) > 0.5
+
+
+def _matrix_angle(R: torch.Tensor) -> float:
+    cos = ((torch.trace(R.double()) - 1.0) / 2.0).clamp(-1.0, 1.0)
+    return float(torch.rad2deg(torch.acos(cos)))
+
+
+def test_user1_baked_mesh_is_cervicalized() -> None:
+    """数据侧：user1 的烘焙 mesh 必须是颈椎蒙皮，而不是整头刚性转。
+
+    用头骨/颈根两圈做 Kabsch：user1 颈根只跟着身体轻微动（≪头骨），
+    而未重建的旧数据集颈根几乎和头骨转一样多。这条测试锁的是**数据**，
+    不是 `turn()` 的代码行为。
+    """
+    flame = _flame_dir()
+    if not (USER1 / "render_inputs.npz").is_file():
+        pytest.skip("缺少 datasets/user1")
+    if flame is None:
+        pytest.skip("缺少 FLAME 资产")
+    driver = PoseDriver(USER1, flame_dir=flame)
+    base = driver.base_index()
+    w = driver.head_weight
+    head, root = w > 0.99, w < 0.2
+    Hb = rot6d_to_matrix(driver.weight[base:base + 1, 100:106].numpy())[0]
+
+    best = (0.0, base)
+    for idx in range(0, driver.frames, 25):
+        H = rot6d_to_matrix(driver.weight[idx:idx + 1, 100:106].numpy())[0]
+        angle = _matrix_angle(torch.from_numpy(H @ Hb.T))
+        if angle > best[0]:
+            best = (angle, idx)
+    head_angle, idx = best
+    R_head, _ = _kabsch(driver.mesh[base][head].double(),
+                        driver.mesh[idx][head].double())
+    R_root, _ = _kabsch(driver.mesh[base][root].double(),
+                        driver.mesh[idx][root].double())
+    root_angle = _matrix_angle(R_root)
+    assert head_angle > 45.0, f"user1 的最大头转只有 {head_angle:.1f}°"
+    assert root_angle < 0.25 * head_angle, (
+        f"第 {idx} 帧头骨 {head_angle:.1f}°，颈根 {root_angle:.1f}°："
+        "颈根仍随头转，数据不是颈椎蒙皮")

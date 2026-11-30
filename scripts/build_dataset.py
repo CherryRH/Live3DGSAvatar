@@ -228,7 +228,7 @@ def build(*, source: Path, out_dir: Path, flame_dir: Path,
         names=np.array(names),
     )
 
-    # RDF 来源：把 global 整头旋转转成颈椎蒙皮（颈根不转、头骨转）
+    # RDF 来源：把整头旋转（global@neck）按颈椎蒙皮重放（颈根不转、头骨转）
     if schema == "rdf":
         import shutil as _shutil
         from live3dgsavatar.tracking.cervical import cervicalize_dir

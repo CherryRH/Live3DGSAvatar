@@ -1,10 +1,17 @@
 """把 RDF 烘焙的 mesh 转成"颈椎蒙皮"语义（颈根不转、头骨转）。
 
 RDF 的 `x` 分段：`[exp 100][global 3][neck 3][jaw 3][eye_l 3][eye_r 3][trans 3]`，
-它用 FLAME LBS 的 global 旋转整头（颈根环也跟着转）。真实 GT 的转头是颈椎蒙皮。
-这里对每一帧：撤销整头刚性旋转，再按头骨权重（1−root）重放。
+它用 FLAME LBS 的 global 旋转整头（颈根环也跟着转）；数据集的 alpha/颈根轮廓
+表明 GT 的颈根没有跟着头骨整圈转。这里对每一帧：用头骨顶点（`w_h>0.99`）的
+Kabsch 求整头旋转 `R`（即 `global @ neck` 的效果），把 `R` 从所有顶点上撤销，
+再按头骨权重（`1−root`）重放。
 
-在 `build_dataset` 的烘焙阶段自动调用（不再需要单独的 rebake 脚本）。
+注意：
+
+- 本函数**只改 `mesh`，不改 `blend_weight`**；驱动里的头姿段仍是
+  `global @ neck` 的复合值，不拆成 global/neck 两段。
+- 只在 `build_dataset` 的 `schema=rdf` 分支调用一次。对已经重烘焙过的 mesh
+  再调用会二次反转颈根（不是幂等操作）。
 """
 
 from __future__ import annotations

@@ -207,9 +207,10 @@ class PoseDriver:
             head = self.head_matrix(int(idx))
         else:
             J = self.joint(int(idx)).double()
-            # 颈椎蒙皮：颈根带几乎不动、头骨随头转（GT 的行为）。
-            # 注意：RDF 烘焙 mesh 目前是 global 整头刚性旋，二者不一致，
-            # 需要把数据集按同一蒙皮语义重烘焙（当前未保留独立脚本）。
+            # 颈椎蒙皮：颈根带几乎不动、头骨随头转。
+            # build_dataset 对 schema=rdf 的帧已用 cervicalize_dir 按同一语义
+            # 重烘焙；若传入的是未重烘焙的 RDF verts（整头刚性），
+            # 这里的 turn 会与那批数据不一致。
             verts = v + w * ((D @ (v - J).T).T + J - v)
             head = (D @ self.head_matrix(int(idx)).double()).float()
             weight[100:106] = torch.from_numpy(
