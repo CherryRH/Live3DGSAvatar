@@ -334,6 +334,9 @@ def test_neck_offset_reads_sidecar(tmp_path) -> None:
     (model / "neck_guard.json").write_text(
         json.dumps({"edge_offset_px": -70}), encoding="utf-8")
     assert m._neck_offset(model / "model.ply") == -70.0
+    meta = m._neck_meta(model / "model.ply")
+    assert meta["edge_center_frac"] == 1.0
+    assert meta["edge_center_feather_px"] == 0.0
     assert m._neck_offset(tmp_path / "plain" / "model.ply") == 0.0
 
 

@@ -18,6 +18,8 @@ from .types import GaussianSet
 def neck_edge_boundary(uv: torch.Tensor, height: int, width: int,
                        *, window_px: float = 10.0,
                        offset_px: float = 0.0,
+                       center_frac: float = 1.0,
+                       center_feather_px: float = 0.0,
                        return_outside: bool = False):
     """颈根环投影后的**下边界行号** `[B,W]`。
 
@@ -25,7 +27,9 @@ def neck_edge_boundary(uv: torch.Tensor, height: int, width: int,
     距离该列 `window_px` 内的最大行号，就是该列网格边缘的最低位置。
     环投影范围之外的列退回到环的**最高行号**（保留头/发两侧、排除肩部）。
     这样不需要另找一条"颈线"，边界完全由网格边缘决定；`offset_px>0`
-    把边界往下放（保留更多领口）。`return_outside=True` 时额外返回
+    把边界往下放（保留更多领口）。`center_frac` 只对颈环投影中心
+    `±center_frac/2 × 环宽` 的列应用 offset，两侧不再被抬/压；`center_feather_px`
+    在中心带边缘做横向过渡。`return_outside=True` 时额外返回
     "该列没有网格边缘"的掩码，供 spill 决定是否整列压 alpha。
     """
     if uv.ndim != 3 or uv.shape[-1] != 2:
@@ -46,7 +50,21 @@ def neck_edge_boundary(uv: torch.Tensor, height: int, width: int,
     # 白肩带；退回 -inf 会把转头时的侧脸一起切掉。
     fallback = ys.min(dim=1).values
     bnd = torch.where(has, bnd, fallback[:, None])
-    out = bnd + float(offset_px)
+    if float(center_frac) >= 0.999 and float(center_feather_px) <= 0:
+        out = bnd + float(offset_px)
+    else:
+        # 只给“颈环投影中心带”应用 offset；两侧脸/头发保持原边界，
+        # 避免大角度转头时把侧脸/下巴一起抬掉。
+        cx = xs.mean(dim=1)                         # [B]
+        rw = (xs.max(dim=1).values - xs.min(dim=1).values).clamp_min(1.0)
+        half = 0.5 * float(center_frac) * rw         # [B]
+        dist = (cols - cx[:, None, None]).abs()      # [B,1,W]
+        fw = float(center_feather_px)
+        if fw > 0:
+            lat = ((half[:, None, None] + fw - dist) / fw).clamp(0, 1)
+        else:
+            lat = (dist <= half[:, None, None]).to(uv.dtype)
+        out = bnd + float(offset_px) * lat[:, 0]
     if return_outside:
         return out, ~has
     return out

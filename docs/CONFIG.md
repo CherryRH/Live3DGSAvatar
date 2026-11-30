@@ -132,6 +132,7 @@ LIVE3DGS_OUTPUT_DIR
 |---|---|---|
 | `enabled` | `false` | 是否默认启用；命令行 `--neck-guard` / `--no-neck-guard` 覆盖 |
 | `edge_offset_px` / `edge_feather_px` | `0` / `0` | 颈根边界下移 / loss 权重羽化（像素） |
+| `edge_center_frac` / `edge_center_feather_px` | `1.0` / `0` | 只对颈环中心带应用 offset（1=整条边界）；带边缘横向羽化 |
 | `fade` | `false` | `true` 才在颈根以下淡出 opacity；否则只做 loss mask |
 | `spill_weight` / `spill_band_px` | `0.1` / `32` | 边界以下 alpha→0 的权重和像素带 |
 | `scale_cap` / `opacity_cap` / `cap_height` | `0` / `0` / `0.06` | 颈根局部 cap；默认关（实验负结果） |

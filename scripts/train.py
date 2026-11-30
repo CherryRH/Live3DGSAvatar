@@ -253,6 +253,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="颈根边界环下边界再下移多少像素（正=保留更多领口）")
     p.add_argument("--neck-edge-feather", type=float, default=None,
                    help="边界处 loss 权重的羽化宽度（像素，0=硬切）")
+    p.add_argument("--neck-edge-center-frac", type=float, default=None,
+                   help="只对颈环投影中心带应用 offset（0–1，1=整条边界）")
+    p.add_argument("--neck-edge-center-feather", type=float, default=None,
+                   help="中心带边缘的横向羽化宽度（像素，0=硬边）")
     p.add_argument("--neck-fade", dest="neck_fade", action="store_true",
                    default=None, help="颈根以下 opacity 淡出（默认取 config，当前关）")
     p.add_argument("--no-neck-fade", dest="neck_fade", action="store_false",
@@ -293,6 +297,14 @@ def main(argv: list[str] | None = None) -> int:
     neck_edge_feather = (float(ng.get("edge_feather_px", 0.0))
                          if args.neck_edge_feather is None
                          else float(args.neck_edge_feather))
+    neck_edge_center_frac = (
+        float(ng.get("edge_center_frac", 1.0))
+        if args.neck_edge_center_frac is None
+        else float(args.neck_edge_center_frac))
+    neck_edge_center_feather = (
+        float(ng.get("edge_center_feather_px", 0.0))
+        if args.neck_edge_center_feather is None
+        else float(args.neck_edge_center_feather))
     neck_fade = (bool(ng.get("fade", False)) if args.neck_fade is None
                  else bool(args.neck_fade))
     neck_spill_weight = (float(ng.get("spill_weight", 0.1))
@@ -703,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
                                    scene.frames_tensor([0]).cpu())
         print(f"  neck   : 颈根环 {len(neck_ring)} 点（edge "
               f"{neck_edge_offset:g}px / feather {neck_edge_feather:g}px，"
+              f"center {neck_edge_center_frac:g}/"
+              f"{neck_edge_center_feather:g}px，"
               f"spill {neck_spill_weight:g}/{neck_spill_band_px}px，"
               f"fade {'on' if neck_fade else 'off'}）")
 
@@ -923,7 +937,10 @@ def main(argv: list[str] | None = None) -> int:
         uv = p[..., :2] / p[..., 2:3].clamp_min(1e-6)
         bnd, outside = neck_edge_boundary(
             uv, int(height), int(width),
-            offset_px=neck_edge_offset, return_outside=True)
+            offset_px=neck_edge_offset,
+            center_frac=neck_edge_center_frac,
+            center_feather_px=neck_edge_center_feather,
+            return_outside=True)
         bnd = bnd.view(b, 1, 1, int(width))
         outside = outside.view(b, 1, 1, int(width))
         yy = torch.arange(int(height), device=device).view(1, 1, -1, 1)
@@ -1516,6 +1533,8 @@ def main(argv: list[str] | None = None) -> int:
             # 以下只用于复现实验；推理端不读，边界每次由 mesh 颈根环算。
             "edge_offset_px": float(neck_edge_offset),
             "edge_feather_px": float(neck_edge_feather),
+            "edge_center_frac": float(neck_edge_center_frac),
+            "edge_center_feather_px": float(neck_edge_center_feather),
             "spill_weight": float(neck_spill_weight),
             "spill_band_px": int(neck_spill_band_px),
         }, indent=2, ensure_ascii=False), encoding="utf-8")

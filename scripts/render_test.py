@@ -344,6 +344,9 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "neck_offsets_px": {
             m["work_name"]: _neck_offset(Path(m["model_path"]))
             for m in models},
+        "neck_guard": {
+            m["work_name"]: _neck_meta(Path(m["model_path"]))
+            for m in models},
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -483,7 +486,9 @@ avatar_rasterizer: list = [None]
 
 def render_core(args, scene, frames: list[int], out_dir: Path,
                 share_dir: Path | None = None, *, ply: Path | None = None,
-                draw_angle: bool = True, neck_offset: float = 0.0):
+                draw_angle: bool = True, neck_offset: float = 0.0,
+                neck_center_frac: float = 1.0,
+                neck_center_feather_px: float = 0.0):
     """用本项目 `core/` 渲染一个模型。
 
     Args:
@@ -695,7 +700,9 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         args._showcase_frame_used = base
         showcase = render_showcase(args, scene, avatar, rasterizer, bg, base,
                                    draw_angle=draw_angle,
-                                   neck_offset=neck_offset)
+                                   neck_offset=neck_offset,
+                                   neck_center_frac=neck_center_frac,
+                                   neck_center_feather_px=neck_center_feather_px)
     return images, perf, showcase
 
 
@@ -727,14 +734,17 @@ def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
 
 def render_showcase(args, scene, avatar, rasterizer, bg,
                     frame_idx: int, *, draw_angle: bool = True,
-                    neck_offset: float = 0.0) -> np.ndarray:
+                    neck_offset: float = 0.0,
+                    neck_center_frac: float = 1.0,
+                    neck_center_feather_px: float = 0.0) -> np.ndarray:
     """固定 10 个视角的 2x5 展示拼图（GT + 9 个 yaw）。
 
     第一排：GT、-15、-30、-45、-60
     第二排：0、+15、+30、+45、+60（上下按绝对值对齐）
     只渲染 9 张，不生成视频。
 
-    `neck_offset` 用于 GT 头区 mask，必须与模型的 `edge_offset_px` 一致。
+    `neck_offset` / `neck_center_frac` / `neck_center_feather_px` 用于
+    GT 头区 mask，必须与模型的 sidecar 一致。
     """
     import torch
     from PIL import Image, ImageDraw
@@ -799,7 +809,10 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
     # GT 使用与评测相同的 alpha 合成背景，避免把采集白墙带进拼图。
     gt = load_gt(args, [frame_idx])
-    gt = _apply_neck_region(gt, scene, args, offset_px=neck_offset)
+    gt = _apply_neck_region(
+        gt, scene, args, offset_px=neck_offset,
+        center_frac=neck_center_frac,
+        center_feather_px=neck_center_feather_px)
     if gt is not None and frame_idx in gt:
         gt_rgb, _ = gt[frame_idx]
         gt_img = gt_rgb.astype(np.uint8)
@@ -902,25 +915,37 @@ def load_gt(args, frames: list[int], offset: int = 0):
     return out or None
 
 
-def _neck_offset(ply: Path) -> float:
-    """模型目录 sidecar 里的训练边界偏移（像素）；无 sidecar 时为 0。"""
+def _neck_meta(ply: Path) -> dict:
+    """模型目录 sidecar 的边界参数；无 sidecar 时用旧行为（整条边界）。"""
     meta = Path(ply).parent / "neck_guard.json"
+    out = {"edge_offset_px": 0.0, "edge_center_frac": 1.0,
+           "edge_center_feather_px": 0.0}
     if not meta.is_file():
-        return 0.0
+        return out
     try:
         import json
-        return float(json.loads(meta.read_text(encoding="utf-8"))
-                     .get("edge_offset_px", 0.0))
+        raw = json.loads(meta.read_text(encoding="utf-8"))
+        for key in out:
+            if key in raw:
+                out[key] = float(raw[key])
     except (OSError, ValueError, TypeError):
-        return 0.0
+        pass
+    return out
+
+
+def _neck_offset(ply: Path) -> float:
+    """模型目录 sidecar 里的训练边界偏移（像素）；无 sidecar 时为 0。"""
+    return float(_neck_meta(ply)["edge_offset_px"])
 
 
 def _apply_neck_region(gt: dict, scene, args, *,
-                       offset_px: float = 0.0) -> dict:
+                       offset_px: float = 0.0,
+                       center_frac: float = 1.0,
+                       center_feather_px: float = 0.0) -> dict:
     """把 GT 的 mask 再限制到 FLAME 颈根边界以上（纯头层口径）。
 
-    `offset_px` 必须与训练时 `neck_guard.edge_offset_px` 一致：训练 PSNR
-    只在“边界 + offset”以上统计。旧实现固定用 0，导致训练 >30 dB、
+    三个边界参数必须与训练时 `neck_guard` 一致：训练 PSNR 只在
+    “边界 + offset”以上统计。旧实现固定 offset=0，导致训练 >30 dB、
     render_test <11 dB 的假差异。
     """
     if not gt or not getattr(args, "_use_neck_region", False):
@@ -945,7 +970,10 @@ def _apply_neck_region(gt: dict, scene, args, *,
         x = (R @ rv[0].T).T + T
         p = (K @ x.T).T
         uv = (p[:, :2] / p[:, 2:3])[None]
-        bnd = neck_edge_boundary(uv, H, W, offset_px=float(offset_px))[0]
+        bnd = neck_edge_boundary(
+            uv, H, W, offset_px=float(offset_px),
+            center_frac=float(center_frac),
+            center_feather_px=float(center_feather_px))[0]
         keep = (ys <= bnd.view(1, W)).numpy()
         rgb, mask = gt[i]
         out[i] = (rgb, mask & keep)
@@ -1071,11 +1099,13 @@ def main() -> int:
             model_share = (images_root / name) if args._multi else images_root
             model_share.mkdir(parents=True, exist_ok=True)
         draw_angle = not args._multi
-        _offset = _neck_offset(args.plies[k])
+        _meta = _neck_meta(args.plies[k])
         model_images, model_perf, model_showcase = render_core(
             args, scene, indices, out_root, model_share,
             ply=args.plies[k], draw_angle=draw_angle,
-            neck_offset=_offset)
+            neck_offset=float(_meta["edge_offset_px"]),
+            neck_center_frac=float(_meta["edge_center_frac"]),
+            neck_center_feather_px=float(_meta["edge_center_feather_px"]))
         models.append({
             "work_name": name,
             "model_path": str(args.plies[k]),
@@ -1177,8 +1207,12 @@ def main() -> int:
         print(f"  原图就绪：{len(gt)} 张", flush=True)
 
     for m in models:
+        _meta = _neck_meta(Path(m["model_path"]))
         _gt_model = _apply_neck_region(
-            gt, scene, args, offset_px=_neck_offset(Path(m["model_path"])))
+            gt, scene, args,
+            offset_px=float(_meta["edge_offset_px"]),
+            center_frac=float(_meta["edge_center_frac"]),
+            center_feather_px=float(_meta["edge_center_feather_px"]))
         quality, per_frame = _evaluate_images(m["images"], _gt_model, args)
         if quality is not None:
             quality["haze"] = {"median": m["perf"].get("haze")}
