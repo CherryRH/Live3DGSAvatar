@@ -694,7 +694,8 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                 else _frontal_frame(scene, frames))
         args._showcase_frame_used = base
         showcase = render_showcase(args, scene, avatar, rasterizer, bg, base,
-                                   draw_angle=draw_angle)
+                                   draw_angle=draw_angle,
+                                   neck_offset=neck_offset)
     return images, perf, showcase
 
 
@@ -725,12 +726,15 @@ def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
     return out
 
 def render_showcase(args, scene, avatar, rasterizer, bg,
-                    frame_idx: int, *, draw_angle: bool = True) -> np.ndarray:
+                    frame_idx: int, *, draw_angle: bool = True,
+                    neck_offset: float = 0.0) -> np.ndarray:
     """固定 10 个视角的 2x5 展示拼图（GT + 9 个 yaw）。
 
     第一排：GT、-15、-30、-45、-60
     第二排：0、+15、+30、+45、+60（上下按绝对值对齐）
     只渲染 9 张，不生成视频。
+
+    `neck_offset` 用于 GT 头区 mask，必须与模型的 `edge_offset_px` 一致。
     """
     import torch
     from PIL import Image, ImageDraw

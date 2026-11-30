@@ -335,3 +335,11 @@ def test_neck_offset_reads_sidecar(tmp_path) -> None:
         json.dumps({"edge_offset_px": -70}), encoding="utf-8")
     assert m._neck_offset(model / "model.ply") == -70.0
     assert m._neck_offset(tmp_path / "plain" / "model.ply") == 0.0
+
+
+def test_showcase_accepts_neck_offset() -> None:
+    """showcase 的 GT mask 也要跟随模型 sidecar offset，不能只有评测路径。"""
+    import inspect
+
+    m = _load()
+    assert "neck_offset" in inspect.signature(m.render_showcase).parameters
