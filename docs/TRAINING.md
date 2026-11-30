@@ -166,15 +166,15 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 统一走 `tracking/pose_drive.py`：
 
 ```
-v' = v + w_head · (D·(v − J) + J − v)
+v' = D·(v − J) + J
 ```
 
-- `w_head` 是每个顶点随头转的权重（FLAME 的 `1 − root`，牙齿已覆盖）；
 - `J` 是颈关节（有 RDF 时由 `identity` 算，缺 RDF 时用过渡带质心）；
 - `D` 是相对当前头姿的增量旋转。
 
-`turn(idx, 0)` 与数据集网格**逐位一致**（`tests/unit/test_pose_drive.py`）；
-网格拓扑对不上时才退回相机绕转。
+整张网格（颈根、牙齿、头发）一起绕颈根转，与 RDF 的 `global` 整头语义一致；
+**不做**按 `1−root` 权重的颈椎蒙皮。`turn(idx, 0)` 与数据集网格**逐位一致**
+（`tests/unit/test_pose_drive.py`）；网格拓扑对不上时才退回相机绕转。
 
 ## 10. 评测
 

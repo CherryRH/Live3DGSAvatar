@@ -67,20 +67,20 @@ bash train_base.sh --subject user1 --work-name base_body --no-eval -- --body
 控制 `body.npz`；`eval.sh` / `render_test.py` / GUI 检测到 `body.npz` 仍会
 自动加载。它不再是 `--body` 的默认含义，细节和限制见 `docs/TRAINING.md` 第 11 节。
 
-## 颈椎旋转修正
+## 头转语义：整头旋转（与 RDF 一致）
 
 RDF 的 `x` 分段是 `[exp100][global3][neck3][jaw3][eye_l3][eye_r3][trans3]`，
-其整头运动（`global` 为主，`neck` 再叠加）用 FLAME LBS 带动颈根环，与真实 GT
-的"颈椎蒙皮"（颈根/肩膀不动）不一致。`build_dataset` 在烘焙阶段会把这段
-整头旋转按颈椎蒙皮重放（颈根不动、头骨转），无需单独处理；它只改 `mesh`，
-`blend_weight` 的头姿段仍是 `global @ neck` 的复合值，不拆分。需要重训模型。
+其 `global` 用 FLAME LBS 旋转整头（颈根环也跟着转）。本项目**不做颈椎蒙皮
+重烘焙**，所有转头路径都与 RDF 的整头语义保持一致：
 
-注意：只有 `build_dataset` 的 RDF 烘焙路径经过这一步，而且目前只有 `user1`
-用原始 `rdf_tracking.npz` 重建过；`bala` / `crh_*` 等旧数据集仍是整头语义。
-`PoseDriver.turn` 本身对所有数据集都按蒙皮转头，所以旧数据集的合成转头
-（GUI / 修复图 / robust 评测 / 新视角监督）会与它的烘焙 mesh 不一致；
-要么重新跑 RDF 后重建，要么按数据集选择整头/蒙皮语义。`live` 模式直接使用
-RDF 返回的 `verts`，也没有经过这一步。
+- `build_dataset` 的 `mesh` 直接来自 `rdf.verts`（只补 60 个牙齿顶点、映射参数）；
+- `PoseDriver.turn` 是绕颈关节的整头刚性旋转 `v' = D·(v−J)+J`；
+- `blend_weight` 的头姿段仍是 `global @ neck` 的复合值，不拆分；
+- `live` 模式直接使用 RDF 返回的 `verts`，与离线数据集同语义。
+
+不做蒙皮是因为后续要把头/躯干分开训练：FLAME 只专注头部，蒙皮会在颈根引入
+额外形变，反而让头部和独立躯干的拼合更复杂。`user1` 已按整头语义重新跑 RDF
+并重建。
 
 ## SyncFix 配置
 

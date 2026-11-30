@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""按 **蒙皮旋转**（PoseDriver）渲染"转头"视角（不依赖 checkpoint）。
+"""按 **整头刚性旋转**（PoseDriver）渲染"转头"视角（不依赖 checkpoint）。
 
 GT 的"大角度"是头转、肩/胸不动；`orbit_w2c` 是绕头心转相机，会把胸口一起
 转走。这里用我们自己的 RDF 跟踪结果（`rdf_tracking.npz` 的 `identity`

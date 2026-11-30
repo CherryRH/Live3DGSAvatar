@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""把任意帧的头"转"到目标角度：**直接对烘焙 mesh 做绕颈关节的蒙皮旋转**。
+"""把任意帧的头"转"到目标角度：**直接对烘焙 mesh 做绕颈关节的整头刚性旋转**。
 
 为什么不是相机绕转：数据集里的"大角度"是**头转、肩/胸不动**。绕头心转相机
 会把胸口一起转走（与 GT 差约 12 dB），并在颈/胸边界教出错误的"背景"目标。
@@ -8,16 +8,15 @@
 FLAME + Kabsch 只能贴到 ~3 mm（p99 1–2 cm），`turn(idx, 0)` 都不是恒等。
 这里改成**纯几何**做法，闭环天然成立：
 
-    v' = v + w_h · (D·(v − J) + J − v)
+    v' = D·(v − J) + J
 
-- `w_h` 是每个顶点的头骨权重（`1 − root 权重`，来自 FLAME 的 LBS 权重；
-  下颌/眼球是颈的子节点，一起转），
 - `J` 是颈关节在**数据集坐标**里的位置（用 RDF 的 identity/pose 经一次刚体
   映射得到；没有 RDF 时退回"过渡带顶点的质心"），
 - `D` 是目标相对当前头姿的**世界系增量旋转**。
 
-`D = I` 时 `v' = v` 严格成立，所以 `turn(idx, 0)` 与烘焙 mesh 逐位一致；
-`w_h = 0` 的胸/肩顶点也保持不动。
+所有顶点（颈根、牙齿、头发）一起转，与 RDF 的 `global` 整头语义一致；
+**不再**按 `1−root` 权重做颈椎蒙皮。`D = I` 时 `v' = v` 严格成立，
+所以 `turn(idx, 0)` 与烘焙 mesh 逐位一致。
 """
 from __future__ import annotations
 
@@ -74,7 +73,7 @@ class PoseDriver:
         if int(self.mesh.shape[1]) != int(self.head_weight.shape[0]):
             raise ValueError(
                 f"mesh 顶点数 {self.mesh.shape[1]} 与 FLAME 拓扑 "
-                f"{self.head_weight.shape[0]} 不一致，无法做蒙皮转头")
+                f"{self.head_weight.shape[0]} 不一致，无法做整头转头")
 
         self.rdf_path = self.data_dir / RDF_TRACKING_FILE
         self._x = self._identity = None
@@ -200,18 +199,14 @@ class PoseDriver:
         D = ((rotation_x(float(dpitch)) @ rotation_y(float(dyaw)))[:3, :3]
              .double())
         v = self.mesh[int(idx)].double()
-        w = self.head_weight.double().unsqueeze(1)
         weight = self.weight[int(idx)].clone()
         if bool(torch.allclose(D, torch.eye(3, dtype=D.dtype))):
             verts = v                                   # 恒等：逐位不动
             head = self.head_matrix(int(idx))
         else:
             J = self.joint(int(idx)).double()
-            # 颈椎蒙皮：颈根带几乎不动、头骨随头转。
-            # build_dataset 对 schema=rdf 的帧已用 cervicalize_dir 按同一语义
-            # 重烘焙；若传入的是未重烘焙的 RDF verts（整头刚性），
-            # 这里的 turn 会与那批数据不一致。
-            verts = v + w * ((D @ (v - J).T).T + J - v)
+            # 与 RDF 的 global 一致：整头绕颈根刚性旋转，所有顶点一起转。
+            verts = (D @ (v - J).T).T + J
             head = (D @ self.head_matrix(int(idx)).double()).float()
             weight[100:106] = torch.from_numpy(
                 matrix_to_rot6d(head.float()).numpy()).float()
