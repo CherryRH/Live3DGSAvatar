@@ -80,7 +80,10 @@
   FLAME 颈根边界以上（`render_test --region auto`），并且边界偏移读取
   sidecar 的 `edge_offset_px`，与训练验证/选模完全一致；全图 PSNR 仍记录，
   但包含主动不渲染的颈下衣服，不能直接和 clean 数据集比。
-  可用 `--region full|head` 强制切换。
+  可用 `--region full|head` 强制切换。`--region auto` 会给每个模型用
+  自己的 sidecar offset（与各自训练口径一致）；比较不同 offset 的模型时
+  要换成固定口径（`--region head` 当前固定 offset=0），否则 mask 不同、
+  PSNR 不可直接比。
 - 口径：PSNR 在 mask 内；SSIM 把 mask 外**置 0** 后再滤波（与背景色无关）；
   LPIPS 是 full-image；锐度统一用 `core.metrics.sharpness`（mask 内平均梯度）；
 - `summarize_quality`：汇总 PSNR（全图/mask）、SSIM、LPIPS、锐度；
