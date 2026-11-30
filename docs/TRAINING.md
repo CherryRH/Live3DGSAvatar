@@ -162,7 +162,7 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 ## 9. 视角语义：头转，不是转相机
 
 数据集的"大角度"是**头转、肩/胸不动**；绕头心转相机（`orbit_w2c`）会把胸口
-一起转走，与 GT 差约 12 dB。因此修复图、showcase、robust 验证、前端视角
+一起转走，与 GT 差约 12 dB。因此修复图、showcase、前端视角
 统一走 `tracking/pose_drive.py`：
 
 ```
@@ -186,8 +186,8 @@ v' = D·(v − J) + J
 
 ## 11. 肩部扩展（实验中，未收尾）
 
-FLAME 头网格只到颈根，肩/胸/衣服在它之外。这里记录两条路线，**不要把旧分层
-躯干当成当前 `--body` 的行为**。
+FLAME 头网格只到颈根，肩/胸/衣服在它之外。旧的分层躯干路线已删除；
+下面只保留统一上半身网格这条实验路线。
 
 ### 11.1 当前主路线：统一上半身网格（`--body`）
 
@@ -207,16 +207,9 @@ bash train_base.sh --subject user1 --work-name base_body \
 - 这条路线目前是**实验**：没有解决头驱动外观与独立躯干外观的冲突，也没有
   可靠超过“纯头层 + 颈根保护”的指标；但代码和资产保留，方便继续做。
 
-### 11.2 旧分层躯干（保留推理/实验，不是当前 `--body`）
+### 11.2 旧分层躯干（已移除）
 
-旧实现用 `scripts/build_torso.py` + `configs/torso.yaml` 从颈根环挤出一张
-静态躯干 mesh，单独训练 `body.npz` 高斯层，推理时 `LayeredAvatar` 与头层
-拼接。相关代码仍在：
-
-- 训练：`scripts/train_body.py`，或 `train.pipeline.body`（`configs/train.yaml`）；
-- 推理：`eval.sh` / `render_test.py` / GUI 检测到模型目录有 `body.npz` 会自动加载；
-- 约束：`head_cut_margin` 让头层在颈线以下不绘制，躯干层接管该区域。
-
-这条路线没有收尾：与 `avatar` 修复图的组合未接通（修复图由 head-only 的
-`base` 渲染，会把“没有躯干”学成透明），而且当前主路线已经改为统一网格。
-保留它只是为了旧模型可复现和对比，不应作为新训练入口。
+旧 `body.npz` / `LayeredAvatar` / `train_body.py` 路线已整体删除，不再支持
+“头层 + 独立躯干层”的拼接。原因是头层和体层会抢同一片衣领梯度，和修复图/
+统一网格的组合也没有走通。后续方向是头、躯干分开训练；本仓库只保留纯头层
+与实验性的统一上半身网格。

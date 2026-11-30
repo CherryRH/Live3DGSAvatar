@@ -38,7 +38,7 @@ def main(argv=None) -> int:
 
     from live3dgsavatar.config import load_config, resolve_data_dir
     from live3dgsavatar.core.avatar import rgb2sh0
-    from live3dgsavatar.core.body import project_image_colors
+    from live3dgsavatar.core.projection import project_image_colors
     from live3dgsavatar.core.io import load_ply, save_ply
     from live3dgsavatar.core.types import Mesh
     from live3dgsavatar.data.scene import load_scene

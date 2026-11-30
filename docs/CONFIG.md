@@ -24,7 +24,7 @@ python scripts/show_recipe.py --name avatar --shell
 | `configs/render.yaml` | 渲染、模型结构默认值 |
 | `configs/train.yaml` | 三入口共用的训练参数 |
 | `configs/model.yaml` | 模型结构参考值 |
-| `configs/torso.yaml` | 肩部网格参数（`build_torso.py` 读取） |
+| `configs/torso.yaml` | 肩/胸网格参数（仅 `build_welded_mesh.py` 生成资产用） |
 | `configs/local.example.yaml` | 本机配置模板（入库） |
 | `configs/local.yaml` | 本机覆盖，不提交（缺省回退模板） |
 | `configs/train_<配方>.yaml` | `rgb` / `base` / `avatar` 各自的配方参数 |
@@ -86,9 +86,6 @@ LIVE3DGS_OUTPUT_DIR
 | `eval_every` | `500` | 验证间隔 |
 | `patience` | `4` | 连续无提升次数（三个训练入口共用） |
 | `min_delta` | `0.05` | 视为提升的最小 dB |
-| `robust_eval` | `true` | 大角度验证 + 缺口惩罚 |
-| `robust_eval_frames` | `24` | 大角度验证帧数 |
-| `robust_eval_weight` | `10.0` | 缺口折算 dB 权重 |
 | `alpha_weight` | `0.2` | alpha 向 GT 前景 mask 回归的权重 |
 
 ### 选模型/早停 `train.pipeline.selection`
@@ -126,29 +123,6 @@ LIVE3DGS_OUTPUT_DIR
 | `split_hole_weight` | `0.0` | 选点权重（缺口 vs 颜色残差） |
 | `split_pattern` / `split_mode` / `split_scale` | `random` / `copy` / `0.7` | 分裂方向/方式/尺度 |
 
-### 旧分层躯干 `train.pipeline.body`（不是当前 `--body`）
-
-**旧路线，仅保留推理/实验**：网格由 `configs/torso.yaml` +
-`scripts/build_torso.py` 生成，训练产物是 `body.npz`，推理时与头层拼接。
-当前 `--body` 用的是 `flame2023_extended.pkl` 统一上半身网格，不读本节。
-学习率默认复制头层同名组。
-
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `enabled` | `false` | 配置层是否默认启用旧分层躯干 |
-| `follow` | `translate` | `translate`=只平移（肩胸不动）；`kabsch`=颈根环刚体 |
-| `spacing` | `0.0025` | 表面采样间距（米）；数量 ≈ 网格面积 / spacing² |
-| `max_gaussians` | `120000` | 采样上限，超出时自动放大 spacing（不静默丢面） |
-| `scale_tangent` / `scale_normal` | `0.32` / `0.0008` | 切向 = spacing×倍率；法向厚度（米） |
-| `max_scale` / `max_offset` | `0.02` / `0.08` | 尺度 / 相对锚点位移上限（米） |
-| `normal` | `smooth` | `smooth`=顶点法线插值；`face`=面法线 |
-| `color_init` | `image` | `image`=base 帧原图投影取色；`neutral`=SH DC 0（与头层一致） |
-| `init_opacity` | `0.5` | 与头层 `init_opacity` 同一约定 |
-| `warmup_steps` | `0` | 前 N 步头层透明、只学颈线以下；0=关闭 |
-| `head_cut_margin` | `0.02` | 头层在「颈根环中心 − 该余量」以下不绘制（0=关）；躯干接管颈线以下 |
-| `blend_basis` | `false` | 体层也吃头层 K 维 blendshape 系数（xyz/rotation/color；系数 detach）。K=20 在 user1 上过拟合，默认关 |
-| `lr_scale` | `1.0` | 体层学习率相对头层同名组的倍率（1=完全对齐） |
-
 ### 颈根保护 `train.pipeline.neck_guard`（纯头层）
 
 默认关闭；user1 等纯头层训练用 `--neck-guard` 显式打开。边界直接取 FLAME
@@ -176,12 +150,11 @@ LIVE3DGS_OUTPUT_DIR
 | `alpha_min` / `alpha_max` | `0.05` / `0.6` | 半透明外溢范围 |
 | `frames` | `80` | 支持统计帧数 |
 | `yaws` | `±10…±50` | 候选角度 |
-| `robust_spill_weight` | `0.0` | 验证指标中的外溢权重 |
 
-## 6. torso.yaml（旧分层躯干，实验）
+## 6. torso.yaml（legacy 资产生成）
 
-`build_torso.py` 读取，决定「从 FLAME 颈根环挤出」的静态肩/胸网格形状。
-当前 `--body` 的统一上半身网格不读本文件。
+只给 `build_welded_mesh.py` 生成肩/胸模板用；训练不再读本文件。当前 `--body`
+的统一上半身网格使用 `flame2023_extended.pkl`，也不读它。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|

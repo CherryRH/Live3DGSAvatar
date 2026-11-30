@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""从 FLAME 的脖子边界环挤出参数化肩部/上半身网格（静态）。
+"""从 FLAME 的脖子边界环挤出肩/胸网格（legacy 资产生成）。
 
-旧分层躯干路线（实验）：`body.npz` 方案使用；当前 `--body` 是统一扩展网格，
-不读本脚本产物。
+**训练不再使用本脚本的产物**。它现在只作为 `build_welded_mesh.py` 的
+网格生成 helper，供旧 welded 资产/旧模型复现；当前训练入口不读
+`torso.obj` / `body.npz`。
 
-只给高斯提供点位与大致形状，衣服/轮廓由训练帧拟合；参数见 configs/torso.yaml。
 输出：
     datasets/<subject>/torso.obj          # 肩部网格（单独文件）
     datasets/<subject>/torso_meta.json    # 参数与脖子环顶点索引

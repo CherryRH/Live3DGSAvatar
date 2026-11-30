@@ -567,45 +567,6 @@ def test_per_face_texels_matches_binding_scale() -> None:
     assert row["zero_texel_faces"] == pytest.approx(0.5)
 
 
-# ------------------------------------------------ 训练期鲁棒性度量 --
-
-
-def test_robust_views_skip_frontal() -> None:
-    from live3dgsavatar.evaluation import RobustConfig, robust_views
-
-    views = robust_views(RobustConfig(yaws=(20, 30, 40), pitch=0.0))
-    assert [v.yaw for v in views] == [20.0, 30.0, 40.0]
-    assert all(v.pitch == 0.0 and v.roll == 0.0 for v in views)
-    assert all(v.yaw != 0.0 for v in views), "原相机应单独算，不在额外视角里"
-
-
-def test_robust_score_penalises_holes() -> None:
-    from live3dgsavatar.evaluation import robust_score
-
-    assert robust_score(27.0, 0.0, weight=10.0) == 27.0
-    assert robust_score(27.0, 0.1, weight=10.0) == pytest.approx(26.0)
-    assert robust_score(27.0, 0.1, weight=0.0) == 27.0
-
-
-def test_summarise_holes_handles_empty_and_values() -> None:
-    from live3dgsavatar.evaluation import summarise_holes
-
-    assert summarise_holes([]) == {"hole_mean": 0.0, "hole_p90": 0.0}
-    out = summarise_holes([0.0, 0.1, 0.2])
-    assert out["hole_mean"] == pytest.approx(0.1)
-    assert out["hole_p90"] > 0.1
-
-
-def test_subsample_is_deterministic_and_bounded() -> None:
-    """验证抽样必须等间隔：不同检查点之间要可比。"""
-    from live3dgsavatar.evaluation import subsample
-
-    assert subsample(10, 3) == [0, 4, 9]
-    assert subsample(10, 3) == subsample(10, 3)
-    assert subsample(5, 99) == [0, 1, 2, 3, 4]
-    assert subsample(0, 3) == []
-
-
 def test_refine_weight_map_floor_and_foreground_only() -> None:
     """精修权重：前景内至少给 floor，前景外恒为 0。"""
     from live3dgsavatar.evaluation import refine_weight_map

@@ -116,23 +116,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--prefetch-workers", type=int, default=None,
                    help="后台预取线程数；0 表示不预取")
     p.add_argument("--early-metric",
-                   choices=("psnr", "psnr_surface", "robust", "score"),
+                   choices=("psnr", "psnr_surface", "score"),
                    default=None,
                    help="早停指标；psnr=mask 内 PSNR，psnr_surface=FLAME 表面内 PSNR"
-                        "（几何初始化阶段默认），robust=大角度综合分")
+                        "（几何初始化阶段默认）")
     p.add_argument("--eval-frames", type=int, default=None,
                    help="验证只用其中 N 帧（等间隔抽样）；缺省用全部留出集")
     p.add_argument("--early-stop-after", type=int, default=None,
                    help="第几步之后允许早停；几何初始化默认 200，其余默认 blend_start+1000")
-    p.add_argument("--robust-eval", dest="robust_eval", action="store_true",
-                   default=None,
-                   help="验证时加入大角度视角，用 正脸PSNR − λ·缺口 早停")
-    p.add_argument("--no-robust-eval", dest="robust_eval", action="store_false",
-                   help="关闭大角度验证（只按正脸 PSNR 早停）")
-    p.add_argument("--robust-eval-frames", type=int, default=None,
-                   help="参与大角度统计的验证帧数（默认 24）")
-    p.add_argument("--robust-eval-weight", type=float, default=None,
-                   help="λ：缺口比例折算成 dB 的系数（默认 10，即 10%% 缺口 ≈ 1 dB）")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--model-config", type=Path, default=None,
                    help="模型结构配置（默认：模型目录里的 config.yaml，"
@@ -238,11 +229,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="统计逐面支持时抽多少帧真实图（默认 80）")
     p.add_argument("--nv-yaws", type=float, nargs="+", default=None,
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
-    p.add_argument("--robust-spill-weight", type=float, default=None,
-                   help="早停指标里 面外溢出 的权重（默认 0 = 不计）")
-    p.add_argument("--body-warmup", type=int, default=None,
-                   help="前 N 步头层透明、只学颈线以下（默认取 "
-                        "train.pipeline.body.warmup_steps，0=关闭）")
     p.add_argument("--body", action="store_true",
                    help="使用 FLAME2023 上半身扩展资产（统一 mesh/高斯）；"
                         "默认不加域监督，可再开 --domain-*")
@@ -276,30 +262,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neck-scale-cap", type=float, default=None)
     p.add_argument("--neck-opacity-cap", type=float, default=None)
     p.add_argument("--neck-cap-height", type=float, default=None)
-    p.add_argument("--body-spacing", type=float, default=None,
-                   help="旧分层躯干：覆盖 train.pipeline.body.spacing（米）")
-    p.add_argument("--body-scale-tangent", type=float, default=None,
-                   help="覆盖 body.scale_tangent（切向尺度 = spacing×倍率）")
-    p.add_argument("--body-scale-normal", type=float, default=None,
-                   help="覆盖 body.scale_normal（法向尺度，米；=切向即球状）")
-    p.add_argument("--body-init-opacity", type=float, default=None,
-                   help="覆盖 body.init_opacity")
-    p.add_argument("--body-follow", choices=("kabsch", "translate"),
-                   default=None, help="覆盖 body.follow")
-    p.add_argument("--body-cut-margin", type=float, default=None,
-                   help="覆盖 body.head_cut_margin（米，0=头层不切）")
-    p.add_argument("--body-blend-band", type=float, default=None,
-                   help="覆盖 body.blend_band（米，>0=连续运动权重）")
-    p.add_argument("--body-blend-fade", dest="body_blend_fade",
-                   action="store_true", default=None,
-                   help="连续权重同时淡出不透明度（默认取配置）")
-    p.add_argument("--no-body-blend-fade", dest="body_blend_fade",
-                   action="store_false",
-                   help="只混合运动、不淡出（不会在交界处留 alpha 缺口）")
-    p.add_argument("--body-basis", dest="body_basis", action="store_true",
-                   default=None, help="体层吃头层 blendshape 系数")
-    p.add_argument("--no-body-basis", dest="body_basis", action="store_false",
-                   help="体层不参与 blendshape（静态体层）")
     p.add_argument("--no-spill", action="store_true",
                    help="关闭新视角 spill（原版无几何监督基线）")
     p.add_argument("--output-dir", type=Path, default=None)
@@ -389,14 +351,6 @@ def main(argv: list[str] | None = None) -> int:
                       else cfg.get("train.pipeline.min_delta", 0.05))
     workers = int(args.prefetch_workers if args.prefetch_workers is not None
                   else cfg.get("train.pipeline.prefetch_workers", 2))
-    robust_enabled = (args.robust_eval if args.robust_eval is not None
-                      else bool(cfg.get("train.pipeline.robust_eval", True)))
-    robust_frames = int(args.robust_eval_frames if args.robust_eval_frames is not None
-                        else cfg.get("train.pipeline.robust_eval_frames", 24))
-    robust_weight = float(args.robust_eval_weight
-                          if args.robust_eval_weight is not None
-                          else cfg.get("train.pipeline.robust_eval_weight", 10.0))
-
     lr_scale = float(args.lr_scale)
     if lr_scale <= 0:
         raise SystemExit(f"[error] --lr-scale 必须为正，实际 {args.lr_scale}")
@@ -427,9 +381,6 @@ def main(argv: list[str] | None = None) -> int:
                     else _nv("frames", 80))
     nv_yaws = list(args.nv_yaws if args.nv_yaws is not None
                    else _nv("yaws", [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]))
-    robust_spill = float(args.robust_spill_weight
-                         if args.robust_spill_weight is not None
-                         else _nv("robust_spill_weight", 0.0))
     if args.no_spill:
         nv_spill = 0.0
     stage = str(args.stage if args.stage is not None
@@ -728,11 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     from live3dgsavatar.core.render import (SimpleRasterizer, render_frame,
                                             render_gaussians)
     from live3dgsavatar.core.render.faceid import detect_flip, face_id_map
-    from live3dgsavatar.evaluation import (HOLE_THRESHOLD, RobustConfig,
-                                           alpha_deficit,
-                                           robust_score, robust_views,
-                                           subsample, summarise_coverage,
-                                           summarise_holes)
+    from live3dgsavatar.evaluation import HOLE_THRESHOLD
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.training.geometry import hard_surface_terms
@@ -915,17 +862,10 @@ def main(argv: list[str] | None = None) -> int:
                  if args.repair_per_batch is not None else "1:1")
         print(f"  初始化混合: {len(repair_batches)} 张修复图，batch 修复:真实={ratio}")
 
-    # 数据相机（world→camera）：大角度验证要绕它旋转
+    # 数据相机（world→camera）：修复图/新视角监督共用
     w2c_data = torch.eye(4, dtype=torch.float32)
     w2c_data[:3, :3] = scene.R.detach().cpu()
     w2c_data[:3, 3] = scene.T.detach().cpu()
-    robust_cfg = (RobustConfig(frames=robust_frames, weight=robust_weight)
-                  if robust_enabled else None)
-    if robust_cfg is not None:
-        print(f"  验证   : {'头转' if pose_driver is not None else '相机绕转'} "
-              f"±{', ±'.join(f'{y:g}' for y in robust_cfg.yaws)}°"
-              f"（{robust_cfg.frames} 帧，λ={robust_cfg.weight:g}）")
-
     plan = ParameterPlan.rgba_avatar_defaults(
         scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
     if args.freeze_xyz:
@@ -951,136 +891,14 @@ def main(argv: list[str] | None = None) -> int:
         plan.groups["torso_tex"] = _GP(lr=0.01, final_lr=0.001,
                                        max_steps=30000)
 
-    # ---- 躯干层（可选）----
-    # 全部参数来自 `train.pipeline.body`（configs/train.yaml）：采样间距/尺度/
-    # 法线/颜色初值/跟随方式/学习率倍率/课程长度。train.py 里不再写死。
-    from live3dgsavatar.core.body import (BodyConfig, LayeredAvatar,
-                                          build_body_layer)
-
-    body_cfg = BodyConfig.from_config(cfg)
-    body_over = {}
-    if args.body_spacing is not None:
-        body_over["spacing"] = float(args.body_spacing)
-    if args.body_scale_tangent is not None:
-        body_over["scale_tangent"] = float(args.body_scale_tangent)
-    if args.body_scale_normal is not None:
-        body_over["scale_normal"] = float(args.body_scale_normal)
-    if args.body_init_opacity is not None:
-        body_over["init_opacity"] = float(args.body_init_opacity)
-    if args.body_follow is not None:
-        body_over["follow"] = str(args.body_follow)
-    if args.body_cut_margin is not None:
-        body_over["head_cut_margin"] = float(args.body_cut_margin)
-    if args.body_blend_band is not None:
-        body_over["blend_band"] = float(args.body_blend_band)
-    if args.body_blend_fade is not None:
-        body_over["blend_fade"] = bool(args.body_blend_fade)
-    if args.body_basis is not None:
-        body_over["blend_basis"] = bool(args.body_basis)
-    if body_over:
-        from dataclasses import replace
-
-        body_cfg = replace(body_cfg, **body_over)
-    # 旧独立躯干层退役：--body 现在走上面的上半身扩展 pkl（welded 变量）。
-    use_body = bool(body_cfg.enabled) and welded is None
-    body_torso = None
-    body = None
-    body_warmup = int(args.body_warmup if args.body_warmup is not None
-                      else body_cfg.warmup_steps)
-    if use_body:
-        from live3dgsavatar.data.torso import load_torso
-
-        body_torso = load_torso(data_dir)
-        base_idx = int(body_torso.base_frame)
-        base_sample = train_src.sample(base_idx)
-        base_mesh = base_sample.mesh
-        body = build_body_layer(
-            torch.from_numpy(body_torso.verts),
-            torch.from_numpy(body_torso.tris),
-            ring_index=torch.as_tensor(body_torso.ring_index),
-            base_ring=base_mesh[torch.as_tensor(body_torso.ring_index)].float(),
-            config=body_cfg,
-            K=scene.K.detach().cpu(),
-            w2c=torch.cat([
-                torch.cat([scene.R.detach().cpu(),
-                           scene.T.detach().cpu()[:, None]], dim=1),
-                torch.tensor([[0.0, 0.0, 0.0, 1.0]])], dim=0),
-            image=base_sample.image,
-            mask=base_sample.mask[0],
-            num_basis=(avatar.num_basis if body_cfg.blend_basis else 0),
-        ).to(device)
-        # 与头层对齐：学习率直接复制头层同名组（含 --hard-xyz-lr / --lr-scale /
-        # --freeze-xyz 的影响）；有基时连 xyz_b/rotation_b/f_dc_b 一起复制。
-        align = [("body_xyz", "xyz"), ("body_scaling", "scaling"),
-                 ("body_rotation", "rotation"), ("body_opacity", "opacity"),
-                 ("body_f_dc", "f_dc")]
-        if body.num_basis > 0:               # 与头层共用同一套基系数
-            align += [("body_xyz_b", "xyz_b"),
-                      ("body_rotation_b", "rotation_b"),
-                      ("body_f_dc_b", "f_dc_b")]
-        for bname, hname in align:
-            g = plan.groups.get(hname)
-            if g is None:
-                continue
-            plan.groups[bname] = GroupPlan(
-                lr=g.lr * body_cfg.lr_scale,
-                final_lr=(None if g.final_lr is None
-                          else g.final_lr * body_cfg.lr_scale),
-                max_steps=g.max_steps, delay_steps=g.delay_steps,
-                delay_mult=g.delay_mult)
-        print(f"  躯干层：{body.num_gaussians} 高斯  spacing "
-              f"{body_cfg.spacing * 1000:.1f} mm  跟随 {body_cfg.follow}  "
-              f"颜色 {body_cfg.color_init}  基 K={body.num_basis}  "
-              f"base 帧 {base_idx}")
-        print(f"          位移上限 {body_cfg.max_offset * 100:.1f} cm  "
-              f"尺度上限 {body_cfg.max_scale * 100:.1f} cm  "
-              f"lr ×{body_cfg.lr_scale:g}（复制头层同名组）")
-        if body_cfg.blend_band > 0:
-            print(f"          过渡带：颈线上下各 "
-                  f"{body_cfg.blend_band * 50:.1f} cm 连续权重"
-                  f"（淡出 {'开' if body_cfg.blend_fade else '关'}）")
-        elif body_cfg.head_cut_margin > 0:
-            print(f"          头层：颈根环中心以下 "
-                  f"{body_cfg.head_cut_margin * 100:.1f} cm 不绘制（躯干接管）")
-        if body_warmup > 0:
-            print(f"  躯干课程：前 {body_warmup} 步头层透明，只学颈线以下")
-
     render_avatar = neck_guard if neck_guard is not None else (
         anchor_avatar if anchor_avatar is not None else avatar)
-    if body is not None:
-        render_avatar = LayeredAvatar(
-            avatar, body, base_verts=base_sample.mesh,
-            faces=scene.faces, uv_faces=scene.uvs[scene.uv_faces])
 
     def params_groups():
         p = avatar.parameter_groups()
         if anchor_avatar is not None:
             p["torso_tex"] = anchor_avatar.tex
-        if body is not None:
-            p.update(body.parameter_groups())
         return p
-
-    def neck_rows(mverts, cam):
-        """颈根环中心投到图像的**行号** `[B]`（没有躯干层时返回 None）。
-
-        躯干课程用"颈线以下"限定损失域；验证也用它切出 body/head 两个区域
-        分别统计 PSNR。行号由躯干层自己的 `transform` 算，语义与渲染一致。
-        """
-        if body is None:
-            return None
-        with torch.no_grad():
-            b = int(mverts.shape[0])
-            R, t = body.transform(mverts.to(device))
-            c = (body.base_ring.to(device) @ R.transpose(1, 2)
-                 + t[:, None, :]).mean(1)                     # [B,3]
-            w2c = (cam.w2c if cam.w2c.shape[0] == b
-                   else cam.w2c[:1].expand(b, -1, -1))
-            Kc = (cam.K if cam.K.shape[0] == b
-                  else cam.K[:1].expand(b, -1, -1))
-            x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
-            uv = torch.einsum("bij,bj->bi", Kc, x)
-            z = x[:, 2].clamp_min(1e-6)
-            return (uv[:, 1] / z).round().long()
 
     def neck_edge_keep(mverts, cam, height, width, *, feather=False):
         """颈根边界环（网格底边）投影出的 head 区域 mask。
@@ -1421,9 +1239,6 @@ def main(argv: list[str] | None = None) -> int:
                     out.domain_head_loss = masked_l1(oh.color, target, head_m)
                     out.domain_torso_loss = masked_l1(ot.color, target, body_m)
             else:
-                warm = body is not None and int(iteration) < int(body_warmup)
-                if body is not None:
-                    render_avatar.head_off = warm
                 out = forward_avatar(
                     render_avatar, rasterizer, mesh,
                     None if weight is None else weight.to(device), cam, bg,
@@ -1456,13 +1271,6 @@ def main(argv: list[str] | None = None) -> int:
                                    | outside)
                         below = below & in_band
                     out.neck_spill_loss = (out.alpha * below.float()).mean()
-                if warm:
-                    # 颈部以下才计损失：体层只学衣服，不去学脸
-                    rows = neck_rows(mesh_verts.to(device), cam).to(out.alpha.device)
-                    H = out.alpha.shape[-2]
-                    yy = torch.arange(H, device=out.alpha.device).view(1, 1, H, 1)
-                    body_mask = yy >= rows.view(-1, 1, 1, 1)
-                    out.loss_mask = batch.mask.to(device).bool() & body_mask
         if nv_enabled and (int(iteration) + 1) % int(nv_every) == 0:
             from live3dgsavatar.training.losses import (outside_alpha_loss,
                                                        surface_bg_alpha_loss,
@@ -1508,13 +1316,6 @@ def main(argv: list[str] | None = None) -> int:
                     out_nv.alpha, supported_nv.unsqueeze(0).unsqueeze(0))
             if nv_spill > 0:
                 support_nv = surface_nv
-                if body is not None:
-                    # 躯干表面也算"支撑面"：衣服不是溢出
-                    body_gs = render_avatar.body_gaussians(mesh_nv)
-                    body_out = render_gaussians(
-                        body_gs, rasterizer, cam_nv,
-                        torch.zeros(1, 3, 1, 1, device=device))
-                    support_nv = support_nv | (body_out.alpha[0, 0] > 0.5)
                 out.nv_spill_loss = surface_spill_loss(
                     out_nv.alpha, support_nv.unsqueeze(0).unsqueeze(0),
                     margin=nv_margin, alpha_min=nv_alpha_min,
@@ -1553,15 +1354,10 @@ def main(argv: list[str] | None = None) -> int:
         from live3dgsavatar.core.metrics import ssim as _ssim
         from live3dgsavatar.evaluation.protocol import lpips_score as _lpips
 
-        # 验证必须渲染**训练时同一套层**：早期实现只渲染头层，躯干不进入
-        # 选模/早停，躯干好坏完全看不见。warm-up 结束后也显式关掉 head_off。
-        if body is not None:
-            render_avatar.head_off = False
         eval_avatar = render_avatar
 
         total, n = 0.0, 0
         surf_psnr, surf_hole = 0.0, 0.0
-        body_psnr, head_psnr, body_alpha_sum = 0.0, 0.0, 0.0
         # 感知项只在抽样子集上算（全量太慢），PSNR 仍是全量。
         perc_budget = int(sel_percept_frames)
         perc_seen = 0
@@ -1610,25 +1406,6 @@ def main(argv: list[str] | None = None) -> int:
             mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
             total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
             n += len(batch)
-            if body is not None:
-                # 颈线以下 = 躯干区：分别统计头/躯干，才能看出"躯干被压制"
-                rows = neck_rows(batch.mesh.to(device), camera)
-                H = int(mask.shape[-2])
-                yy = torch.arange(H, device=device).view(1, 1, H, 1)
-                bmask = mask & (yy >= rows.view(-1, 1, 1, 1))
-                hmask = mask & ~bmask
-                for m_, key in ((bmask, "body"), (hmask, "head")):
-                    if not bool(m_.any()):
-                        continue          # 该帧没有这块区域（例如纯特写）
-                    mse_part = (((pred - tgt) ** 2) * m_).sum() / (m_.sum() * 3)
-                    ps = float(10.0 * torch.log10(1.0 / mse_part.clamp(min=1e-10)))
-                    if key == "body":
-                        body_psnr += ps * len(batch)
-                    else:
-                        head_psnr += ps * len(batch)
-                if bool(bmask.any()):
-                    body_alpha_sum += float(
-                        (out.alpha * bmask).sum() / bmask.sum()) * len(batch)
             if perc_seen < perc_budget:
                 img_np = (pred.clamp(0, 1).permute(0, 2, 3, 1).cpu().numpy()
                           * 255.0).astype(np.uint8)
@@ -1659,10 +1436,6 @@ def main(argv: list[str] | None = None) -> int:
                 surf_hole += float(
                     (out.alpha < HOLE_THRESHOLD)[surf].float().mean()) * len(batch)
         metrics = {"psnr": total / max(1, n)}
-        if body is not None and n:
-            metrics["psnr_body"] = body_psnr / n
-            metrics["psnr_head"] = head_psnr / n
-            metrics["alpha_body"] = body_alpha_sum / n
         if perc_n:
             metrics["ssim"] = ssim_sum / perc_n
             metrics["lpips"] = lpips_sum / perc_n
@@ -1694,95 +1467,6 @@ def main(argv: list[str] | None = None) -> int:
                 metrics["geom_settled"] = -d_xyz
             geom_ref["prev"] = geom
 
-        if robust_cfg is not None:
-            # 只在部分验证帧上加大角度视角：全量会拖慢训练
-            picked = set(subsample(n, robust_cfg.frames))
-            holes: list[float] = []
-            deficits: list[float] = []
-            spills: list[float] = []
-            frame = 0
-            for batch in batches:
-                for i in range(batch.mesh.shape[0]):
-                    if frame not in picked:
-                        frame += 1
-                        continue
-                    verts = batch.mesh[i:i + 1].to(device)
-                    weight_i = batch.blend_weight[i:i + 1].to(device)
-                    mesh = make_mesh(verts)
-                    with torch.no_grad():
-                        gs = eval_avatar.deform(mesh, weight_i)
-                        gs = body_color(gs, weight_i)
-                        if domain_supervision and not ownership:
-                            neck_y, _ = welded_neck(mesh.verts, camera)
-                            gs = welded_cut(gs, neck_y)
-                        center = verts[0].mean(dim=0).detach().cpu()
-                        for view in robust_views(robust_cfg):
-                            verts_v, gs_v = verts, gs
-                            if pose_driver is not None:
-                                # 与 GT 同语义：相机不动，头转
-                                turned = pose_driver.turn(
-                                    int(batch.indices[i]), view.yaw, view.pitch)
-                                verts_v = turned.mesh.unsqueeze(0).to(device)
-                                mesh_v = make_mesh(verts_v)
-                                gs_v = eval_avatar.deform(
-                                    mesh_v, turned.weight.unsqueeze(0).to(device))
-                                gs_v = body_color(
-                                    gs_v, turned.weight.unsqueeze(0).to(device))
-                                if domain_supervision and not ownership:
-                                    neck_y, _ = welded_neck(mesh_v.verts, camera)
-                                    gs_v = welded_cut(gs_v, neck_y)
-                                cam = Camera(
-                                    K=scene.K,
-                                    w2c=w2c_data.unsqueeze(0).to(device),
-                                    width=scene.width,
-                                    height=scene.height).to(device)
-                            else:
-                                view_w2c = orbit_w2c(w2c_data, center, view.yaw,
-                                                     view.pitch)
-                                cam = Camera(K=scene.K,
-                                             w2c=view_w2c.unsqueeze(0).to(device),
-                                             width=scene.width,
-                                             height=scene.height).to(device)
-                            if ownership:
-                                from live3dgsavatar.core.ownership import render_owned
-                                mv = mesh_v if pose_driver is not None else mesh
-                                out = render_owned(
-                                    gs_v, head_bound, mv.verts, welded, cam,
-                                    torch.zeros(1, 3, 1, 1, device=device),
-                                    rasterizer,
-                                    band=float(args.ownership_band))
-                            else:
-                                out = render_gaussians(
-                                    gs_v, rasterizer, cam,
-                                    torch.zeros(1, 3, 1, 1, device=device))
-                            ids = face_id_map(verts_v, train_faces, cam, glctx)
-                            surface = ids >= 0
-                            if bool(surface.any()):
-                                alpha = out.alpha[0, 0]
-                                holes.append(float(
-                                    (alpha[surface] < HOLE_THRESHOLD).float()
-                                    .mean()))
-                                deficits.append(alpha_deficit(alpha, surface))
-                                filled = alpha > 0.5
-                                spills.append(float((filled & ~surface).sum())
-                                              / max(1, int(filled.sum())))
-                    frame += 1
-            summary = summarise_holes(holes)
-            metrics.update(summary)
-            metrics.update(summarise_coverage(deficits))
-            # 名字写实：统计的是"FLAME 轮廓外的**实心**像素"（含头发/肩），
-            # 与训练里同名 loss（alpha∈[0.05,0.6] 的半透明溢出）不是一回事。
-            outside = float(np.mean(spills)) if spills else 0.0
-            metrics["opaque_outside_flame"] = outside
-            metrics["outside_mean"] = outside          # 兼容旧字段名
-            # 早停用阈值孔洞：与离线评估（compare_defects）同一口径。
-            # 连续缺口只作为诊断量记录 —— 实测它与阈值口径几乎同值。
-            # 面外溢出按 robust_spill 权重计入（默认 0，保持旧行为）。
-            metrics["robust"] = (robust_score(metrics["psnr"],
-                                              metrics["hole_mean"],
-                                              weight=robust_cfg.weight)
-                                 - float(robust_spill)
-                                 * metrics["outside_mean"])
         last_eval.clear()
         last_eval.update(metrics)
         return metrics
@@ -1836,34 +1520,10 @@ def main(argv: list[str] | None = None) -> int:
             "spill_band_px": int(neck_spill_band_px),
         }, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def body_meta() -> dict:
-        from dataclasses import asdict
-
-        cfg_snapshot = asdict(body_cfg)
-        cfg_snapshot["enabled"] = bool(use_body)   # 记录**本次实际启用**
-        cfg_snapshot["warmup_steps"] = int(body_warmup)
-        return {"format": 2,
-                "base_frame": int(body_torso.base_frame),
-                "neck_ring_indices": [int(i) for i in body_torso.ring_index],
-                "gaussians": int(body.num_gaussians),
-                "config": cfg_snapshot}
-
-    def save_body(prefix: str = "") -> None:
-        """躯干层与头层**同一时刻**落盘（best 也要有自己的一份）。"""
-        if body is None:
-            return
-        body.save_npz(out_dir / f"body{prefix}.npz")
-        (out_dir / f"body{prefix}_meta.json").write_text(
-            json.dumps(body_meta(), indent=2, ensure_ascii=False),
-            encoding="utf-8")
-
     early_metric_name = (args.early_metric or
                          ("psnr_surface" if stage == "hard_surface" else "score"))
     # 指标必须真的会被算出来，否则 ValidationHook 永远不 update，
     # 跑满预算却没有 best 模型（评审 B6）。
-    if early_metric_name == "robust" and robust_cfg is None:
-        raise SystemExit(
-            "[error] --early-metric robust 需要新视角验证（别加 --no-robust-eval）")
     if early_metric_name == "psnr_surface" and stage != "hard_surface":
         raise SystemExit(
             "[error] --early-metric psnr_surface 只适用于 --stage hard_surface")
@@ -1876,26 +1536,16 @@ def main(argv: list[str] | None = None) -> int:
         save_ply(avatar, out_dir / "model_best.ply")
         save_texture()
         save_neck()
-        save_body("_best")
         secs = _elapsed()
         timing["best"] = secs
         shown_psnr = (last_eval.get("psnr_surface", last_eval.get("psnr", float("nan")))
                       if stage == "hard_surface"
                       else last_eval.get("psnr", float("nan")))
         if early_metric_name == "score":
-            body_note = (f"，躯干 {last_eval['psnr_body']:.2f}"
-                         if "psnr_body" in last_eval else "")
             print(f"  [best] 第 {iteration} 步 score {metric:.2f}"
-                  f"（PSNR {last_eval.get('psnr', float('nan')):.2f}{body_note}，"
+                  f"（PSNR {last_eval.get('psnr', float('nan')):.2f}，"
                   f"SSIM {last_eval.get('ssim', float('nan')):.4f}，"
                   f"LPIPS {last_eval.get('lpips', float('nan')):.4f}）"
-                  f" → model_best.ply（累计 {secs:.1f}s）", flush=True)
-        elif robust_cfg is not None:
-            print(f"  [best] 第 {iteration} 步 robust {metric:.2f}"
-                  f"（PSNR {shown_psnr:.2f}，"
-                  f"缺口 {last_eval.get('deficit_mean', float('nan')):.3f}，"
-                  f"阈值孔洞 {last_eval.get('hole_mean', float('nan')):.1%}，"
-                  f"面外溢出 {last_eval.get('outside_mean', float('nan')):.1%}）"
                   f" → model_best.ply（累计 {secs:.1f}s）", flush=True)
         else:
             label = {"psnr_surface": "表面 PSNR", "psnr": "PSNR（mask 内）"}.get(
@@ -2132,7 +1782,6 @@ def main(argv: list[str] | None = None) -> int:
 
     final_ply = out_dir / "model.ply"
     save_ply(avatar, final_ply)
-    save_body("")
 
     print(f"\n最终模型：{final_ply}（累计 {_elapsed():.1f}s）")
 
@@ -2142,7 +1791,7 @@ def main(argv: list[str] | None = None) -> int:
         best_secs = timing["best"]
         suffix = f"，累计 {best_secs:.1f}s" if best_secs is not None else ""
         _label = {"score": "score", "psnr": "PSNR（mask 内）",
-                  "psnr_surface": "表面 PSNR", "robust": "robust"}.get(
+                  "psnr_surface": "表面 PSNR"}.get(
             early_metric_name, early_metric_name)
         _unit = " dB" if early_metric_name in ("psnr", "psnr_surface") else ""
         print(f"  最佳验证 {_label} {report.best_metric:.2f}{_unit}"
@@ -2184,7 +1833,6 @@ def main(argv: list[str] | None = None) -> int:
         "lpips_from": lpips_from,
         "eval_history": eval_history,
         "stopped_early": report.stopped_early,
-        "body": body_meta() if body is not None else None,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     best_ply = out_dir / "model_best.ply"
@@ -2208,17 +1856,6 @@ def main(argv: list[str] | None = None) -> int:
         _src_tex = out_dir / "torso_tex.npz"
         if _src_tex.is_file():
             _sh2.copyfile(_src_tex, target / "torso_tex.npz")
-    if body is not None:
-        import shutil as _sh
-
-        # 和 PLY 一样，优先装"best 那一刻"的躯干参数；没有就装最终版。
-        use_best = src.name == "model_best.ply" and (out_dir / "body_best.npz").is_file()
-        stem = "body_best" if use_best else "body"
-        for _dst, _name in (("body.npz", f"{stem}.npz"),
-                            ("body_meta.json", f"{stem}_meta.json")):
-            _src = out_dir / _name
-            if _src.is_file():
-                _sh.copyfile(_src, target / _dst)
     if welded is not None:
         # 焊接模型需要知道逐帧网格资产；写进模型目录供 eval/GUI 复用。
         bf = 845
@@ -2252,8 +1889,7 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8")
     print(f"已装入：{target}")
     # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。
-    for duplicate in (final_ply, best_ply, out_dir / "body_best.npz",
-                      out_dir / "body_best_meta.json"):
+    for duplicate in (final_ply, best_ply):
         if duplicate.is_file():
             duplicate.unlink()
     print(f"  评测：bash eval.sh --subject {subject} --work-name {name}")

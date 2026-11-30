@@ -167,7 +167,7 @@ def main(argv=None) -> int:
             white = color + (1.0 - alpha[..., None])
             haze = float(((alpha > 0.05) & (alpha < 0.9)
                           & (white.mean(-1) < 0.9)).mean())
-            from live3dgsavatar.evaluation.robustness import HOLE_THRESHOLD
+            from live3dgsavatar.evaluation import HOLE_THRESHOLD
             filled = alpha > HOLE_THRESHOLD
             from live3dgsavatar.core.metrics import sharpness as _sharpness
             sharp = float(_sharpness(color * 255.0, surf) or 0.0)

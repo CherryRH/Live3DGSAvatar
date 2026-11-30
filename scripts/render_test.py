@@ -342,14 +342,13 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
         "region": region,
         "hole_threshold": __import__(
-            "live3dgsavatar.evaluation.robustness",
+            "live3dgsavatar.evaluation",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
-        "alpha_deficit": "mean(1-alpha) over FLAME surface (robust score)",
         "sharpness": "mask 内平均梯度幅值（0–255，core.metrics.sharpness）",
         "ssim": "mask 外置 0 后的局部 SSIM（背景无关）",
         "lpips_scope": "full-image（两侧都合成到同一 metrics 背景）",
         "metric_background": list(background),
-        "robust_views": ("±20/30/40 度头转（PoseDriver；缺 RDF 时用几何兜底支点）"),
+        "large_angle_views": "render_test --large-angle-yaws（默认 ±45° 头转）",
         "lpips": {"backbone": "alex", "version": lpips_version},
     }
 
@@ -454,7 +453,7 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         alpha = res.alpha[0, 0].cpu().numpy()
         color = res.color[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy()
         white = color + (1.0 - alpha[..., None])
-        from live3dgsavatar.evaluation.robustness import HOLE_THRESHOLD
+        from live3dgsavatar.evaluation import HOLE_THRESHOLD
         filled = alpha > HOLE_THRESHOLD
         from live3dgsavatar.core.metrics import sharpness as _sharpness
         sharp = float(_sharpness(color * 255.0, surf) or 0.0)
@@ -519,10 +518,6 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                            mlp_hidden=tuple(args.mlp_hidden),
                            use_weight_proj=args.use_weight_proj)
         avatar = load_ply(ply, config=cfg, device="cuda")
-    # 头 + 躯干：模型目录里有 body.npz 就一起渲染（旧格式会告警并退回头层）
-    from live3dgsavatar.core.body import LayeredAvatar
-    from live3dgsavatar.data.torso import load_body_for_model
-
     _neck_meta = ply.parent / "neck_guard.json"
     if _neck_meta.is_file():
         import json as _json2
@@ -572,22 +567,6 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         print(f"  焊接  : {_w['welded']}  {_WELDED.num_verts} 顶点 / "
               f"{_WELDED.num_faces} 面  "
               f"头域切 {float(_w.get('head_cut_margin', 0.02))*100:.1f} cm")
-    body = load_body_for_model(ply.parent)
-    if body is not None and _WELDED is not None:
-        raise SystemExit("[error] 模型同时有 body.npz 与 welded_meta.json；"
-                         "焊接模型不应再加载独立体层")
-    if body is not None:
-        body = body.to("cuda")
-        base_verts = None
-        bf = getattr(body, "base_frame", None)
-        if bf is not None and 0 <= int(bf) < len(scene.frames):
-            base_verts = scene.frames_tensor([int(bf)])[0]
-        avatar = LayeredAvatar(
-            avatar, body, base_verts=base_verts, faces=scene.faces,
-            uv_faces=scene.uvs[scene.uv_faces])
-        print(f"  躯干  : {body.num_gaussians} 高斯（跟随 {body.config.follow}，"
-              f"spacing {body.config.spacing * 1000:.1f} mm，"
-              f"过渡 {body.config.blend_band * 100:.1f} cm）")
     print(f"  结构  : tex {avatar.config.tex_size}  D {avatar.config.num_basis_in}  "
           f"K {avatar.config.num_basis_blend}  "
           f"hidden {avatar.config.mlp_hidden}  "

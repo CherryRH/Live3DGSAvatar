@@ -50,14 +50,6 @@ train:
     save_every: 5000
     # 后台预取线程数：0 关闭。取数（PNG 解码）常是 GPU 空转的主因。
     prefetch_workers: 2
-    # 大角度验证：早停时额外渲染 ±20/30/40° 视角，统计轮廓内的孔洞比例，
-    # 用 `PSNR − λ·缺口` 作为早停指标。只按正脸 PSNR 早停会选出"只在正脸好"
-    # 的模型（详见 docs/ISSUES.md）。
-    robust_eval: true
-    # 参与大角度统计的验证帧数（等间隔抽样，保证不同检查点可比）
-    robust_eval_frames: 24
-    # λ：缺口比例折算成 dB。10 表示 10% 缺口约等于 1 dB。
-    robust_eval_weight: 10.0
     # 训练产物写到 <output_dir>/train/<subject>/<work_name>/
     max_frames: null
 
@@ -97,52 +89,3 @@ train:
       min_px: 16
       frames: 80
       yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
-      # 早停指标里"面外溢出"的权重；0 = 不计（保持旧行为）
-      robust_spill_weight: 0.0
-
-    # 旧分层躯干（body.npz）：仅保留推理/实验，**不是当前 `--body`**。
-    # 当前 `--body` 用 flame2023_extended.pkl 的统一上半身网格，不读本节。
-    # 网格来自 `configs/torso.yaml` + `scripts/build_torso.py`；本节只放
-    # **高斯初始化/训练**参数。学习率默认复制头层同名组（lr_scale=1）。
-    body:
-      enabled: false
-      # 跟随方式：translate = 只平移（头转时肩胸完全不动，推荐）；
-      #           kabsch = 颈根环刚体（含几度旋转，会让整件衣服随头转 ~5°）
-      follow: translate
-      # 表面采样间距（米）。旧版每面 6 个随机点 = 6030 个且只覆盖半个 quad；
-      # 按面积铺点后数量 ≈ 网格面积 / spacing²（躯干约 0.42 m²）。
-      # 2.5 mm ≈ 6.7 万，与头层 tex 256 的密度同量级（头 60353）。
-      spacing: 0.0025
-      # 采样上限：超过时自动放大 spacing（不会静默丢掉尾部面）
-      max_gaussians: 120000
-      # 初始化形状：base 头层是各向同性球 0.8 mm（model_rgb.yaml）。
-      # 体层对齐成 0.8 mm 球：切向 = spacing × 0.32 = 0.8 mm，法向 0.8 mm。
-      # 盘状（0.4 mm 法向）在 512² 下 footprint 太大、颜色被平均掉，体层只剩糊底色。
-      scale_tangent: 0.32
-      scale_normal: 0.0008
-      # 尺度硬上限（米）：log 尺度仍可能被长训练推大，夹住避免"大面片糊屏"
-      max_scale: 0.02
-      # 相对采样锚点的最大位移（米）。头层的偏移是相对绑定面的切空间偏移，
-      # 躯干是相对锚点；没有上限时位置会漂到躯干外（旧版漂到 y=-0.84 m）。
-      max_offset: 0.08
-      # 画法线：smooth = 顶点法线插值（默认，20 圈网格不显棱）；
-      #         face = 面法线（更硬）
-      normal: smooth
-      # 颜色初值：image = 用 base 帧原图投影取色（推荐，躯干先"站住"再训练）；
-      #           neutral = SH DC 0（与头层初始化一致的中性灰）
-      color_init: image
-      init_opacity: 0.5
-      # 前期头层透明的课程长度（步）；0 = 关闭。旧版 1500 步会让头层少训 1/4。
-      warmup_steps: 0
-      # 头层在「颈根环中心 - 该余量」以下不绘制（米）；0 = 关。
-      # 躯干层铺满颈线下后，头层的漂移高斯仍会与它抢衣服梯度（实测
-      # 体层单独 19.9 dB、联合只有 15.0 dB）；切开后体层才拿得到完整梯度。
-      # 2 cm 让颈线附近仍有两层重叠，避免接缝。
-      head_cut_margin: 0.02
-      # 体层是否也吃头层的 blendshape 系数（K 维，xyz/rotation/color 混合）。
-      # 系数取头层权重投影的输出并 detach，体层不会反向改头层的表达空间。
-      # 实测 K=20 在 2333 帧上过拟合：体区 PSNR 19.62→19.37（留出集），
-      # 头区 +0.18 但整体 -0.14；默认关，留给更小 K / 更多数据再试。
-      blend_basis: false
-      # 体层学习率相对头层同名组的倍率（1 = 完全对齐）
-      lr_scale: 1.0

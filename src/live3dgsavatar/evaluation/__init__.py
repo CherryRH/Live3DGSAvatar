@@ -18,17 +18,14 @@ from __future__ import annotations
 
 from .protocol import (EvaluationReport, summarize_no_reference,  # noqa: F401
                        summarize_quality)
-from .defects import (DefectMap, alpha_hole_ratio,  # noqa: F401
-                      attribute_to_faces, build_defect_map, coverage_counts,
-                      coverage_defect, floater_offsets, hole_rate, per_texel,
-                      refine_delta, refine_weight_map, sharpness_map)
+from .defects import (HOLE_THRESHOLD, DefectMap,  # noqa: F401
+                      alpha_hole_ratio, attribute_to_faces, build_defect_map,
+                      coverage_counts, coverage_defect, floater_offsets,
+                      hole_rate, per_texel, refine_delta, refine_weight_map,
+                      sharpness_map)
 from .expressions import (ExpressionSpec, axis_extremes,  # noqa: F401
                           cluster, cluster_frames, expression_matrix,
                           load_expressions, load_named, merge_specs)
-from .robustness import (HOLE_THRESHOLD, RobustConfig,  # noqa: F401
-                         alpha_deficit,
-                         alpha_gradient, robust_score, robust_views,
-                         subsample, summarise_coverage, summarise_holes)
 from .selection import Candidate, CoverageResult, greedy_cover  # noqa: F401
 from .views import ViewSpec, candidate_views, grid_size  # noqa: F401
 
@@ -38,10 +35,7 @@ __all__ = [
     "DefectMap",
     "EvaluationReport",
     "ExpressionSpec",
-    "RobustConfig",
     "ViewSpec",
-    "alpha_deficit",
-    "alpha_gradient",
     "alpha_hole_ratio",
     "attribute_to_faces",
     "axis_extremes",
@@ -62,12 +56,7 @@ __all__ = [
     "hole_rate",
     "refine_delta",
     "refine_weight_map",
-    "robust_score",
-    "robust_views",
     "sharpness_map",
-    "subsample",
-    "summarise_coverage",
-    "summarise_holes",
     "summarize_no_reference",
     "summarize_quality",
 ]

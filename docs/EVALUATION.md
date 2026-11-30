@@ -60,16 +60,14 @@
 
 选角不按固定对称角，而是按缺陷质量最大化覆盖。
 
-## 5. 鲁棒性
+## 5. 大角度检查
 
-`robustness.py`：
+训练循环内**不再**做额外的大角度验证。大角度只在离线检查：
 
-- `HOLE_THRESHOLD`：判定"洞"的 alpha 阈值（训练、离线缺陷评估、报告共用）；
-- `RobustConfig`：验证视角（默认 ±20/30/40°，头转）、帧数、缺口权重；
-- `robust_views(cfg)`：构造验证视角；
-- `alpha_deficit` / `alpha_gradient`：孔洞/边缘缺口；
-- `robust_score(psnr_frontal, hole, weight)`：`PSNR − λ·缺口`；
-- `summarise_holes` / `summarise_coverage`。
+- `render_test.py` 的 `showcase` 与 `--large-angle-yaws`（默认 ±45°）；
+- `scripts/large_angle_metrics.py`：需要身份一致性时用它。
+
+`HOLE_THRESHOLD` 仍定义在 `evaluation/defects.py`，供离线缺陷评估与报告共用。
 
 ## 6. 评测协议
 
@@ -170,9 +168,9 @@ python scripts/render_test.py --subject bala --dataset bala \
 
 **可比性规则**：
 
-1. 只有 `metric_version` 相同的数字才能并排比较（2026-11-20 起 robust/展示图从
+1. 只有 `metric_version` 相同的数字才能并排比较（2026-11-20 起大角度展示从
    "相机绕转"改为"FLAME 头转"，口径变了）；
-2. 同一张表里所有行必须用同一选择规则（同一 robust 定义、同一 `min_delta`）与
+2. 同一张表里所有行必须用同一选择规则（同一早停指标、同一 `min_delta`）与
    同一训练步数/LPIPS 启用点；消融尤其要注意（3000 步 + LPIPS@2000 与 5000 步 +
    LPIPS@3500 不可混排）；
 3. `--no-lpips` 现在**真的**跳过 LPIPS（此前只改 warning，报告里 `lpips: false`

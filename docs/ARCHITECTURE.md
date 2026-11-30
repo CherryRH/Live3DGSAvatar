@@ -64,7 +64,7 @@ src/live3dgsavatar/
       camera_utils.py  行主序 → 列主序
   data/                datasets / scene / sources / rgba / flame_* / pose / models / checkpoint_loader
   training/            trainer / losses / objectives / plans / schedule / observations / updater / color_fit
-  evaluation/          defects / views / expressions / selection / robustness / protocol / anatomy
+  evaluation/          defects / views / expressions / selection / protocol / anatomy
   app/                 protocol / server / session / settings
   tracking/            rdf_wire / rdf_client / tracked / param_map / align / frame_source / live_source / mesh_build
   streaming/codec.py   JPEG 编码

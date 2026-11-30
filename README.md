@@ -52,7 +52,7 @@ conda activate live3dgs
 
 ## 肩部扩展（实验中，未收尾）
 
-当前主路线是**统一上半身网格**：`--body` 加载
+目前保留的是**统一上半身网格**实验：`--body` 加载
 `data/shoulder_mesh/flame2023_extended.pkl`（头 5083 + 肩/胸），头和躯干共用
 一张 mesh、同一批高斯，不再生成 `body.npz`。默认仍是纯 FLAME 头层；只有
 `user1` 这类带肩部衣服的数据集需要加 `--body`：
@@ -62,10 +62,9 @@ conda activate live3dgs
 bash train_base.sh --subject user1 --work-name base_body --no-eval -- --body
 ```
 
-旧的**分层躯干**路线仍保留代码和旧模型推理：`configs/torso.yaml` +
-`scripts/build_torso.py` 生成静态躯干，`train_body.py` / `train.pipeline.body`
-控制 `body.npz`；`eval.sh` / `render_test.py` / GUI 检测到 `body.npz` 仍会
-自动加载。它不再是 `--body` 的默认含义，细节和限制见 `docs/TRAINING.md` 第 11 节。
+旧的**分层躯干**（`body.npz` / `LayeredAvatar` / `train_body.py`）已移除；
+后续方向是把头和躯干分开训练，不再在头模型里拼独立体层。统一上半身网格
+（`--body`）仍保留为实验代码，详见 `docs/TRAINING.md` 第 11 节。
 
 ## 头转语义：整头旋转（与 RDF 一致）
 
