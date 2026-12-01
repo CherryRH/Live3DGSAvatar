@@ -1,21 +1,29 @@
-"""头/躯干的屏幕空间归属（Gaussian ownership）。
+"""头/躯干的屏幕空间归属合成（**deprecated 包装**）。
 
-两套高斯分别渲染，再用颈根环投到图像的**位置**做软归属合成：
+历史实现：两套高斯分别渲染，再用颈根环投影的行号做 sigmoid 归属。
+现在统一到 `core.regions` + `core.render.composite`：
 
-    head 权重 = sigmoid((neck_row - y) / band)
-    rgb      = head_rgb * w + torso_rgb * (1 - w)
-    alpha    = head_a * w + torso_a * (1 - w)
+- 接缝的几何/羽化由 `core.regions.polyline_rows` / `weights_from_rows` 定义；
+- 合成公式（加权混合 + alpha 夹紧 + 背景只叠一次）由
+  `core.render.composite.composite_layers` 定义。
 
-归属是按**像素**的，不依赖 head-bound 高斯的静止 y/尺度；因此即使一个
-head-bound 高斯投影到衣服上，只要它在颈线以下，也不会写进衣服。
-颈线位置来自当前帧的焊接网格颈根环，头转时跟着走。
+保留本模块只是为了 `--ownership` 这条历史路径还能跑；**新代码请直接用
+`render_layered`**（它会正确处理预乘颜色与 clamp）。这里不再实现公式本身。
+
+⚠️ 注意：`neck_rows` 用的是 `welded.head_ring` 的**当前帧投影**，头转时它会
+跟着动。这不是我们要的"躯干空间固定接缝"，只在 weld 统一网格的旧实验里
+成立。新管线用 `region_masks` 里存的、用躯干变换投出来的折线。
 """
 
 from __future__ import annotations
 
 import torch
 
-from .types import GaussianSet, Mesh, RenderOutput
+from .regions import weights_from_rows
+from .render.composite import composite_layers
+from .types import GaussianSet, RenderOutput
+
+__all__ = ["neck_rows", "ownership_weight", "render_owned"]
 
 
 def neck_rows(mesh_verts: torch.Tensor, welded, camera) -> torch.Tensor:
@@ -25,62 +33,53 @@ def neck_rows(mesh_verts: torch.Tensor, welded, camera) -> torch.Tensor:
     b = int(c.shape[0])
     w2c = (camera.w2c if camera.w2c.shape[0] == b
            else camera.w2c[:1].expand(b, -1, -1))
-    K = (camera.K if camera.K.shape[0] == b
+    k = (camera.K if camera.K.shape[0] == b
          else camera.K[:1].expand(b, -1, -1))
     x = torch.einsum("bij,bj->bi", w2c[:, :3, :3], c) + w2c[:, :3, 3]
-    uv = torch.einsum("bij,bj->bi", K, x)
+    uv = torch.einsum("bij,bj->bi", k, x)
     z = x[:, 2].clamp_min(1e-6)
     return (uv[:, 1] / z).round().long()
 
 
 def ownership_weight(rows: torch.Tensor, height: int, band: float = 10.0
                      ) -> torch.Tensor:
-    """`[B,1,H,1]` 的 head 权重；颈线处 0.5，往上→1，往下→0。"""
-    yy = torch.arange(height, device=rows.device).view(1, 1, height, 1).float()
-    x = (rows.view(-1, 1, 1, 1).float() - yy) / max(float(band), 1e-6)
-    return torch.sigmoid(x * 2.0)
+    """`[B,1,H,1]` 的 head 权重；颈线处 0.5，往上→1，往下→0。
+
+    保留这个薄封装是为了历史调用的 `[B,1,H,1]` 形状（只沿高度变化）。
+    新代码用 `core.regions.weights_from_rows` 拿完整的三区域权重。
+    """
+    row2d = rows.view(-1, 1).expand(-1, 1)
+    w = weights_from_rows(row2d, height, 1, band_px=float(band) * 2.0)
+    return w.head[:, :, :, :1]
 
 
 def render_owned(gaussians: GaussianSet, head_bound: torch.Tensor,
                  mesh_verts: torch.Tensor, welded, camera,
                  background: torch.Tensor, rasterizer, *,
                  band: float = 10.0) -> RenderOutput:
-    """head/torso 分开光栅化，再按颈线像素归属合成。"""
+    """head/torso 分开光栅化，再按颈线像素归属合成（历史接口）。
+
+    组合了 `composite_layers`，不再自己写合成公式。
+    """
     from .render import render_gaussians
 
-    head = gaussians.subset(head_bound) if hasattr(gaussians, "subset") else None
-    if head is None:
-        head = GaussianSet(xyz=gaussians.xyz[:, head_bound],
-                           rotation=gaussians.rotation[:, head_bound],
-                           scaling=gaussians.scaling[:, head_bound],
-                           opacity=gaussians.opacity[:, head_bound],
-                           color=gaussians.color[:, head_bound],
-                           space=gaussians.space)
-    torso = GaussianSet(xyz=gaussians.xyz[:, ~head_bound],
-                        rotation=gaussians.rotation[:, ~head_bound],
-                        scaling=gaussians.scaling[:, ~head_bound],
-                        opacity=gaussians.opacity[:, ~head_bound],
-                        color=gaussians.color[:, ~head_bound],
-                        space=gaussians.space)
-    bg = background
-    if bg.ndim == 1:
-        bg = bg.view(1, 3, 1, 1).expand(int(gaussians.xyz.shape[0]), -1, -1, -1)
-    elif bg.ndim == 2:
-        bg = bg[:, :, None, None]
-    elif bg.ndim == 3:
-        bg = bg[..., None, None]
-    zeros = torch.zeros_like(bg)
-    oh = render_gaussians(head, rasterizer, camera, zeros, build_graph=True)
-    ot = render_gaussians(torso, rasterizer, camera, zeros, build_graph=True)
+    head_mask = head_bound.to(gaussians.device, torch.bool)
+    b = gaussians.batch_size
+    zeros = torch.zeros(b, 3, 1, 1, device=gaussians.device,
+                        dtype=gaussians.color.dtype)
+
+    def _subset(mask: torch.Tensor) -> GaussianSet:
+        return GaussianSet(
+            xyz=gaussians.xyz[:, mask], rotation=gaussians.rotation[:, mask],
+            scaling=gaussians.scaling[:, mask], opacity=gaussians.opacity[:, mask],
+            color=gaussians.color[:, mask], space=gaussians.space)
+
+    oh = render_gaussians(_subset(head_mask), rasterizer, camera, zeros,
+                          build_graph=True)
+    ot = render_gaussians(_subset(~head_mask), rasterizer, camera, zeros,
+                          build_graph=True)
     rows = neck_rows(mesh_verts, welded, camera)
-    w = ownership_weight(rows, int(oh.alpha.shape[-2]), band=band)
-    # 两个 domain 的 alpha 用 union（而不是加权平均）：领口带一侧覆盖不足时
-    # 不会把 alpha 拉低出现洞；颜色按 union 权重归一化。
-    ah = oh.alpha * w
-    at = ot.alpha * (1.0 - w)
-    # alpha 用两个 domain 的 union（不因归属权重而减半/出洞）；
-    # 颜色用归属权重归一化。
-    a = 1.0 - (1.0 - oh.alpha) * (1.0 - ot.alpha)
-    color = ((oh.color * ah + ot.color * at)
-             / (ah + at).clamp_min(1e-6) + bg * (1.0 - a))
-    return RenderOutput(color=color, alpha=a)
+    h, w = int(oh.alpha.shape[-2]), int(oh.alpha.shape[-1])
+    weights = weights_from_rows(rows.view(-1, 1).float(), h, w,
+                                band_px=float(band) * 2.0)
+    return composite_layers(oh, ot, weights, background=background)
