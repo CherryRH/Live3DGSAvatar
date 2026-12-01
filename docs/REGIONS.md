@@ -42,7 +42,7 @@ python scripts/make_region_masks.py --subject user1
 | `rows` | `[N, W]` float32 | 每列接缝行号（像素）；`-1` 表示该帧无效 |
 | `valid` | `[N]` bool | 是否估出了领口 |
 | `band_px` | 标量 | 过渡带总宽 |
-| `outside` | 字符串 | `top` / `ignore`（见 §4） |
+| `outside` | 字符串 | `top` / `ignore`；只在"没有逐列行号"时生效（见 §7） |
 | `meta` | JSON 字符串 | 来源、模型、平滑窗口、中位接缝行等 |
 
 估领口的流程：人像解析（`data/garment.py`，标签 4=Upper-clothes / 7=Dress）→

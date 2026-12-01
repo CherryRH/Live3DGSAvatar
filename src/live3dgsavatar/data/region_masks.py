@@ -151,7 +151,10 @@ class RegionMasks:
         rows: `[N,W]` float32；每列接缝行号（`-1` 表示该帧无效）
         valid: `[N]` bool
         band_px: 过渡带总宽（像素）
-        outside: `top` / `ignore`（见 `core.regions`）
+        outside: `top` / `ignore`。**只在没有逐列行号时才有意义**
+            （`weights_from_polyline` 的折线 x 范围之外）；本类存的是逐列
+            行号，生成时已经把两侧列插值补齐，所以这里通常不起作用。
+            保留字段是为了"以后改成 3D 环 + 逐帧投影"时不用改文件格式。
         meta: 生成信息（来源目录、模型、中位接缝高度等）
     """
 
@@ -198,7 +201,8 @@ class RegionMasks:
 
         无效帧（没估出领口）整行填 `+inf`：接缝被推到图像外，区域权重退化为
         "整帧都是头"。这是有意的保守策略——估不出领口时**不切**，而不是
-        在错误的位置切一刀（那会把真实的颈部/下颌教成透明）。
+        在错误的位置切一刀（那会把真实的颈部/下颌教成透明）。这条规则
+        **不受 `outside` 影响**。
         """
         idx = np.asarray(indices, dtype=np.int64)
         r = self.rows[idx].astype(np.float32, copy=True)
