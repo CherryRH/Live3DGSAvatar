@@ -55,14 +55,18 @@ src/live3dgsavatar/
       blend.py         驱动参数 → 切空间高斯
       bind.py          切空间 → 世界空间
       binding.py       UV 光栅化 → Binding
+    regions.py         接缝折线 → 三个互补区域权重（唯一实现）
+    ownership.py       历史接口，已委托给 regions + composite
     io/ply.py          PLY 读写 + 内嵌结构
     render/
       pipeline.py      render_frame / render_gaussians（deform → render 的唯一组合）
+      composite.py     分层（头/躯干）合成：预乘颜色 + 加权混合 + alpha 夹紧
       rasterizer.py    SimpleRasterizer
       faceid.py        面 id 图 / y 翻转
       normals.py       法线图
       camera_utils.py  行主序 → 列主序
-  data/                datasets / scene / sources / rgba / flame_* / pose / models / checkpoint_loader
+  data/                datasets / scene / sources / rgba / flame_* / pose / models /
+                       region_masks（区域掩码数据集）/ garment（人像解析）/ checkpoint_loader
   training/            trainer / losses / objectives / plans / schedule / observations / updater / color_fit
   evaluation/          defects / views / expressions / selection / protocol / anatomy
   app/                 protocol / server / session / settings

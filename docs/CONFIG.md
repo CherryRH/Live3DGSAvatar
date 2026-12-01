@@ -23,6 +23,7 @@ python scripts/show_recipe.py --name avatar --shell
 | `configs/system.yaml` | 路径、设备、数据/模型目录、GUI、tracking |
 | `configs/render.yaml` | 渲染、模型结构默认值 |
 | `configs/train.yaml` | 三入口共用的训练参数 |
+| `configs/regions.yaml` | 头/颈带/躯干的接缝、区域损失权重、分层合成（**唯一一份**） |
 | `configs/model.yaml` | 模型结构参考值 |
 | `configs/torso.yaml` | 肩/胸网格参数（仅 `build_welded_mesh.py` 生成资产用） |
 | `configs/local.example.yaml` | 本机配置模板（入库） |
@@ -139,6 +140,32 @@ LIVE3DGS_OUTPUT_DIR
 | `margin` / `band` / `radius` | `0.02` / `0.03` / `0.12` | 仅 `fade: true` 时使用的 3D 淡出参数 |
 
 三个训练入口（`train_base/train_rgb/train_avatar`）都接受 `--neck-guard`。
+
+### 区域划分 `regions`（`configs/regions.yaml`）
+
+带肩数据（有衣服/肩部）不再靠"切几何"处理：数据集只多一个
+`region_masks.npz`（`scripts/make_region_masks.py` 生成），训练/评测按
+头 / 颈带 / 躯干三块分别归一化。语义与用法见 `docs/REGIONS.md`。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 总开关；关闭时完全走原路径 |
+| `file` | `region_masks.npz` | 数据集内的区域文件 |
+| `band_px` | `20` | 接缝过渡带总宽（像素）；0 = 硬边界 |
+| `outside` | `top` | 折线 x 范围外的列：退回折线最高行 |
+| `gaussian_fade_m` | `0` | 逐高斯静态淡出高度（米），0 = 只靠逐像素权重 |
+| `loss.head/collar/torso` | `1.0 / 0.8 / 0.6` | 三块各自归一化后的相对权重（会归一化成和=1） |
+| `loss.ssim` | `head` | SSIM 用哪块：`head` / `all` / `none` |
+| `basis_support` | `null` | 基的区域支撑表（实验项，未接入主流程） |
+| `composite.mode` | `blend` | `blend`（加权混合）/ `over` |
+| `composite.clamp_alpha` | `true` | 必须开：否则过渡带出现发亮的环 |
+| `composite.align` | `none` | 带内颜色对齐：`none` / `gain_bias` |
+
+训练开关：`--regions` / `--no-regions`（覆盖 `enabled`）、`--region-masks <路径>`、
+`--region-band-px`。评测：`--regions` 会额外输出 `quality.regions`。
+
+⚠️ 不要和 `--neck-guard` 同时开：两者对"谁该画哪片像素"的语义冲突，见
+`docs/REGIONS.md` §6。
 
 ### 新视角监督 `train.pipeline.novel_view`
 

@@ -87,6 +87,9 @@
 - 口径：PSNR 在 mask 内；SSIM 把 mask 外**置 0** 后再滤波（与背景色无关）；
   LPIPS 是 full-image；锐度统一用 `core.metrics.sharpness`（mask 内平均梯度）；
 - `summarize_quality`：汇总 PSNR（全图/mask）、SSIM、LPIPS、锐度；
+- `summarize_regions`：按头 / 颈带 / 躯干分别汇总 PSNR+SSIM（掩码 = 前景 ∩ 区域），
+  写进 `quality.regions`。全图 PSNR 被衣服面积主导，**判断带肩数据有没有把头部带坏
+  必须看这里**；区域掩码逐帧现算，不缓存（512²×N 的 bool 图会占几百 MB）；
 - `lpips_score`：可选依赖；不可用时返回 None；
 - `EvaluationReport`：`has_reference` / `to_dict`；
 - `summarize_no_reference`：无真值时的无参考统计。

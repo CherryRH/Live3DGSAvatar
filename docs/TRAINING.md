@@ -161,6 +161,16 @@ matting 后，在 FLAME 可见头部区（`y<0.6H`）找"最大的一块没被 m
 成片的缺口（比如头顶那一块）才是真正要拦的。
 SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 
+## 8.5 区域化训练（`--regions`）
+
+带肩数据用 `scripts/make_region_masks.py` 生成 `region_masks.npz` 后加 `--regions`。
+损失变成"头 / 颈带 / 躯干各自归一化再加权"（`Objective.region_l1`），
+避免衣服面积把头部梯度稀释。参数在 `configs/regions.yaml`，开关只有
+`--regions/--no-regions/--region-masks/--region-band-px` 四个。
+
+**不要和 `--neck-guard` 同时开**：后者把 `alpha_target` 在颈线以下教成 0，
+与"颈带由区域权重表达"冲突。详见 `docs/REGIONS.md`。
+
 ## 9. 视角语义：头转，不是转相机
 
 数据集的"大角度"是**头转、肩/胸不动**；绕头心转相机（`orbit_w2c`）会把胸口

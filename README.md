@@ -50,6 +50,26 @@ bash setup_env.sh
 conda activate live3dgs
 ```
 
+## 区域划分：头 / 颈带 / 躯干（带肩数据的标准做法）
+
+带肩/带衣服的数据（如 `user1`）不再靠"切几何"处理——历史工具
+（`prune_head_cloth.py` 等）按静止位置给高斯硬指派归属，会切到颈部皮肤、
+并让边界跳变。现在的做法是**只加掩码、不动数据**：
+
+```bash
+python scripts/make_region_masks.py --subject user1   # 写 datasets/user1/region_masks.npz
+bash train_base.sh --subject user1 --regions          # 头/颈带/躯干各自归一化
+bash eval.sh --subject user1 --work-name <版本> -- --regions   # 输出 quality.regions
+```
+
+- 接缝在**躯干空间**固定、落在真实领口线上（不是解剖颈根：整头刚性转头时
+  FLAME 颈口环 60° 会滑移 9.2 cm，任何"颈根缝合"都必然被拉开）；
+- 三块权重逐像素相加恒为 1，训练损失**各自归一化**，所以衣服面积再大也不会稀释头部；
+- 分层合成走 `core/render/composite.py` 的唯一实现（加权混合 + alpha 夹紧）。
+
+语义、限制与新数据集检查清单见 [`docs/REGIONS.md`](docs/REGIONS.md)。
+旧的 `--neck-guard` 与之语义冲突，不要同时开。
+
 ## 肩部扩展（实验中，未收尾）
 
 目前保留的是**统一上半身网格**实验：`--body` 加载
@@ -112,6 +132,8 @@ bash build_dataset.sh --video videos/<对象> --name <对象>   # 从视频直�
 bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes  # 只去背景，保留衣服
 bash train_base.sh --subject <对象>                    # 修复图的来源（work-name 默认 base）
 bash train_base.sh --subject user1 --neck-guard        # 纯头层：FLAME 颈根边界收住
+python scripts/make_region_masks.py --subject user1    # 带肩数据：先生成区域掩码（不动原数据）
+bash train_base.sh --subject user1 --regions           # 按头/颈带/躯干分区训练（见 docs/REGIONS.md）
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
 # 修复图（缺省时 train_avatar.sh 会用 base 自动生成；SyncFix 路径见 configs/local.yaml）
 bash train_avatar.sh --subject <对象>                    # 盘状 + 修复图 + 退火，默认不加密
@@ -133,6 +155,7 @@ bash run_gui.sh --subject <对象> --work-name base
 | `train_base.sh` | 基础模型（各向同性初始化 + 高 lr + spill/alpha，修复图来源） | `models/<对象>/base/` |
 | `train_avatar.sh` | 盘状初始化 + 低 lr + 修复图（默认退火 2/8→1/8），可选挂加密 | `models/<对象>/<版本>/` |
 | `train_rgb.sh` | RGBAvatar 风格参照（各向同性球、L1+SSIM 0.1、黑底、无 spill/alpha/修复图） | `models/<对象>/rgb/` |
+| `make_region_masks.py` | 从人像解析估领口、写 `region_masks.npz`（只加掩码） | `datasets/<对象>/region_masks.npz` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
 | `run_gui.sh` | 浏览器预览与实时驱动 | 本地 Web 页面 |
 | `run_tracking.sh` | 启动 RDF 实时追踪服务 | 追踪 sidecar |
@@ -215,7 +238,7 @@ GUI 设置面板**只影响本次运行**（背景/缩放等渲染参数），�
 
 ```text
 src/live3dgsavatar/
-  core/       高斯、形变、绑定、相机、光栅化
+  core/       高斯、形变、绑定、相机、光栅化、区域/合成
   data/       数据集、场景、样本源、姿态
   training/   训练循环、损失、参数计划
   evaluation/ 缺陷检测、视图候选、指标
