@@ -104,8 +104,15 @@ def composite_layers(head: RenderOutput, torso: RenderOutput,
             f"权重分辨率 {(w.height, w.width)} 与渲染 "
             f"{(int(head.color.shape[2]), int(head.color.shape[3]))} 不一致")
 
-    wh = w.head.to(head.color.dtype)
-    wt = w.torso.to(head.color.dtype)
+    # 三个权重是互补的（head+collar+torso=1），但合成只有两层。
+    # 必须把 collar 的份额**对半摊回**两层，否则带内 head+torso<1，
+    # 合成 alpha 会塌出一个暗环（这正是"用 over 会变暗"的同一个坑）。
+    #   head' = head + collar/2 = w（原始 head 软权重）
+    #   torso' = torso + collar/2 = 1 − w
+    total = (w.head + w.collar + w.torso).clamp_min(1e-6)
+    half = 0.5 * w.collar
+    wh = ((w.head + half) / total).to(head.color.dtype)
+    wt = ((w.torso + half) / total).to(head.color.dtype)
     color = head.color * wh + torso.color * wt
     alpha = head.alpha * wh + torso.alpha * wt
     if clamp_alpha:

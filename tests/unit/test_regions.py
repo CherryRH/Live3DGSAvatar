@@ -173,3 +173,21 @@ def test_composite_rejects_shape_mismatch() -> None:
     except ValueError:
         return
     raise AssertionError("形状不一致应报错")
+
+
+def test_composite_does_not_dip_in_band() -> None:
+    """带内 head+torso<1（collar 占了一份）时不能塌出暗环。
+
+    三个区域权重相加恒为 1，但合成只有两层：必须把 collar 的份额对半
+    摊回两层。否则过渡带里 alpha/颜色都会掉一块，表现是"脖子上有一圈暗环"。
+    """
+    b, h, w = 1, 21, 1
+    head = _out(torch.ones(b, 3, h, w), torch.ones(b, 1, h, w))
+    torso = _out(torch.zeros(b, 3, h, w), torch.ones(b, 1, h, w))
+    weights = weights_from_rows(torch.full((b, w), 10.0), h, w, band_px=6.0)
+    out = composite_layers(head, torso, weights, background=None)
+    # 两层都不透明 → 合成后每一行都必须不透明（没有洞、没有半透明带）
+    assert float(out.alpha.min()) > 1.0 - 1e-5
+    # 颜色沿高度单调过渡（不出现回弹）
+    col = out.color[0, 0, :, 0]
+    assert bool((col[1:] <= col[:-1] + 1e-6).all())
