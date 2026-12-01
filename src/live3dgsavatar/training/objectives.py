@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from ..core.regions import RegionWeights
 from .losses import local_ssim_loss, weighted_l1
 
 
@@ -85,6 +86,12 @@ class Objective:
     domain_torso: float = 0.0
     # 纯头层颈根保护：颈线以下 alpha 压到 0（training-time，不是后处理）
     neck_spill: float = 0.0
+    # 区域化光度损失：head / collar / torso 三块**各自归一化**后加权。
+    # 三者之和会被归一化成 1，所以"打开分区"不会改变整体损失量级。
+    # 全 0 = 关闭（走整幅 mask 的旧路径）。
+    region_l1: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # 区域化 SSIM 用哪块：head=（只算头区，推荐）| all=三块各自算 | off=mask
+    region_ssim: str = "head"
     # 加密阶段：FLAME 表面内 alpha 要接近实心（防"半透明、透出背面"）
     mask_weight: float = 0.0
     lpips_from: int = 20_000
@@ -98,6 +105,7 @@ class Objective:
                  weight_map: torch.Tensor | None = None,
                  alpha: torch.Tensor | None = None,
                  target_alpha: torch.Tensor | None = None,
+                 regions: RegionWeights | None = None,
                  iteration: int = 0,
                  extras: dict[str, torch.Tensor] | None = None
                  ) -> tuple[torch.Tensor, dict[str, float]]:
@@ -110,6 +118,8 @@ class Objective:
             weight_map: `[B,1,H,W]` 逐像素权重；用于"只在缺陷区域监督"
             alpha: `[B,1,H,W]` 渲染的不透明度
             target_alpha: `[B,1,H,W]` 目标掩码（作为不透明度监督）
+            regions: `RegionWeights`；给出且 `region_l1` 非全 0 时，L1 按
+                头/颈带/躯干**各自归一化**后加权（见 `_region_l1`）
             iteration: 当前步（用于 LPIPS 的启用时机）
             extras: 额外的正则项，如 `{"sparsity": ..., "orth": ...}`
 
@@ -124,14 +134,28 @@ class Objective:
         parts: dict[str, float] = {}
         total = pred.new_zeros(())
 
+        region_l1 = self._region_l1(pred, target, m, sample_weight,
+                                    weight_map, regions)
         if self.l1 > 0:
-            v = weighted_l1(pred, target, m, self.mask_weight, sample_weight,
-                            weight_map=weight_map)
-            total = total + self.l1 * v
-            parts["l1"] = float(v.detach())
+            if region_l1 is not None:
+                v, region_parts = region_l1
+                total = total + self.l1 * v
+                parts["l1"] = float(v.detach())
+                parts.update(region_parts)
+            else:
+                v = weighted_l1(pred, target, m, self.mask_weight,
+                                sample_weight, weight_map=weight_map)
+                total = total + self.l1 * v
+                parts["l1"] = float(v.detach())
 
         if self.ssim > 0:
-            v = _ssim(pred, target, m)
+            if regions is not None and self.region_ssim == "all":
+                v = self._region_ssim(pred, target, m, regions)
+            elif regions is not None and self.region_ssim == "head":
+                head = regions.head > 0.5
+                v = _ssim(pred, target, head if m is None else (m & head))
+            else:
+                v = _ssim(pred, target, m)
             total = total + self.ssim * v
             parts["ssim"] = float(v.detach())
 
@@ -172,6 +196,66 @@ class Objective:
         return total, parts
 
     # ------------------------------------------------------------ 内部 --
+
+    def _region_l1(self, pred: torch.Tensor, target: torch.Tensor,
+                   m: torch.Tensor | None, sample_weight,
+                   weight_map: torch.Tensor | None,
+                   regions: RegionWeights | None
+                   ) -> tuple[torch.Tensor, dict[str, float]] | None:
+        """区域化 L1：每块**自己的分母**，再按系数加权。
+
+        为什么不能用 `weight_map` 一步到位：`weighted_l1` 的分母是权重之和，
+        一个整体权重图只能做"再加权"，不能保证三块各自 0.33 的份额；
+        而且 SSIM/LPIPS 不吃 `weight_map`，语义会不一致。
+
+        返回 `None` 表示"不启用分区"（调用方走旧路径）。
+        """
+        coefs = tuple(float(c) for c in self.region_l1)
+        if regions is None or not any(c > 0 for c in coefs):
+            return None
+        if regions.batch_size != int(pred.shape[0]):
+            raise ValueError(
+                f"区域权重 batch {regions.batch_size} 与损失 batch "
+                f"{int(pred.shape[0])} 不一致")
+        base = m.to(pred.dtype) if m is not None else torch.ones_like(pred[:, :1])
+        if weight_map is not None:
+            base = base * weight_map.to(pred.dtype)
+        blocks = ((regions.head, "head"), (regions.collar, "collar"),
+                  (regions.torso, "torso"))
+        values: list[torch.Tensor] = []
+        active: list[float] = []
+        parts: dict[str, float] = {}
+        for (w, name), coef in zip(blocks, coefs):
+            if coef <= 0:
+                continue
+            wm = w.to(pred.dtype) * base
+            mass = float(wm.sum())
+            if mass < 1.0:        # 这一块在本批里没有有效像素
+                continue
+            v = weighted_l1(pred, target, None, 0.0, sample_weight,
+                            weight_map=wm)
+            values.append(v * coef)
+            active.append(coef)
+            parts[f"l1_{name}"] = float(v.detach())
+        if not values:
+            return None
+        total_active = sum(active)
+        return torch.stack(values).sum() / total_active, parts
+
+    def _region_ssim(self, pred: torch.Tensor, target: torch.Tensor,
+                     m: torch.Tensor | None,
+                     regions: RegionWeights) -> torch.Tensor:
+        """三块 SSIM 的等权平均（`region_ssim="all"`）。"""
+        base = m if m is not None else torch.ones_like(pred[:, :1])
+        vals = []
+        for w in (regions.head, regions.collar, regions.torso):
+            mk = base & (w > 0.5)
+            if int(mk.sum()) < 64:
+                continue
+            vals.append(_ssim(pred, target, mk))
+        if not vals:
+            return _ssim(pred, target, m)
+        return torch.stack(vals).mean()
 
     def _lpips(self, pred: torch.Tensor, target: torch.Tensor,
                mask: torch.Tensor | None) -> torch.Tensor:

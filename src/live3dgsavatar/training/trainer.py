@@ -34,6 +34,7 @@ from typing import Callable, Protocol
 
 import torch
 
+from ..core.regions import RegionWeights
 from .objectives import Objective
 from .plans import ParameterPlan
 from .schedule import EarlyStopping, blend_active
@@ -61,10 +62,16 @@ def _to_device(batch, device):
 
     if not isinstance(batch, (list, tuple)) and hasattr(batch, "__dict__"):
         fields = vars(batch)
-        moved = {
-            k: (v.to(device) if isinstance(v, _torch.Tensor) else v)
-            for k, v in fields.items()
-        }
+
+        def _move(v):
+            if isinstance(v, _torch.Tensor):
+                return v.to(device)
+            # 非张量但在 GPU 上要参与计算的容器（区域权重）：显式搬
+            if isinstance(v, RegionWeights):
+                return v.to(device)
+            return v
+
+        moved = {k: _move(v) for k, v in fields.items()}
         return type(batch)(**moved)
     return batch
 
@@ -226,6 +233,7 @@ class Trainer:
             alpha=getattr(out, "alpha", None),
             target_alpha=getattr(out, "alpha_target",
                                  loss_mask).to(out.color.dtype),
+            regions=getattr(batch, "regions", None),
             iteration=iteration,
             extras=self._extras(out),
         )

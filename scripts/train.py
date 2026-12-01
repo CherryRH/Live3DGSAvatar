@@ -229,6 +229,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="统计逐面支持时抽多少帧真实图（默认 80）")
     p.add_argument("--nv-yaws", type=float, nargs="+", default=None,
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
+    p.add_argument("--regions", dest="regions", action="store_true",
+                   default=None,
+                   help="启用头/颈带/躯干区域化训练（读 datasets/<对象>/region_masks.npz）")
+    p.add_argument("--no-regions", dest="regions", action="store_false",
+                   help="关闭区域化训练（覆盖 configs/regions.yaml）")
+    p.add_argument("--region-masks", type=Path, default=None,
+                   help="区域掩码路径（默认 <数据集>/region_masks.npz）")
+    p.add_argument("--region-band-px", type=float, default=None,
+                   help="接缝过渡带宽度（像素；默认取 configs/regions.yaml）")
     p.add_argument("--body", action="store_true",
                    help="使用 FLAME2023 上半身扩展资产（统一 mesh/高斯）；"
                         "默认不加域监督，可再开 --domain-*")
@@ -570,13 +579,50 @@ def main(argv: list[str] | None = None) -> int:
     train_split = str(args.train_split
                       if args.train_split is not None
                       else cfg.get("train.pipeline.train_split", "train"))
+    # ---- 区域化（头/颈带/躯干）：单一配置源 configs/regions.yaml ----
+    rcfg = cfg.get("regions", {}) or {}
+    regions_enabled = (bool(rcfg.get("enabled", False))
+                       if args.regions is None else bool(args.regions))
+    region_masks = None
+    region_loss_cfg = tuple(float(v) for v in (
+        (rcfg.get("loss", {}) or {}).get("head", 1.0),
+        (rcfg.get("loss", {}) or {}).get("collar", 0.8),
+        (rcfg.get("loss", {}) or {}).get("torso", 0.6)))
+    region_ssim = str((rcfg.get("loss", {}) or {}).get("ssim", "head"))
+    if regions_enabled:
+        from live3dgsavatar.data.region_masks import RegionMasks
+        rpath = (Path(args.region_masks).expanduser() if args.region_masks
+                 else Path(data_dir) / str(rcfg.get("file", "region_masks.npz")))
+        try:
+            region_masks = RegionMasks.load(rpath)
+        except FileNotFoundError as exc:
+            raise SystemExit(f"[error] {exc}") from None
+        if args.region_band_px is not None:
+            region_masks.band_px = float(args.region_band_px)
+        import numpy as _np
+        with _np.load(Path(data_dir) / "render_inputs.npz", allow_pickle=True) as _d:
+            _n_frames = int(_d["mesh"].shape[0])
+        if len(region_masks) < _n_frames:
+            raise SystemExit(
+                f"[error] 区域掩码只有 {len(region_masks)} 帧，少于数据集的 "
+                f"{_n_frames} 帧；请重新运行 scripts/make_region_masks.py")
+        print(f"  区域   : {rpath.name}  过渡带 {region_masks.band_px:g}px  "
+              f"有效帧 {region_masks.valid_ratio:.0%}")
+        if neck_enabled:
+            raise SystemExit(
+                "[error] --regions 与 --neck-guard 语义冲突：\n"
+                "  neck-guard 在颈线以下把 alpha 教学成 0（旧纯头层方案），\n"
+                "  区域化训练用区域权重表达「哪块由谁画」，\n"
+                "  两者同时开会互相抵消。请二选一（见 docs/REGIONS.md §6）。")
+
     train_src = ManifestSource(data_dir, split=train_split, test_ratio=test_ratio,
                                device="cpu", seed=args.seed,
                                max_frames=(None if max_frames is None
                                            else int(max_frames)),
-                               random_bg=bool(args.random_bg))
+                               random_bg=bool(args.random_bg),
+                               region_masks=region_masks)
     val_src = ManifestSource(data_dir, split="test", test_ratio=test_ratio,
-                             device="cpu")
+                             device="cpu", region_masks=region_masks)
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
@@ -1084,6 +1130,10 @@ def main(argv: list[str] | None = None) -> int:
     objective.ssim = ssim_weight
     objective.lpips = lpips_weight
     objective.lpips_from = lpips_from
+    # 区域化光度损失：三块各自归一化（见 core.regions / training.objectives）
+    if region_masks is not None:
+        objective.region_l1 = region_loss_cfg
+        objective.region_ssim = region_ssim
     supported_face = None
     effective_mask_weight = 0.0 if stage == "hard_surface" else mask_weight
     loss_terms = [f"L1（背景权重 {effective_mask_weight:.2f}）"]
@@ -1093,6 +1143,11 @@ def main(argv: list[str] | None = None) -> int:
         loss_terms.append(f"nv_hole {nv_hole:g}")
     if surface_spill > 0:
         loss_terms.append(f"surface_spill {surface_spill:g}")
+    if region_masks is not None:
+        loss_terms.append(
+            f"regions(头/颈带/躯干 {region_loss_cfg[0]:g}/{region_loss_cfg[1]:g}"
+            f"/{region_loss_cfg[2]:g}，带 {region_masks.band_px:g}px，"
+            f"有效帧 {region_masks.valid_ratio:.0%})")
     if surface_point > 0:
         loss_terms.append(f"surface_point {surface_point:g}")
     if surface_normal > 0:
