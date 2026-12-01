@@ -42,8 +42,8 @@ if str(REPO_ROOT / "src") not in sys.path:
 import numpy as np  # noqa: E402
 
 from live3dgsavatar.config import (Config, load_config,  # noqa: E402
-                                   output_dir_for, resolve_model_config,
-                                   resolve_model_ply)
+                                   output_dir_for, resolve_data_dir,
+                                   resolve_model_config, resolve_model_ply)
 
 
 # ------------------------------------------------------------------ CLI --
@@ -157,6 +157,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--region", choices=("auto", "full", "head"), default="auto",
                    help="指标统计区域：auto=有 neck_guard.json 时只算颈根以上；"
                         "full=全图 mask；head=强制颈根以上")
+    p.add_argument("--regions", dest="regions", action="store_true",
+                   default=None,
+                   help="额外计算分区域指标（头/颈带/躯干，区别于 --region）；"
+                        "默认取 configs/regions.yaml 的 regions.enabled")
+    p.add_argument("--no-regions", dest="regions", action="store_false",
+                   help="关闭分区域指标")
+    p.add_argument("--region-masks", type=Path, default=None,
+                   help="区域掩码路径（默认 <数据集>/region_masks.npz）")
     p.add_argument("--background", type=float, nargs=3, default=None,
                    metavar=("R", "G", "B"), help="背景色")
     p.add_argument("--tex-size", type=int, default=None)
@@ -363,7 +371,8 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
 
 from live3dgsavatar.core.metrics import psnr, psnr_masked  # noqa: E402
 from live3dgsavatar.evaluation import (  # noqa: E402
-    EvaluationReport, summarize_no_reference, summarize_quality)
+    EvaluationReport, summarize_no_reference, summarize_quality,
+    summarize_regions)
 from live3dgsavatar.evaluation.protocol import (  # noqa: E402
     frame_metrics, lpips_score)
 
@@ -983,11 +992,22 @@ def _apply_neck_region(gt: dict, scene, args, *,
     return out
 
 
-def _evaluate_images(images: dict[int, np.ndarray], gt, args):
-    """单个模型：汇总质量 + 逐帧指标（视频标签用）。"""
+def _evaluate_images(images: dict[int, np.ndarray], gt, args,
+                     region_masks=None):
+    """单个模型：汇总质量 + 逐帧指标（视频标签用）。
+
+    `region_masks` 非空时额外算分区域 PSNR/SSIM（头/颈带/躯干）——全图
+    指标被衣服面积主导，判断"带肩数据是否把头部带坏"必须看分区。
+    """
     if gt is None:
         return None, None
     quality = summarize_quality(images, gt)
+    if region_masks is not None:
+        try:
+            quality["regions"] = summarize_regions(images, gt, region_masks)
+        except Exception as exc:                      # noqa: BLE001
+            print(f"      [warn] 分区域指标跳过：{type(exc).__name__}: {exc}",
+                  flush=True)
     per_frame: dict[int, dict] = {}
     lpips_acc: list[float] = []
     for i in sorted(gt):
@@ -1199,10 +1219,29 @@ def main() -> int:
                                if indices else []),
                "test_ratio": args.test_ratio,
                "showcase_frames": 8 if primary["showcase"] is not None else 0})
+    args._regions = (bool((cfg.get("regions", {}) or {}).get("enabled", False))
+                     if getattr(args, "regions", None) is None
+                     else bool(args.regions))
     report: dict = result.to_dict()
 
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
           flush=True)
+    region_masks = None
+    if bool(getattr(args, "_regions", False)):
+        try:
+            from live3dgsavatar.data.region_masks import RegionMasks
+            _data_dir = Path(getattr(args, "data_dir", "") or
+                             resolve_data_dir(cfg))
+            _rp = (Path(args.region_masks).expanduser() if args.region_masks
+                   else _data_dir / str(
+                       (cfg.get("regions", {}) or {}).get("file",
+                                                          "region_masks.npz")))
+            region_masks = RegionMasks.load(_rp)
+            print(f"  区域掩码：{_rp.name}（有效帧 "
+                  f"{region_masks.valid_ratio:.0%}）", flush=True)
+        except Exception as exc:                      # noqa: BLE001
+            print(f"      [warn] 区域掩码不可用，跳过分区指标："
+                  f"{type(exc).__name__}: {exc}", flush=True)
     gt = load_gt(args, indices)
     if gt is None:
         print("      [warn] 找不到数据集原图，改做无真值统计", flush=True)
@@ -1216,7 +1255,8 @@ def main() -> int:
             offset_px=float(_meta["edge_offset_px"]),
             center_frac=float(_meta["edge_center_frac"]),
             center_feather_px=float(_meta["edge_center_feather_px"]))
-        quality, per_frame = _evaluate_images(m["images"], _gt_model, args)
+        quality, per_frame = _evaluate_images(m["images"], _gt_model, args,
+                                              region_masks=region_masks)
         if quality is not None:
             quality["haze"] = {"median": m["perf"].get("haze")}
         m["quality"] = quality

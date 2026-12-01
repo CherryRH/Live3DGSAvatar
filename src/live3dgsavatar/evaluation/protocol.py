@@ -17,12 +17,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import torch
 
 from ..core.metrics import (Accum, max_abs_diff, psnr, psnr_masked,
                             sharpness, ssim)
 
 __all__ = ["EvaluationReport", "summarize_quality", "summarize_no_reference",
-           "frame_metrics", "lpips_score"]
+           "summarize_regions", "frame_metrics", "lpips_score"]
 
 
 def summarize_quality(images: dict[int, np.ndarray],
@@ -66,6 +67,57 @@ def summarize_quality(images: dict[int, np.ndarray],
         out["sharpness"] = {"render": sr, "gt": sg,
                             "ratio": round(sr["median"] / sg["median"], 3)}
     return {k: v for k, v in out.items() if v is not None}
+
+
+def summarize_regions(images: dict[int, np.ndarray],
+                      gt: dict[int, tuple[np.ndarray, np.ndarray]],
+                      region_masks) -> dict:
+    """按区域汇总 PSNR/SSIM（掩码 = 前景 mask ∩ 区域 mask）。
+
+    这是"带肩数据有没有把头部带坏"的直接判据：全图 PSNR 会被衣服面积主导，
+    必须分区看。口径与 `summarize_quality` 完全一致（同样的 `psnr_masked`
+    与 `Accum` 中位数），只是把掩码换掉，避免出现"报告里两套 PSNR"。
+
+    区域掩码**逐帧现算**，不缓存整份（512²×N 的 bool 图会占掉几百 MB）。
+
+    Args:
+        images: `{帧号: HxWx3 uint8}`
+        gt: `{帧号: (原图, 前景 mask)}`
+        region_masks: `data.region_masks.RegionMasks`
+
+    Returns:
+        `{区域: {"psnr_masked": summary, "ssim": summary, "n": int}}`；
+        某个区域一帧都没有时省略该区域。
+    """
+    out: dict = {}
+    for name in ("head", "collar", "torso"):
+        psnr_acc, ssim_acc = Accum(), Accum()
+        for index, image in images.items():
+            item = gt.get(index)
+            if item is None:
+                continue
+            ref_rgb, ref_mask = item
+            if image.shape != ref_rgb.shape:
+                continue
+            h, w = int(ref_rgb.shape[0]), int(ref_rgb.shape[1])
+            if int(region_masks.width) != w:
+                raise ValueError(
+                    f"区域掩码宽度 {region_masks.width} 与图像宽度 {w} 不一致")
+            weights = region_masks.weights([int(index)], height=h, width=w)
+            stack = torch.cat([weights.head, weights.collar, weights.torso], dim=1)
+            pick = stack.argmax(dim=1)[0].numpy()
+            region = pick == ("head", "collar", "torso").index(name)
+            combined = region & ref_mask
+            # 颈带在 512² 上只有十几行；小图/裁剪上会更少。阈值取 16：
+            # 再低 PSNR 的样本噪声会盖过信号，再高会把颈带整块丢掉。
+            if int(combined.sum()) < 16:
+                continue
+            psnr_acc.add(psnr_masked(image, ref_rgb, combined))
+            ssim_acc.add(ssim(image, ref_rgb, combined))
+        ps, ss = psnr_acc.summary(), ssim_acc.summary()
+        if ps:
+            out[name] = {"psnr_masked": ps, "ssim": ss, "n": int(ps["n"])}
+    return out
 
 
 def frame_metrics(image: np.ndarray, ref_rgb: np.ndarray,

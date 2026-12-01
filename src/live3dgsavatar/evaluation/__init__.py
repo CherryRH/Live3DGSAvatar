@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from .protocol import (EvaluationReport, summarize_no_reference,  # noqa: F401
-                       summarize_quality)
+                       summarize_quality, summarize_regions)
 from .defects import (HOLE_THRESHOLD, DefectMap,  # noqa: F401
                       alpha_hole_ratio, attribute_to_faces, build_defect_map,
                       coverage_counts, coverage_defect, floater_offsets,
@@ -59,4 +59,5 @@ __all__ = [
     "sharpness_map",
     "summarize_no_reference",
     "summarize_quality",
+    "summarize_regions",
 ]
