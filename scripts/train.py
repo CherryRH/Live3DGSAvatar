@@ -359,10 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     from live3dgsavatar.core.render import (SimpleRasterizer, render_frame,
                                             render_gaussians)
     from live3dgsavatar.core.render.faceid import detect_flip, face_id_map
-    from live3dgsavatar.evaluation import HOLE_THRESHOLD
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.scene import load_scene
-    from live3dgsavatar.training.geometry import hard_surface_terms
     from live3dgsavatar.training.objectives import Objective
     from live3dgsavatar.training.plans import GroupPlan, ParameterPlan
     from live3dgsavatar.training.schedule import EarlyStopping
@@ -612,277 +610,44 @@ def main(argv: list[str] | None = None) -> int:
               f"scale {surface_scale:g} + size {surface_size:g} + "
               f"iso {surface_iso:g} + outside {surface_outside:g} + "
               f"bg {surface_bg:g}（cap {surface_max_scale:g}m）")
-    # 几何初始化 mask 用半分辨率面 id 图再上采样；512² 每步算代价太高。
-    k_half = scene.K.clone()
-    k_half[:2] *= 0.5
-    cam_half = Camera(K=k_half, w2c=camera.w2c[:1],
-                      width=scene.width // 2, height=scene.height // 2).to(device)
-    surface_cache: dict[int, torch.Tensor] = {}
-    surface_cache_path = data_dir / "surface_masks.npz"
-    if stage == "hard_surface" and surface_cache_path.is_file():
-        with np.load(surface_cache_path) as d:
-            surface_cache = {
-                int(k): torch.from_numpy(d[k].copy()).bool()[None, None]
-                for k in d.files}
-        print(f"  表面mask: 缓存 {len(surface_cache)} 帧（{surface_cache_path.name}）")
-    elif stage == "hard_surface":
-        print("  表面mask: 未找到缓存，训练中按需光栅化（可能较慢）", flush=True)
+    from live3dgsavatar.pipeline.evaluate import make_evaluator
+    from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
+                                                SurfaceMaskCache,
+                                                make_render_fn)
 
-    def _surface_mask(batch, i: int) -> torch.Tensor:
-        """按全局帧号缓存半分辨率 FLAME mask，避免每步重复光栅化。
+    setup = RenderSetup(
+        stage=stage,
+        surface_spill=surface_spill, surface_margin=surface_margin,
+        surface_every=surface_every, surface_point=surface_point,
+        surface_normal=surface_normal, surface_scale=surface_scale,
+        surface_size=surface_size, surface_iso=surface_iso,
+        surface_outside=surface_outside, surface_bg=surface_bg,
+        surface_max_scale=surface_max_scale,
+        nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
+        nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
+        nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws))
+    forwards = ForwardBundle.from_setup(setup)
 
-        返回 CPU bool `[1,1,H,W]`；缓存缺失时才做一次面 id 光栅化。
-        """
-        explicit = getattr(batch, "surface", None)
-        if explicit is not None:
-            return explicit[i:i + 1].to(device)
-        key = (int(batch.indices[i]) if getattr(batch, "indices", None)
-               is not None else -1)
-        cached = surface_cache.get(key)
-        if cached is not None:
-            return cached
-        with torch.no_grad():
-            ids = face_id_map(
-                batch.mesh[i:i + 1].to(device), scene.faces.to(device),
-                cam_half, glctx, flip_y=False)
-            s = (ids >= 0).float()[None, None]
-            s = torch.nn.functional.interpolate(
-                s, size=(scene.height, scene.width), mode="nearest")
-            s = (s > 0.5).cpu()
-        if key >= 0:
-            surface_cache[key] = s
-        return s
-
-    from live3dgsavatar.training.forward import ForwardOptions, forward_avatar
-    hard_forward = ForwardOptions(build_graph=True, frontface=True,
-                                  clamp_max_scale=surface_max_scale)
-    base_forward = ForwardOptions(build_graph=True)
-    hard_eval = ForwardOptions(frontface=True,
-                               clamp_max_scale=surface_max_scale)
-    base_eval = ForwardOptions()
-
-    def render_fn(mesh_verts, weight, batch, iteration):
-        mesh = make_mesh(mesh_verts)
-        if getattr(batch, "K", None) is not None:
-            cam = Camera(K=batch.K.to(device), w2c=batch.w2c.to(device),
-                         width=scene.width, height=scene.height).to(device)
+    surfaces = None
+    if stage == "hard_surface":
+        surfaces, hit = SurfaceMaskCache.load(
+            scene, camera, glctx, device, data_dir / "surface_masks.npz")
+        if hit:
+            print(f"  表面mask: 缓存 {len(surfaces.cache)} 帧（surface_masks.npz）")
         else:
-            cam = camera
-        if getattr(batch, "bg", None) is not None:
-            bg = batch.bg.to(device)
-        else:
-            bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
-        if stage == "hard_surface":
-            res = forward_avatar(
-                avatar, rasterizer, mesh,
-                None if weight is None else weight.to(device), cam, bg,
-                options=hard_forward, target_image=batch.image.to(device))
-            out = res.out
-            gs = res.gaussians
-            terms = hard_surface_terms(
-                gs, mesh, avatar.binding_face_id, avatar.binding_face_bary,
-                max_scale=surface_max_scale)
-            if surface_point > 0:
-                out.surface_point_loss = terms["surface_point"]
-            if surface_normal > 0:
-                out.surface_normal_loss = terms["surface_normal"]
-            if surface_scale > 0:
-                out.surface_scale_loss = terms["surface_scale"]
-            if surface_size > 0:
-                out.surface_size_loss = terms["surface_size"]
-            if surface_iso > 0:
-                out.surface_iso_loss = terms["surface_iso"]
-
-            # FLAME 支撑面作为几何初始化 loss mask；只拟合表面内部，不把
-            # 头发/背景/衣服一并纳入 L1。半分辨率面 id 上采样足够稳定。
-            surface = torch.cat(
-                [_surface_mask(batch, i).to(device)
-                 for i in range(int(mesh_verts.shape[0]))], dim=0)
-            out.loss_mask = surface & batch.mask.to(device).bool()
-        else:
-            out = forward_avatar(
-                avatar, rasterizer, mesh,
-                None if weight is None else weight.to(device), cam, bg,
-                options=base_forward, target_image=batch.image.to(device)).out
-        if nv_enabled and (int(iteration) + 1) % int(nv_every) == 0:
-            from live3dgsavatar.training.losses import (outside_alpha_loss,
-                                                       surface_bg_alpha_loss,
-                                                       surface_spill_loss)
-            i = random.randrange(int(mesh_verts.shape[0]))
-            yaw = float(random.choice(nv_yaws))
-            if pose_driver is not None:
-                # 与 GT 同语义：相机不动，头转
-                turned = pose_driver.turn(int(batch.indices[i]), yaw, 0.0)
-                verts_nv = turned.mesh.unsqueeze(0).to(device)
-                # ⚠️ warm-up 期间主路径不传 weight，这里也必须一致，
-                #    否则形变基会在 blend_start 之前被偷偷训练（评审 B2）。
-                weight_nv = (None if weight is None
-                             else turned.weight.unsqueeze(0).to(device))
-                cam_nv = Camera(K=scene.K,
-                                w2c=w2c_data.unsqueeze(0).to(device),
-                                width=scene.width,
-                                height=scene.height).to(device)
-            else:
-                verts_nv = mesh_verts[i:i + 1].to(device)
-                weight_nv = None if weight is None else weight[i:i + 1].to(device)
-                center_nv = verts_nv[0].mean(dim=0).detach().cpu()
-                view_nv = orbit_w2c(w2c_data, center_nv, yaw, 0.0)
-                cam_nv = Camera(K=scene.K, w2c=view_nv.unsqueeze(0).to(device),
-                                width=scene.width,
-                                height=scene.height).to(device)
-            mesh_nv = make_mesh(verts_nv)
-            with torch.no_grad():
-                ids_nv = face_id_map(verts_nv, train_faces,
-                                     cam_nv, glctx, flip_y=False)
-                surface_nv = ids_nv >= 0
-                supported_nv = None
-                if supported_face is not None:
-                    supported_nv = (surface_nv
-                                    & supported_face[ids_nv.clamp(min=0)]
-                                    & surface_nv)
-            out_nv = forward_avatar(
-                avatar, rasterizer, mesh_nv, weight_nv, cam_nv,
-                torch.zeros(1, 3, 1, 1, device=device),
-                options=base_forward).out
-            if nv_hole > 0 and supported_nv is not None:
-                out.nv_hole_loss = alpha_hole_loss(
-                    out_nv.alpha, supported_nv.unsqueeze(0).unsqueeze(0))
-            if nv_spill > 0:
-                support_nv = surface_nv
-                out.nv_spill_loss = surface_spill_loss(
-                    out_nv.alpha, support_nv.unsqueeze(0).unsqueeze(0),
-                    margin=nv_margin, alpha_min=nv_alpha_min,
-                    alpha_max=nv_alpha_max)
-
-        if (stage == "hard_surface" and surface_spill > 0
-                and (int(iteration) + 1) % surface_every == 0):
-            from live3dgsavatar.training.losses import (alpha_hole_loss,
-                                                       outside_alpha_loss,
-                                                       surface_bg_alpha_loss,
-                                                       surface_spill_loss)
-            if surface_spill > 0:
-                out.surface_spill_loss = surface_spill_loss(
-                    out.alpha, surface, margin=surface_margin)
-            if surface_outside > 0:
-                out.surface_outside_loss = outside_alpha_loss(out.alpha, surface)
-            if surface_bg > 0:
-                out.surface_bg_loss = surface_bg_alpha_loss(
-                    out.alpha, surface, batch.mask.to(device).bool())
-
-        return out
+            print("  表面mask: 未找到缓存，训练中按需光栅化（可能较慢）",
+                  flush=True)
 
     last_eval: dict[str, float] = {}
     geom_ref: dict[str, tuple] = {}
 
-    @torch.no_grad()
-    def evaluate(source) -> dict[str, float]:
-        """验证集 PSNR（前景掩码内）。
-
-        这里**不走** `render_fn`：训练态会把 `target_image` 传给光栅化器，
-        由它额外算 `est_color`/`est_weight`（供颜色回写用）。评测只需要
-        颜色与 alpha，带上 `target_image` 会走一条在 `no_grad` 下容易出错的
-        内核路径（实测在第 2000 步验证时触发过 CUDA illegal memory access）。
-        所以评测单独走一条纯推理路径。
-        """
-        from live3dgsavatar.core.metrics import ssim as _ssim
-        from live3dgsavatar.evaluation.protocol import lpips_score as _lpips
-
-        eval_avatar = avatar
-
-        total, n = 0.0, 0
-        surf_psnr, surf_hole = 0.0, 0.0
-        # 感知项只在抽样子集上算（全量太慢），PSNR 仍是全量。
-        perc_budget = int(sel_percept_frames)
-        perc_seen = 0
-        ssim_sum, lpips_sum, perc_n = 0.0, 0.0, 0
-        try:
-            batches = list(source.iter_batches(max(1, batch_size)))
-            if eval_frames is not None and eval_frames > 0 and batches:
-                # 等间隔抽批：几何初始化每 100 步就要验证一次，跑全量太贵
-                per_batch = max(1, int(batches[0].mesh.shape[0]))
-                want = max(1, int(eval_frames) // per_batch)
-                if want < len(batches):
-                    step = max(1, len(batches) // want)
-                    batches = batches[::step][:want]
-        except Exception as e:                                  # noqa: BLE001
-            print(f"[warn] 验证集遍历失败：{type(e).__name__}: {e}", flush=True)
-            raise
-        for batch in batches:
-            mesh = make_mesh(batch.mesh)
-            bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
-            out = forward_avatar(
-                eval_avatar, rasterizer, mesh, batch.blend_weight.to(device),
-                camera, bg,
-                options=(hard_eval if stage == "hard_surface"
-                         else base_eval)).out
-            pred, tgt, mask = out.color, batch.image.to(device), batch.mask.to(device)
-            mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
-            total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
-            n += len(batch)
-            if perc_seen < perc_budget:
-                img_np = (pred.clamp(0, 1).permute(0, 2, 3, 1).cpu().numpy()
-                          * 255.0).astype(np.uint8)
-                tgt_np = (tgt.clamp(0, 1).permute(0, 2, 3, 1).cpu().numpy()
-                          * 255.0).astype(np.uint8)
-                msk_np = mask[:, 0].cpu().numpy().astype(bool)
-                for j in range(int(img_np.shape[0])):
-                    if perc_seen >= perc_budget:
-                        break
-                    v = _ssim(img_np[j], tgt_np[j], msk_np[j])
-                    l = _lpips(img_np[j], tgt_np[j])
-                    if v is not None and l is not None:
-                        ssim_sum += float(v)
-                        lpips_sum += float(l)
-                        perc_n += 1
-                    perc_seen += 1
-            if stage == "hard_surface":
-                # 几何初始化只负责 FLAME 表面那一片：mask 内 PSNR 会被头发/衣服
-                # 拖住，不能反映"壳做得好不好"。这里按表面 mask 单独统计，
-                # 顺带量一下表面被覆盖的比例（孔洞率）。
-                surf = torch.cat(
-                    [_surface_mask(batch, i).to(device)
-                     for i in range(int(batch.mesh.shape[0]))], dim=0) & mask
-                mse_s = (((pred - tgt) ** 2) * surf).sum() \
-                    / (surf.sum() * 3).clamp(min=1)
-                surf_psnr += float(
-                    10.0 * torch.log10(1.0 / mse_s.clamp(min=1e-10))) * len(batch)
-                surf_hole += float(
-                    (out.alpha < HOLE_THRESHOLD)[surf].float().mean()) * len(batch)
-        metrics = {"psnr": total / max(1, n)}
-        if perc_n:
-            metrics["ssim"] = ssim_sum / perc_n
-            metrics["lpips"] = lpips_sum / perc_n
-            # 选模型/早停用：PSNR + w_s·SSIM + w_l·(1−LPIPS)
-            metrics["score"] = (metrics["psnr"]
-                                + float(sel_ssim_weight) * metrics["ssim"]
-                                + float(sel_lpips_weight) * (1.0 - metrics["lpips"]))
-        if stage == "hard_surface":
-            metrics["psnr_surface"] = surf_psnr / max(1, n)
-            metrics["surface_hole"] = surf_hole / max(1, n)
-            # "初始化是否定型"：几何参数每次验证之间还在挪多少（mm）。
-            # 覆盖与贴面会先收敛，颜色/PSNR 会后收敛 —— 后者训练会重练，
-            # 所以几何初始化段的早停应该看几何，而不是看 PSNR 平台。
-            with torch.no_grad():
-                geom = (avatar.xyz.detach().clone(),
-                        avatar.scaling.detach().clone())
-                # 离绑定面的切空间偏移（mm）：初始化时是 0，训练中被允许
-                # "微小形变"补偿 FLAME/RDF 误差，但不应长期缓慢外漂。
-                off_mm = avatar.xyz.detach().norm(dim=-1) * 1000.0
-                metrics["offset_mean_mm"] = float(off_mm.mean())
-                metrics["offset_p99_mm"] = float(off_mm.quantile(0.99))
-            prev = geom_ref.get("prev")
-            if prev is not None:
-                d_xyz = float((geom[0] - prev[0]).norm(dim=-1).mean()) * 1000.0
-                d_sc = float((geom[1] - prev[1]).abs().mean()) * 1000.0
-                metrics["geom_drift_mm"] = d_xyz
-                metrics["scale_drift_mm"] = d_sc
-                # EarlyStopping 越大越好：取负号
-                metrics["geom_settled"] = -d_xyz
-            geom_ref["prev"] = geom
-
-        last_eval.clear()
-        last_eval.update(metrics)
-        return metrics
+    evaluate = make_evaluator(
+        avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
+        make_mesh=make_mesh, camera=camera, stage=stage, batch_size=batch_size,
+        eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
+        sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
+        surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
+        last_eval=last_eval)
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1147,6 +912,15 @@ def main(argv: list[str] | None = None) -> int:
         densify_hook = densify_post
 
     post_step = (densify_hook if densify_hook is not None else offset_guard)
+    # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
+    # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
+    render_fn = make_render_fn(
+        avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
+        make_mesh=make_mesh, camera=camera, data_w2c=w2c_data, glctx=glctx,
+        train_faces=train_faces, pose_driver=pose_driver,
+        supported_face=supported_face, surfaces=surfaces, setup=setup,
+        forwards=forwards)
+
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
                       render_fn=render_fn, params=params_groups,
                       iterations=iterations, batch_size=batch_size,

@@ -20,8 +20,16 @@
 脚本里**不再出现** `args.X if args.X is not None else cfg.get(...)` 这种副本，
 默认值只在 `configs/*.yaml` 与本文件注释里各出现一次。
 
-`pipeline/sources.py` 放训练用的数据源组合器（真实帧 + 修复帧混批），
-可以离线构造 `Batch` 测试混批比例与退火曲线。
+`pipeline/` 其余部分：
+
+| 文件 | 职责 |
+|---|---|
+| `settings.py` | 参数唯一落点，产出不可变 `TrainSettings` |
+| `sources.py` | 真实帧 + 修复帧混批（`MixedHardSource`），可离线测退火曲线 |
+| `render.py` | `render_fn` 与表面 mask 缓存；阶段分支与损失挂载只在这里 |
+| `evaluate.py` | 验证指标（PSNR/SSIM/LPIPS/组合分），纯推理路径 |
+
+`scripts/train.py` 现在只负责把上下文备齐、跑 `Trainer`、落盘与装入模型目录。
 
 ## 1. Trainer
 

@@ -18,7 +18,7 @@
 core/        高斯、形变、绑定、相机、光栅化、PLY、指标
 data/        数据集、Scene、样本源、FLAME、姿态、模型目录
 training/    Trainer、损失、参数计划、观测
-pipeline/    训练参数解析（唯一落点）、数据源组合器
+pipeline/    训练参数解析（唯一落点）、数据源组合、render_fn、验证
 evaluation/  缺陷、视角、表情、选择器、鲁棒性、评测协议
 app/         GUI 后端、WebSocket 协议、会话、设置
 tracking/    RDF 实时驱动桥

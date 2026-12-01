@@ -1,0 +1,205 @@
+"""训练期渲染/验证入口（`pipeline/render.py` + `pipeline/evaluate.py`）。
+
+这两块原来是 `scripts/train.py` 里的两个大闭包，抓 20+ 个局部变量，只能靠
+"跑一次训练"验证。现在构造参数显式，可以用假的前向/假的数据源离线覆盖：
+阶段分支、损失挂载、抽样预算、组合分。
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import torch
+
+import live3dgsavatar.pipeline.evaluate as E
+import live3dgsavatar.pipeline.render as R
+from live3dgsavatar.core.types import RenderOutput
+from live3dgsavatar.pipeline.evaluate import make_evaluator
+from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
+                                            SurfaceMaskCache, make_render_fn)
+from support import patched
+
+
+# ----------------------------------------------------------------- 夹具 --
+
+def _camera(w=8, h=8):
+    return SimpleNamespace(w2c=torch.eye(4)[None], K=torch.eye(3),
+                           width=w, height=h)
+
+
+def _scene(w=8, h=8):
+    return SimpleNamespace(K=torch.eye(3), width=w, height=h,
+                           faces=torch.zeros(1, 3, dtype=torch.long))
+
+
+def _avatar():
+    return SimpleNamespace(binding_face_id=torch.zeros(1, dtype=torch.long),
+                           binding_face_bary=torch.zeros(1, 3))
+
+
+def _out(b, h=8, w=8, fill=0.0):
+    return RenderOutput(color=torch.full((b, 3, h, w), fill),
+                        alpha=torch.full((b, 1, h, w), 1.0))
+
+
+class _Batch(SimpleNamespace):
+    """够像 `Batch`：评估里会 `len(batch)`。"""
+
+    def __len__(self):
+        return int(self.image.shape[0])
+
+
+def _batch(b=1, h=8, w=8, fill=0.5):
+    return _Batch(
+        mesh=torch.zeros(b, 4, 3), blend_weight=torch.zeros(b, 129),
+        image=torch.full((b, 3, h, w), fill),
+        mask=torch.ones(b, 1, h, w, dtype=torch.bool),
+        indices=torch.arange(b), K=None, w2c=None, bg=None, surface=None)
+
+
+def _make_mesh(verts):
+    return SimpleNamespace(verts=verts,
+                           faces=torch.zeros(1, 3, dtype=torch.long),
+                           uvs=torch.zeros(1, 2),
+                           uv_faces=torch.zeros(1, 3, dtype=torch.long))
+
+
+class _AllTrueSurfaces:
+    """表面 mask 缓存替身：整幅都在 FLAME 表面内。"""
+
+    def stack(self, batch):
+        return torch.ones(batch.mask.shape, dtype=torch.bool)
+
+
+def _render_fn(setup, surfaces=None, supported_face=None):
+    return make_render_fn(
+        avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
+        make_mesh=_make_mesh, camera=_camera(), data_w2c=torch.eye(4),
+        glctx=None, train_faces=torch.zeros(1, 3, dtype=torch.long),
+        pose_driver=None, supported_face=supported_face, surfaces=surfaces,
+        setup=setup, forwards=ForwardBundle.from_setup(setup))
+
+
+# ------------------------------------------------------------- render_fn --
+
+def test_base_stage_renders_with_base_train_options() -> None:
+    calls = {}
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        calls["options"] = options
+        calls["target"] = target_image
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    with patched(R, forward_avatar=fake_forward):
+        setup = RenderSetup(stage="base")
+        out = _render_fn(setup)(torch.zeros(1, 4, 3), torch.zeros(1, 129),
+                                _batch(), 0)
+    assert out.color.shape == (1, 3, 8, 8)
+    assert calls["options"] is not None          # 走 base_train 选项
+    assert calls["target"] is not None           # 训练态要传 target_image
+
+
+def test_hard_surface_sets_mask_and_term_losses() -> None:
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=object())
+
+    def fake_terms(*a, **kw):
+        return {"surface_point": torch.tensor(1.0),
+                "surface_normal": torch.tensor(2.0),
+                "surface_scale": torch.tensor(3.0),
+                "surface_size": torch.tensor(4.0),
+                "surface_iso": torch.tensor(5.0)}
+
+    with patched(R, forward_avatar=fake_forward, hard_surface_terms=fake_terms):
+        setup = RenderSetup(stage="hard_surface", surface_point=1.0,
+                            surface_normal=1.0, surface_scale=1.0,
+                            surface_size=1.0, surface_iso=1.0)
+        out = _render_fn(setup, surfaces=_AllTrueSurfaces())(
+            torch.zeros(1, 4, 3), None, _batch(), 0)
+    assert out.loss_mask is not None and out.loss_mask.dtype == torch.bool
+    assert float(out.surface_point_loss) == 1.0
+    assert float(out.surface_iso_loss) == 5.0
+
+
+def test_novel_view_loss_attached_only_on_interval() -> None:
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    def fake_face_id(verts, faces, cam, glctx, flip_y=False):
+        return torch.zeros(8, 8, dtype=torch.long)   # face_id_map 返回 [H,W]
+
+    with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
+        setup = RenderSetup(stage="base", nv_enabled=True, nv_every=2,
+                            nv_spill=0.5, nv_yaws=(10.0,))
+        fn = _render_fn(setup, surfaces=_AllTrueSurfaces())
+        # iteration+1 能被 nv_every 整除才触发
+        assert not hasattr(fn(torch.zeros(1, 4, 3), None, _batch(), 0),
+                           "nv_spill_loss")
+        assert hasattr(fn(torch.zeros(1, 4, 3), None, _batch(), 1),
+                       "nv_spill_loss")
+
+
+def test_surface_cache_prefers_explicit_batch_mask() -> None:
+    cache = SurfaceMaskCache(_scene(), _camera(), glctx=None, device="cpu")
+    batch = _batch()
+    batch.surface = torch.zeros(batch.mask.shape, dtype=torch.bool)
+    got = cache.mask(batch, 0)
+    assert got.shape == batch.surface.shape
+
+
+# -------------------------------------------------------------- evaluate --
+
+class _Src:
+    def __init__(self, n: int = 1) -> None:
+        self.n = n
+
+    def iter_batches(self, k):
+        for _ in range(self.n):
+            yield _batch(1, fill=0.0)
+
+
+def _evaluator(**kw):
+    base = dict(
+        avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
+        make_mesh=_make_mesh, camera=_camera(), stage="base", batch_size=1,
+        eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=1,
+        surfaces=_AllTrueSurfaces(),
+        forwards=ForwardBundle.from_setup(RenderSetup()))
+    base.update(kw)
+    return make_evaluator(**base)
+
+
+def test_evaluate_reports_psnr_and_score() -> None:
+    fake = lambda *a, **kw: SimpleNamespace(out=_out(1, fill=0.0))  # noqa: E731
+    # SSIM/LPIPS 用固定值替身：LPIPS 权重可能没装，不替身会拿不到组合分
+    with patched(E, forward_avatar=fake,
+                 _ssim=lambda *a, **k: 0.8, _lpips=lambda *a, **k: 0.2):
+        metrics = _evaluator()(_Src())
+    assert metrics["psnr"] >= 99.9        # 预测与目标完全一致（上限 100）
+    assert metrics["ssim"] == 0.8 and metrics["lpips"] == 0.2
+    # score = PSNR + 50·SSIM + 50·(1−LPIPS)
+    assert abs(metrics["score"] - (metrics["psnr"] + 50 * 0.8 + 50 * 0.8)) < 1e-3
+
+
+def test_evaluate_respects_eval_frames() -> None:
+    seen = {"n": 0}
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        seen["n"] += int(mesh.verts.shape[0])
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    with patched(E, forward_avatar=fake_forward):
+        _evaluator(eval_frames=2, sel_frames=0)(_Src(8))
+    assert seen["n"] == 2                 # 只跑抽样后的 2 批
+
+
+def test_evaluate_updates_last_eval() -> None:
+    holder: dict = {}
+    fake = lambda *a, **kw: SimpleNamespace(out=_out(1, fill=0.0))  # noqa: E731
+    with patched(E, forward_avatar=fake):
+        _evaluator(sel_frames=0, last_eval=holder)(_Src())
+    assert "psnr" in holder               # save_best 依赖它
