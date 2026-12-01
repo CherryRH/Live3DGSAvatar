@@ -1,0 +1,53 @@
+# Live3DGSAvatar —— 头/颈带/躯干区域划分与分层合成
+#
+# 这是**唯一**的"接缝/区域权重"配置。训练、评测、GUI 都从这里读，
+# 不要在脚本里另写一份默认值（历史上三份实现导致同一帧有三个颈线）。
+#
+# 生成数据侧掩码：
+#   python scripts/make_region_masks.py --subject <对象>
+#
+# 语义见 docs/REGIONS.md 与 src/live3dgsavatar/core/regions.py。
+
+regions:
+  # 总开关：关闭时训练/评测完全走原路径（逐字节兼容）。
+  enabled: false
+
+  # 数据集里的区域文件（由 scripts/make_region_masks.py 生成）
+  file: region_masks.npz
+
+  # 接缝：一条投影到屏幕的折线（躯干空间固定）。
+  # band_px = 过渡带总宽（像素）；0 = 硬边界。
+  band_px: 20.0
+  # 接缝折线 x 范围之外的列：top=退回折线最高行（排除两侧肩部，保留头发）
+  outside: top
+
+  # 逐高斯静态淡出（米，接缝以上为 1、以下为 0 的过渡高度）。
+  # 0 = 不做逐高斯淡出，只靠逐像素权重。
+  gaussian_fade_m: 0.0
+
+  # 损失：三个区域**各自独立归一化**后加权求和。
+  # 这是"衣服面积远大于头"时头部不被稀释的关键；权重是相对 L1 的倍数。
+  loss:
+    head: 1.0
+    collar: 0.8
+    torso: 0.6
+    # SSIM 只用哪个区域：head | all | none
+    ssim: head
+
+  # 基的支撑：哪些基参数对哪个区域有效（长度必须等于 num_basis_blend）。
+  # null = 全部基对所有区域生效（旧行为）。
+  # 例：20 个基里前 14 个只给头、中间 3 个只给颈带、后 3 个只给躯干：
+  #   basis_support:
+  #     head:   [1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0]
+  #     collar: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0]
+  #     torso:  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1]
+  basis_support: null
+
+  # 分层合成
+  composite:
+    # blend = 加权混合（推荐，带内颜色连续）；over = 头直接压在躯干上
+    mode: blend
+    # 合成 alpha 夹到 [0,1]（必须开，否则过渡带出现发亮的环）
+    clamp_alpha: true
+    # 带内低阶颜色对齐：none | gain_bias
+    align: none
