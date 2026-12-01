@@ -626,7 +626,8 @@ class Session:
 
     def _mesh_from_head(self, mesh):
         """头/牙齿 `[1,V,3]` → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
-
+        return Mesh(verts=mesh, faces=self.scene.faces, uvs=self.scene.uvs,
+                    uv_faces=self.scene.uv_faces)
 
     def render(self) -> tuple[torch.Tensor, "torch.Tensor | None", dict]:
         """按当前参数渲染一帧。

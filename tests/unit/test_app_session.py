@@ -89,3 +89,26 @@ def test_avatar_config_from_sidecar_matches_template() -> None:
     cfg = AvatarConfig.from_yaml(root / "configs" / "model.yaml")
     assert cfg.tex_size == 256 and cfg.num_basis_in == 129
     assert cfg.num_basis_blend == 20
+
+
+# ------------------------------------------------------- 渲染用 Mesh 构造 --
+
+def test_mesh_from_head_returns_dataset_topology() -> None:
+    """`_mesh_from_head` 必须真的返回 Mesh（曾经被批量删除切成空函数 → 渲染崩）。"""
+    import torch
+    from types import SimpleNamespace
+
+    from live3dgsavatar.app.session import Session
+
+    s = Session.__new__(Session)          # 不跑 __init__（会碰 GPU/配置）
+    s.scene = SimpleNamespace(
+        faces=torch.zeros(2, 3, dtype=torch.long),
+        uvs=torch.zeros(4, 2),
+        uv_faces=torch.zeros(2, 3, dtype=torch.long),
+    )
+    verts = torch.zeros(1, 4, 3)
+    mesh = s._mesh_from_head(verts)
+    assert mesh is not None
+    assert mesh.batch_size == 1
+    assert mesh.num_vertices == 4
+    assert mesh.faces.shape == (2, 3)
