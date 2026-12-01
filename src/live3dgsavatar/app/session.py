@@ -199,10 +199,6 @@ class Session:
         # 否则 `mesh.verts[:, mesh.faces[...]]` 这类索引会抛设备不匹配。
         self.device = str(cfg.get("runtime.device", "cuda"))
         self.avatar = None
-        self._welded = None
-        self._owned = False
-        self._owned_band = 10.0
-        self._head_faces = 0
         self.scene = None
         # 帧号推进状态（播放/单步）。total 在模型载入后确定。
         self.timeline: FrameTimeline | None = None
@@ -316,51 +312,6 @@ class Session:
                         "当前版本只支持 v1 格式，请删除该目录或重新训练。")
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
 
-        _neck_meta = model_ply.parent / "neck_guard.json"
-        if _neck_meta.is_file():
-            import json as _json_n
-            from ..core.neck_guard import NeckGuardAvatar
-            _n = _json_n.loads(_neck_meta.read_text(encoding="utf-8"))
-            avatar = NeckGuardAvatar(avatar, _n["neck_ring"],
-                                     margin=float(_n["margin"]),
-                                     band=float(_n["band"]),
-                                     radius=float(_n["radius"]),
-                                     scale_cap=float(_n.get("scale_cap", 0.0)),
-                                     opacity_cap=float(_n.get("opacity_cap", 0.0)),
-                                     cap_height=float(_n.get("cap_height", 0.06)),
-                                     fade=bool(_n.get("fade", True)))
-
-        # 焊接模型：模型目录有 welded_meta.json 时，逐帧用一张连续网格
-        self._welded = None
-        wmeta = model_ply.parent / "welded_meta.json"
-        if wmeta.is_file():
-            import json as _json
-            from ..data.welded_mesh import load as _load_welded
-            _w = _json.loads(wmeta.read_text(encoding="utf-8"))
-            self._welded = _load_welded(_w["welded"]).to(self.device)
-            self._owned = bool(_w.get("ownership", False))
-            self._owned_band = float(_w.get("ownership_band", 10.0))
-            self._head_faces = int(self._welded.meta.get("n_head_faces", 0))
-            _tex_name = _w.get("torso_texture")
-            if _tex_name:
-                import numpy as _np
-                from ..core.anchor_texture import TorsoTexAvatar
-                _tp = model_ply.parent / "torso_tex.npz"
-                if not _tp.is_file():
-                    _tp = Path(_tex_name)
-                _tz = _np.load(_tp)
-                _tex = torch.from_numpy(_tz["tex"]).float().to(self.device)[None]
-                _uv = torch.from_numpy(_tz["uv"]).float().to(self.device)
-                _hb = avatar.binding_face_id < int(_tz["head_faces"])
-                avatar = TorsoTexAvatar(avatar, _tex, _uv, _hb)
-            from ..data.welded_mesh import WeldedAvatar
-            avatar = WeldedAvatar(
-                avatar, self._welded,
-                head_cut=bool(_w.get("head_cut", True)),
-                head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
-                head_band=float(_w.get("head_band", 0.03)),
-                body_color_kb=int(_w.get("body_color_kb", 0)),
-                body_slice=tuple(_w.get("body_slice", (126, 129))))
 
         # 旧的几何初始化产物训练时用前表面门控；GUI 渲染保持一致。
         self._frontface = model_ply.parent.name.startswith(
@@ -674,13 +625,8 @@ class Session:
                       height=self.scene.height).to(self.device)
 
     def _mesh_from_head(self, mesh):
-        """头/牙齿 `[1,V,3]` → Mesh；焊接模型逐帧构建整张网格。"""
-        if self._welded is not None:
-            return Mesh(verts=self._welded.build_frame(mesh),
-                        faces=self._welded.faces, uvs=self._welded.uvs,
-                        uv_faces=self._welded.uv_faces)
-        return Mesh(verts=mesh, faces=self.scene.faces, uvs=self.scene.uvs,
-                    uv_faces=self.scene.uv_faces)
+        """头/牙齿 `[1,V,3]` → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
+
 
     def render(self) -> tuple[torch.Tensor, "torch.Tensor | None", dict]:
         """按当前参数渲染一帧。
@@ -720,16 +666,9 @@ class Session:
         # 相机与缩放系数可能在运行期改过
         self._rasterizer.scaling_modifier = self.params.scaling_modifier
         cam = self._view_camera(mesh)
-        if self._owned and not getattr(self, "_frontface", False):
-            from ..core.ownership import render_owned
-            gs = self.avatar.deform(m, blend_weight)
-            out = render_owned(gs, self.avatar.binding_face_id < self._head_faces,
-                               m.verts, self._welded, cam, bg,
-                               self._rasterizer, band=self._owned_band)
-        else:
-            out = render_frame(self.avatar, self._rasterizer, m, blend_weight,
-                               cam, bg, timings=timings, sync=True,
-                               frontface=bool(getattr(self, "_frontface", False)))
+        out = render_frame(self.avatar, self._rasterizer, m, blend_weight,
+                           cam, bg, timings=timings, sync=True,
+                           frontface=bool(getattr(self, "_frontface", False)))
 
         rgb = (out.color[0].clamp(0, 1).permute(1, 2, 0) * 255).byte().cpu()
 

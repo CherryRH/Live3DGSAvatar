@@ -4,7 +4,6 @@
 #
 # 用法：
 #   bash train_rgb.sh --subject bala          # work_name 默认 rgb
-#   bash train_rgb.sh --subject user1 --neck-guard   # 纯头层在颈根收住
 #   bash train_rgb.sh --subject bala -- --iterations 30000
 #
 # 与 train_base.sh 的差别（有意为之）：
@@ -25,7 +24,6 @@ SUBJECT=""
 WORK="rgb"
 FORCE=0
 RUN_EVAL=1
-NECK_GUARD=()
 PASSTHRU=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,8 +32,6 @@ while [[ $# -gt 0 ]]; do
     --work-name) WORK="${2:-}"; shift 2 ;;
     --force)     FORCE=1; shift ;;
     --no-eval)   RUN_EVAL=0; shift ;;
-    --neck-guard)    NECK_GUARD=(--neck-guard); shift ;;
-    --no-neck-guard) NECK_GUARD=(--no-neck-guard); shift ;;
     --) shift; PASSTHRU=("$@"); break ;;
     *) echo "[error] 未知参数：$1" >&2; exit 2 ;;
   esac
@@ -54,7 +50,6 @@ info "RGBAvatar 基线：$SUBJECT/$WORK（各向同性球、L1+SSIM 0.1、黑底
   --model-config "$MODEL_CFG" \
   --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" --nv-hole-weight 0 \
-  "${NECK_GUARD[@]}" \
   $( (( FORCE )) && echo "--force" ) "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"

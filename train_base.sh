@@ -10,7 +10,6 @@
 # 用法：
 #   bash train_base.sh --subject biden                 # work-name 默认 base
 #   bash train_base.sh --subject biden --force
-#   bash train_base.sh --subject user1 --neck-guard      # 纯头层在颈根收住
 #   bash train_base.sh --subject biden -- --iterations 8000
 #
 # 产物：models/<对象>/base/
@@ -27,7 +26,6 @@ SUBJECT=""
 WORK="base"
 FORCE=0
 RUN_EVAL=1
-NECK_GUARD=()
 EXTRA=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -35,8 +33,6 @@ while [[ $# -gt 0 ]]; do
     --work-name) WORK="${2:-}"; shift 2 ;;
     --force)     FORCE=1; shift ;;
     --no-eval)   RUN_EVAL=0; shift ;;
-    --neck-guard)    NECK_GUARD=(--neck-guard); shift ;;
-    --no-neck-guard) NECK_GUARD=(--no-neck-guard); shift ;;
     -h|--help)   usage ;;
     --)          shift; EXTRA=("$@"); break ;;
     *)           echo "[error] 未知参数：$1" >&2; exit 2 ;;
@@ -54,7 +50,6 @@ echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（各向同性、xyz lr 默认
   --model-config "$MODEL_CFG" \
   --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" \
-  "${NECK_GUARD[@]}" \
   $( (( FORCE )) && echo "--force" ) "${EXTRA[@]}"
 
 echo "[base] 完成：models/$SUBJECT/$WORK"

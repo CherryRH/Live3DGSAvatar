@@ -1,0 +1,217 @@
+"""训练参数解析：唯一落点、优先级、阶段约束。不需要 GPU。"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pytest
+
+from live3dgsavatar.config import Config
+from live3dgsavatar.pipeline import build_settings
+from live3dgsavatar.pipeline.settings import REPO_ROOT
+
+
+def _args(**kw) -> argparse.Namespace:
+    """只带解析器会产出的字段（其余保持 None/默认）。"""
+    base = dict(
+        subject="bala", work_name="base", iterations=None, batch_size=None,
+        blend_start=None, mask_weight=None, ssim_weight=None, lpips_weight=None,
+        lpips_from=None, random_bg=False, train_split=None, test_ratio=None,
+        eval_every=None, save_every=None, patience=None, min_delta=None,
+        prefetch_workers=None, early_metric=None, eval_frames=None,
+        early_stop_after=None, seed=0, model_config=None, stage=None,
+        surface_spill_weight=None, surface_margin=None, surface_every=None,
+        surface_point_weight=None, surface_normal_weight=None,
+        surface_scale_weight=None, surface_size_weight=None,
+        surface_iso_weight=None, surface_max_scale=None,
+        surface_outside_weight=None, surface_bg_weight=None,
+        alpha_weight=None, repair_dir=None, repair_schedule=None,
+        repair_final_weight=None, repair_per_batch=None, angle_weight=0.0,
+        freeze_xyz=False, densify=False, densify_every=None, densify_count=None,
+        densify_max=None, densify_prune_opacity=None, densify_split_mode=None,
+        densify_split_jitter=None, hard_xyz_lr=None, hard_offset_cap=None,
+        resume_hard=False, init_ply=None, lr_scale=1.0, force=False,
+        nv_every=None, nv_hole_weight=None, nv_spill_weight=None,
+        nv_spill_margin=None, nv_alpha_min=None, nv_alpha_max=None,
+        nv_min_px=None, nv_frames=None, nv_yaws=None, regions=None,
+        region_masks=None, region_band_px=None, no_spill=False,
+        output_dir=None, promote_name=None, dry_run=False,
+    )
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def _cfg(tmp_path: Path, **overrides) -> Config:
+    data = {
+        "paths": {"data_root": str(tmp_path), "models_dir": str(tmp_path / "models"),
+                  "output_dir": str(tmp_path / "output")},
+        "train": {"pipeline": {"iterations": 20000, "batch_size": 8,
+                               "blend_start": 0, "test_ratio": 0.3}},
+        "regions": {"enabled": False, "band_px": 20.0,
+                    "loss": {"head": 1.0, "collar": 0.8, "torso": 0.6,
+                             "ssim": "head"}},
+    }
+    data.update(overrides)
+    return Config(data)
+
+
+def test_cli_wins_over_config(tmp_path) -> None:
+    s = build_settings(_args(iterations=1234, batch_size=2),
+                       _cfg(tmp_path))
+    assert s.iterations == 1234 and s.batch_size == 2
+
+
+def test_config_wins_over_fallback(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.iterations == 20000 and s.batch_size == 8
+
+
+def test_stage_defaults_to_base_and_checks_value(tmp_path) -> None:
+    assert build_settings(_args(), _cfg(tmp_path)).stage == "base"
+    with pytest.raises(SystemExit):
+        build_settings(_args(stage="nope"), _cfg(tmp_path))
+
+
+def test_hard_surface_zeroes_other_stage_losses(tmp_path) -> None:
+    s = build_settings(_args(stage="hard_surface", surface_spill_weight=0.3,
+                             nv_spill_weight=0.5, nv_every=4),
+                       _cfg(tmp_path))
+    assert s.surface_spill == pytest.approx(0.3)
+    # 新视角项在几何初始化阶段必须清零
+    assert s.nv_spill == 0.0 and s.nv_hole == 0.0
+    assert not s.nv_enabled
+
+
+def test_base_zeroes_surface_terms(tmp_path) -> None:
+    s = build_settings(_args(surface_spill_weight=0.3, nv_every=4,
+                             nv_spill_weight=0.2), _cfg(tmp_path))
+    assert s.surface_spill == 0.0 and s.surface_point == 0.0
+    assert s.nv_enabled  # base 阶段新视角照常
+
+
+def test_no_spill_flag_zeroes_nv_spill(tmp_path) -> None:
+    s = build_settings(_args(nv_every=4, nv_spill_weight=0.2, no_spill=True),
+                       _cfg(tmp_path))
+    assert s.nv_spill == 0.0 and not s.nv_enabled
+
+
+def test_lr_scale_must_be_positive(tmp_path) -> None:
+    with pytest.raises(SystemExit):
+        build_settings(_args(lr_scale=0.0), _cfg(tmp_path))
+
+
+def test_missing_subject_or_work_raises(tmp_path) -> None:
+    with pytest.raises(SystemExit):
+        build_settings(_args(subject=""), _cfg(tmp_path, subject=""))
+
+
+def test_regions_disabled_by_default(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert not s.regions.enabled and s.regions.path is None
+
+
+def test_regions_path_from_dataset(tmp_path) -> None:
+    s = build_settings(_args(regions=True),
+                       _cfg(tmp_path, regions={"enabled": False, "band_px": 24.0,
+                                               "loss": {}}))
+    assert s.regions.enabled
+    assert s.regions.path == tmp_path / "bala" / "region_masks.npz"
+    assert s.regions.band_px == pytest.approx(24.0)
+    # loss 缺键时用兜底
+    assert s.regions.loss == (1.0, 0.8, 0.6)
+
+
+def test_region_band_px_flag_overrides_config(tmp_path) -> None:
+    s = build_settings(_args(regions=True, region_band_px=8.0),
+                       _cfg(tmp_path, regions={"enabled": True, "band_px": 20.0,
+                                               "loss": {}}))
+    assert s.regions.band_px == pytest.approx(8.0)
+
+
+def test_early_stop_after_follows_stage(tmp_path) -> None:
+    cfg = _cfg(tmp_path)
+    base = build_settings(_args(), cfg)
+    assert base.early_stop_after == 1000          # blend_start(0) + 1000
+    explicit = build_settings(_args(early_stop_after=7), cfg)
+    assert explicit.early_stop_after == 7
+
+
+def test_model_config_falls_back_to_repo_template(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.model_cfg == REPO_ROOT / "configs" / "model.yaml"
+
+
+def test_out_dir_and_target_name(tmp_path) -> None:
+    s = build_settings(_args(promote_name="v2"), _cfg(tmp_path))
+    assert s.out_dir == tmp_path / "output" / "train" / "bala" / "base"
+    assert s.target_name == "v2"
+
+
+# ------------------------------------------------- MixedHardSource（可离线测） --
+
+def test_mixed_source_splits_real_and_repair() -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    from live3dgsavatar.pipeline.sources import MixedHardSource
+
+    n, size = 8, 4
+
+    def _batch(k):
+        return SimpleNamespace(
+            mesh=torch.zeros(k, 4, 3), blend_weight=torch.zeros(k, 129),
+            image=torch.zeros(k, 3, size, size),
+            mask=torch.ones(k, 1, size, size, dtype=torch.bool),
+            indices=torch.arange(k), K=torch.eye(3).unsqueeze(0).repeat(k, 1, 1),
+            w2c=torch.eye(4).unsqueeze(0).repeat(k, 1, 1),
+            surface=torch.zeros(k, 1, size, size))  # 4D: [B,1,H,W]
+
+    class _Real:
+        def random_batch(self, k):
+            return _batch(k)
+
+        def __len__(self):
+            return 100
+
+        def iter_batches(self, k):
+            yield _batch(k)
+
+        def random_indices(self, k):
+            return list(range(k))
+
+        def set_sample_weights(self, w):
+            self._w = w
+
+    repair = [_batch(1) for _ in range(5)]
+    src = MixedHardSource(
+        _Real(), repair, {i: torch.zeros(size, size) for i in range(n)},  # [H,W]
+        K_data=torch.eye(3), w2c_data=torch.eye(4),
+        repair_per_batch=2, schedule="none")
+    batch = src.random_batch(n)
+    assert batch.mesh.shape[0] == n
+    assert batch.K.shape[0] == n and batch.w2c.shape[0] == n
+    assert batch.surface is not None and batch.surface.shape[0] == n
+    assert list(batch.indices[-2:]) == [0, 0]        # 两个修复帧
+
+
+def test_mixed_source_ratio_schedule_decays_without_zero() -> None:
+    from live3dgsavatar.pipeline.sources import MixedHardSource
+
+    src = MixedHardSource(None, [None] * 8, {}, None, None,
+                          repair_per_batch=2, schedule="ratio",
+                          total_steps=10)
+    assert src._repair_count(8) == 2      # 前段：满配额
+    src._step = 9
+    assert src._repair_count(8) == 1      # 后段：减半，但不清零
+
+
+def test_mixed_source_linear_anneals_sample_weight() -> None:
+    from live3dgsavatar.pipeline.sources import MixedHardSource
+
+    src = MixedHardSource(None, [None], {}, None, None,
+                          schedule="linear", total_steps=10, final_weight=0.2)
+    assert src._repair_weight() == pytest.approx(1.0)
+    src._step = 10
+    assert src._repair_weight() == pytest.approx(0.2)

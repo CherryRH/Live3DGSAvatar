@@ -154,9 +154,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="跳过 LPIPS（首次使用需下载 AlexNet 权重）")
     p.add_argument("--profile", action="store_true",
                    help="额外输出 deform / 光栅化分阶段耗时（诊断用）")
-    p.add_argument("--region", choices=("auto", "full", "head"), default="auto",
-                   help="指标统计区域：auto=有 neck_guard.json 时只算颈根以上；"
-                        "full=全图 mask；head=强制颈根以上")
     p.add_argument("--regions", dest="regions", action="store_true",
                    default=None,
                    help="额外计算分区域指标（头/颈带/躯干，区别于 --region）；"
@@ -349,12 +346,6 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "metric_version": METRIC_VERSION,
         "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
         "region": region,
-        "neck_offsets_px": {
-            m["work_name"]: _neck_offset(Path(m["model_path"]))
-            for m in models},
-        "neck_guard": {
-            m["work_name"]: _neck_meta(Path(m["model_path"]))
-            for m in models},
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -379,32 +370,15 @@ from live3dgsavatar.evaluation.protocol import (  # noqa: E402
 
 # ------------------------------------------------------------- 渲染 --
 
-#: 当前评测模型的焊接网格（由 `_render_model` 从模型目录的 welded_meta.json 设置）
-_WELDED = None
-_OWNED = False
-_OWNED_BAND = 10.0
-_HEAD_FACES = 0
-
-
 def _mesh_from_head(scene, verts):
-    """头/牙齿顶点 → Mesh；焊接模型时逐帧构建整张网格。"""
+    """头/牙齿顶点 → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
     from live3dgsavatar.core.types import Mesh
-    if _WELDED is not None:
-        return Mesh(verts=_WELDED.build_frame(verts), faces=_WELDED.faces,
-                    uvs=_WELDED.uvs, uv_faces=_WELDED.uv_faces)
     return Mesh(verts=verts, faces=scene.faces, uvs=scene.uvs,
                 uv_faces=scene.uv_faces)
 
 
 def _faces(scene):
-    return _WELDED.faces if _WELDED is not None else scene.faces
-
-
-def _owned_render(avatar, gs, mesh, cam, bg, rasterizer):
-    from live3dgsavatar.core.ownership import render_owned
-    return render_owned(gs, avatar.binding_face_id < _HEAD_FACES,
-                        mesh.verts, _WELDED, cam, bg, rasterizer,
-                        band=_OWNED_BAND)
+    return scene.faces
 
 
 def _frontal_frame(scene, frames: list[int]) -> int:
@@ -455,15 +429,9 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         turned = driver.turn(base, yaw, 0.0)
         mesh = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
         with torch.no_grad():
-            if _OWNED:
-                gs = avatar.deform(mesh, turned.weight.unsqueeze(0).cuda())
-                res = _owned_render(avatar, gs, mesh, camera,
-                                    torch.zeros(1, 3, 1, 1, device="cuda"),
-                                    avatar_rasterizer[0])
-            else:
-                res = render_frame(avatar, avatar_rasterizer[0], mesh,
-                                   turned.weight.unsqueeze(0).cuda(), camera,
-                                   torch.zeros(1, 3, 1, 1, device="cuda"))
+            res = render_frame(avatar, avatar_rasterizer[0], mesh,
+                               turned.weight.unsqueeze(0).cuda(), camera,
+                               torch.zeros(1, 3, 1, 1, device="cuda"))
             ids = face_id_map(turned.mesh.unsqueeze(0).cuda(), _faces(scene),
                               camera, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
@@ -498,9 +466,7 @@ avatar_rasterizer: list = [None]
 
 def render_core(args, scene, frames: list[int], out_dir: Path,
                 share_dir: Path | None = None, *, ply: Path | None = None,
-                draw_angle: bool = True, neck_offset: float = 0.0,
-                neck_center_frac: float = 1.0,
-                neck_center_feather_px: float = 0.0):
+                draw_angle: bool = True):
     """用本项目 `core/` 渲染一个模型。
 
     Args:
@@ -538,55 +504,6 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                            mlp_hidden=tuple(args.mlp_hidden),
                            use_weight_proj=args.use_weight_proj)
         avatar = load_ply(ply, config=cfg, device="cuda")
-    _neck_meta = ply.parent / "neck_guard.json"
-    if _neck_meta.is_file():
-        import json as _json2
-        from live3dgsavatar.core.neck_guard import NeckGuardAvatar
-        _n = _json2.loads(_neck_meta.read_text(encoding="utf-8"))
-        avatar = NeckGuardAvatar(avatar, _n["neck_ring"],
-                                 margin=float(_n["margin"]),
-                                 band=float(_n["band"]),
-                                 radius=float(_n["radius"]),
-                                 scale_cap=float(_n.get("scale_cap", 0.0)),
-                                 opacity_cap=float(_n.get("opacity_cap", 0.0)),
-                                 cap_height=float(_n.get("cap_height", 0.06)),
-                                 fade=bool(_n.get("fade", True)))
-        print(f"  颈根保护: {len(_n['neck_ring'])} 点")
-    global _WELDED
-    _WELDED = None
-    wmeta = ply.parent / "welded_meta.json"
-    if wmeta.is_file():
-        import json as _json
-        from live3dgsavatar.data.welded_mesh import load as _load_welded
-        _w = _json.loads(wmeta.read_text(encoding="utf-8"))
-        _WELDED = _load_welded(_w["welded"]).to("cuda")
-        _tex_name = _w.get("torso_texture")
-        if _tex_name:
-            import numpy as _np
-            from live3dgsavatar.core.anchor_texture import TorsoTexAvatar
-            _tp = Path(ply).parent / "torso_tex.npz"
-            if not _tp.is_file():
-                _tp = Path(_tex_name)
-            _tz = _np.load(_tp)
-            _tex = torch.from_numpy(_tz["tex"]).float().cuda()[None]
-            _uv = torch.from_numpy(_tz["uv"]).float().cuda()
-            _hb = avatar.binding_face_id < int(_tz["head_faces"])
-            avatar = TorsoTexAvatar(avatar, _tex, _uv, _hb)
-        global _OWNED, _OWNED_BAND, _HEAD_FACES
-        _OWNED = bool(_w.get("ownership", False))
-        _OWNED_BAND = float(_w.get("ownership_band", 10.0))
-        _HEAD_FACES = int(_WELDED.meta.get("n_head_faces", 0))
-        from live3dgsavatar.data.welded_mesh import WeldedAvatar
-        avatar = WeldedAvatar(
-            avatar, _WELDED,
-            head_cut=bool(_w.get("head_cut", True)),
-            head_cut_margin=float(_w.get("head_cut_margin", 0.02)),
-            head_band=float(_w.get("head_band", 0.03)),
-            body_color_kb=int(_w.get("body_color_kb", 0)),
-            body_slice=tuple(_w.get("body_slice", (126, 129))))
-        print(f"  焊接  : {_w['welded']}  {_WELDED.num_verts} 顶点 / "
-              f"{_WELDED.num_faces} 面  "
-              f"头域切 {float(_w.get('head_cut_margin', 0.02))*100:.1f} cm")
     print(f"  结构  : tex {avatar.config.tex_size}  D {avatar.config.num_basis_in}  "
           f"K {avatar.config.num_basis_blend}  "
           f"hidden {avatar.config.mlp_hidden}  "
@@ -617,10 +534,6 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                 gs = frontface_gaussians(gs, camera, mesh,
                                          avatar.binding_face_id)
                 out = render_gaussians(gs, rasterizer, camera, bg)
-        elif _OWNED:
-            with torch.no_grad():
-                gs = avatar.deform(mesh, weight)
-                out = _owned_render(avatar, gs, mesh, camera, bg, rasterizer)
         else:
             out = render_frame(avatar, rasterizer, mesh, weight, camera, bg,
                                timings=timings if args.profile else None,
@@ -711,10 +624,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                 else _frontal_frame(scene, frames))
         args._showcase_frame_used = base
         showcase = render_showcase(args, scene, avatar, rasterizer, bg, base,
-                                   draw_angle=draw_angle,
-                                   neck_offset=neck_offset,
-                                   neck_center_frac=neck_center_frac,
-                                   neck_center_feather_px=neck_center_feather_px)
+                                   draw_angle=draw_angle)
     return images, perf, showcase
 
 
@@ -746,16 +656,14 @@ def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
 
 def render_showcase(args, scene, avatar, rasterizer, bg,
                     frame_idx: int, *, draw_angle: bool = True,
-                    neck_offset: float = 0.0,
-                    neck_center_frac: float = 1.0,
-                    neck_center_feather_px: float = 0.0) -> np.ndarray:
+                    ) -> np.ndarray:
     """固定 10 个视角的 2x5 展示拼图（GT + 9 个 yaw）。
 
     第一排：GT、-15、-30、-45、-60
     第二排：0、+15、+30、+45、+60（上下按绝对值对齐）
     只渲染 9 张，不生成视频。
 
-    `neck_offset` / `neck_center_frac` / `neck_center_feather_px` 用于
+    旧版参数用于
     GT 头区 mask，必须与模型的 sidecar 一致。
     """
     import torch
@@ -812,19 +720,12 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
             from live3dgsavatar.core.render.frontface import frontface_gaussians
             draw_gs = frontface_gaussians(draw_gs, cam, mesh,
                                           avatar.binding_face_id)
-        if _OWNED and not getattr(args, "frontface", False):
-            out = _owned_render(avatar, draw_gs, mesh_use, cam, bg, rasterizer)
-        else:
-            out = render_gaussians(draw_gs, rasterizer, cam, bg)
+        out = render_gaussians(draw_gs, rasterizer, cam, bg)
         arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte()
         images.append(np.asarray(Image.fromarray(arr[0].cpu().numpy())))
 
     # GT 使用与评测相同的 alpha 合成背景，避免把采集白墙带进拼图。
     gt = load_gt(args, [frame_idx])
-    gt = _apply_neck_region(
-        gt, scene, args, offset_px=neck_offset,
-        center_frac=neck_center_frac,
-        center_feather_px=neck_center_feather_px)
     if gt is not None and frame_idx in gt:
         gt_rgb, _ = gt[frame_idx]
         gt_img = gt_rgb.astype(np.uint8)
@@ -925,71 +826,6 @@ def load_gt(args, frames: list[int], offset: int = 0):
             fg = arr[..., :3].min(axis=-1) < 250
             out[i] = (arr[..., :3], fg)
     return out or None
-
-
-def _neck_meta(ply: Path) -> dict:
-    """模型目录 sidecar 的边界参数；无 sidecar 时用旧行为（整条边界）。"""
-    meta = Path(ply).parent / "neck_guard.json"
-    out = {"edge_offset_px": 0.0, "edge_center_frac": 1.0,
-           "edge_center_feather_px": 0.0}
-    if not meta.is_file():
-        return out
-    try:
-        import json
-        raw = json.loads(meta.read_text(encoding="utf-8"))
-        for key in out:
-            if key in raw:
-                out[key] = float(raw[key])
-    except (OSError, ValueError, TypeError):
-        pass
-    return out
-
-
-def _neck_offset(ply: Path) -> float:
-    """模型目录 sidecar 里的训练边界偏移（像素）；无 sidecar 时为 0。"""
-    return float(_neck_meta(ply)["edge_offset_px"])
-
-
-def _apply_neck_region(gt: dict, scene, args, *,
-                       offset_px: float = 0.0,
-                       center_frac: float = 1.0,
-                       center_feather_px: float = 0.0) -> dict:
-    """把 GT 的 mask 再限制到 FLAME 颈根边界以上（纯头层口径）。
-
-    三个边界参数必须与训练时 `neck_guard` 一致：训练 PSNR 只在
-    “边界 + offset”以上统计。旧实现固定 offset=0，导致训练 >30 dB、
-    render_test <11 dB 的假差异。
-    """
-    if not gt or not getattr(args, "_use_neck_region", False):
-        return gt
-    import torch
-
-    from live3dgsavatar.core.neck_guard import (find_neck_ring,
-                                                neck_edge_boundary)
-
-    idx = sorted(gt)
-    verts = scene.frames_tensor(idx, device="cpu")
-    ring = find_neck_ring(scene.faces.cpu(), verts[:1])
-    ring_t = torch.as_tensor(ring, dtype=torch.long)
-    R = scene.R.detach().cpu()
-    T = scene.T.detach().cpu()
-    K = scene.K.detach().cpu() if torch.is_tensor(scene.K) else scene.K
-    out = {}
-    H, W = scene.height, scene.width
-    ys = torch.arange(H).view(H, 1)
-    for k, i in enumerate(idx):
-        rv = verts[k:k + 1, ring_t]
-        x = (R @ rv[0].T).T + T
-        p = (K @ x.T).T
-        uv = (p[:, :2] / p[:, 2:3])[None]
-        bnd = neck_edge_boundary(
-            uv, H, W, offset_px=float(offset_px),
-            center_frac=float(center_frac),
-            center_feather_px=float(center_feather_px))[0]
-        keep = (ys <= bnd.view(1, W)).numpy()
-        rgb, mask = gt[i]
-        out[i] = (rgb, mask & keep)
-    return out
 
 
 def _evaluate_images(images: dict[int, np.ndarray], gt, args,
@@ -1102,15 +938,6 @@ def main() -> int:
     if stale:
         print(f"  清理旧产物：{stale} 张", flush=True)
 
-    # 指标区域：纯头层模型有 neck_guard.json 时默认只算颈根以上，
-    # 与训练验证/选模口径一致；否则全图 mask。
-    if args.region == "auto":
-        args._use_neck_region = any(
-            (Path(p).parent / "neck_guard.json").is_file()
-            for p in getattr(args, "plies", []))
-    else:
-        args._use_neck_region = (args.region == "head")
-
     # 逐个模型渲染。一次只把一套模型放上 GPU，渲染完释放显存；
     # 图像留在内存里，后面统一做指标、拼视频。
     models: list[dict] = []
@@ -1122,13 +949,9 @@ def main() -> int:
             model_share = (images_root / name) if args._multi else images_root
             model_share.mkdir(parents=True, exist_ok=True)
         draw_angle = not args._multi
-        _meta = _neck_meta(args.plies[k])
         model_images, model_perf, model_showcase = render_core(
             args, scene, indices, out_root, model_share,
-            ply=args.plies[k], draw_angle=draw_angle,
-            neck_offset=float(_meta["edge_offset_px"]),
-            neck_center_frac=float(_meta["edge_center_frac"]),
-            neck_center_feather_px=float(_meta["edge_center_feather_px"]))
+            ply=args.plies[k], draw_angle=draw_angle)
         models.append({
             "work_name": name,
             "model_path": str(args.plies[k]),
@@ -1153,6 +976,22 @@ def main() -> int:
         "model_path": m["model_path"],
         "model_config": m["model_config"],
     } for m in models]
+    region_masks = None
+    if bool(getattr(args, "_regions", False)):
+        try:
+            from live3dgsavatar.data.region_masks import RegionMasks
+            _data_dir = Path(getattr(args, "data_dir", "") or
+                             resolve_data_dir(cfg))
+            _rp = (Path(args.region_masks).expanduser() if args.region_masks
+                   else _data_dir / str(
+                       (cfg.get("regions", {}) or {}).get("file",
+                                                          "region_masks.npz")))
+            region_masks = RegionMasks.load(_rp)
+            print(f"  区域掩码：{_rp.name}（有效帧 "
+                  f"{region_masks.valid_ratio:.0%}）", flush=True)
+        except Exception as exc:                      # noqa: BLE001
+            print(f"      [warn] 区域掩码不可用，跳过分区指标："
+                  f"{type(exc).__name__}: {exc}", flush=True)
     params = {
         "command": shlex.join(sys.argv),
         "model_path": primary["model_path"],
@@ -1167,9 +1006,7 @@ def main() -> int:
         # 溯源：报告必须能落回具体 commit / 文件 / 口径版本（评审 A3/A4/C）
         "provenance": _provenance(
             models, background=args.background,
-            region=("neck-root head region"
-                    if getattr(args, "_use_neck_region", False)
-                    else "full image")),
+            region=("regions" if region_masks is not None else "full image")),
         # 评测口径：留出集同时用于选模型和报数，必须写明（评审 A1）
         "evaluation": {
             "test_split": f"last {args.test_ratio:.0%} (heldout)",
@@ -1226,22 +1063,6 @@ def main() -> int:
 
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
           flush=True)
-    region_masks = None
-    if bool(getattr(args, "_regions", False)):
-        try:
-            from live3dgsavatar.data.region_masks import RegionMasks
-            _data_dir = Path(getattr(args, "data_dir", "") or
-                             resolve_data_dir(cfg))
-            _rp = (Path(args.region_masks).expanduser() if args.region_masks
-                   else _data_dir / str(
-                       (cfg.get("regions", {}) or {}).get("file",
-                                                          "region_masks.npz")))
-            region_masks = RegionMasks.load(_rp)
-            print(f"  区域掩码：{_rp.name}（有效帧 "
-                  f"{region_masks.valid_ratio:.0%}）", flush=True)
-        except Exception as exc:                      # noqa: BLE001
-            print(f"      [warn] 区域掩码不可用，跳过分区指标："
-                  f"{type(exc).__name__}: {exc}", flush=True)
     gt = load_gt(args, indices)
     if gt is None:
         print("      [warn] 找不到数据集原图，改做无真值统计", flush=True)
@@ -1249,13 +1070,7 @@ def main() -> int:
         print(f"  原图就绪：{len(gt)} 张", flush=True)
 
     for m in models:
-        _meta = _neck_meta(Path(m["model_path"]))
-        _gt_model = _apply_neck_region(
-            gt, scene, args,
-            offset_px=float(_meta["edge_offset_px"]),
-            center_frac=float(_meta["edge_center_frac"]),
-            center_feather_px=float(_meta["edge_center_feather_px"]))
-        quality, per_frame = _evaluate_images(m["images"], _gt_model, args,
+        quality, per_frame = _evaluate_images(m["images"], gt, args,
                                               region_masks=region_masks)
         if quality is not None:
             quality["haze"] = {"median": m["perf"].get("haze")}

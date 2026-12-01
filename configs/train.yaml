@@ -59,25 +59,6 @@ train:
     #   的半透明溢出（薄雾）；实色头发不罚。已验证 weight 0.05。
     # - hole：只在"表面 ∩ 数据支持过的面"上罚 alpha<0.5。未采纳：会显著增加
     #   碎裂（spike +15%），保持 0。
-    # 纯头层颈根保护（可装配；默认关闭）
-    # 只影响颈根附近：loss 忽略颈下；颈下 alpha 额外压到 0，避免头侧高斯
-    # 向下 splat 出衣服。参数全部在这里固化，CLI 可覆盖。
-    neck_guard:
-      enabled: false
-      margin: 0.02          # 颈线下多少米开始淡出
-      band: 0.03            # 淡出带宽度（米）
-      radius: 0.12          # 只作用于颈根中心横向半径内的高斯
-      # loss mask 直接用**网格颈根边界环**的屏幕投影（逐列下边界），
-      # 不再用"颈根中心 + 偏移"另造一条颈线。
-      edge_offset_px: 0.0   # 边界整体下移像素（正=保留更多领口）
-      edge_feather_px: 0.0  # 边界处 loss 权重的羽化宽度（0=硬切）
-      fade: false           # 只做 mask；true 才在颈根以下淡出 opacity
-      spill_weight: 0.1     # 颈下 alpha→0 的 loss 权重（0.1 为 user1 最佳）
-      spill_band_px: 32     # 颈下多少像素内压 alpha（0=整幅）
-      scale_cap: 0.0        # 颈根局部 scale 上限（米，0=关闭；实验值 0.004 会伤头部）
-      opacity_cap: 0.0      # 颈根局部 opacity 上限（0=关闭）
-      cap_height: 0.06      # 局部 cap 的纵向半高（米）
-
     novel_view:
       every: 4
       spill_weight: 0.05
