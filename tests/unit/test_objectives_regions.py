@@ -94,3 +94,50 @@ def test_region_ssim_all_runs() -> None:
     total, parts = obj(pred=pred, target=target, mask=mask, regions=w)
     assert torch.isfinite(total)
     assert "ssim" in parts
+
+
+# ------------------------------------------------------- 训练循环集成（CPU） --
+
+def test_trainer_passes_batch_regions_into_objective() -> None:
+    """Batch.regions 必须真的走到 Objective（否则区域损失是死代码）。"""
+    from types import SimpleNamespace
+
+    from live3dgsavatar.training.objectives import Objective
+    from live3dgsavatar.training.plans import ParameterPlan
+    from live3dgsavatar.training.trainer import Trainer
+
+    h, w = 8, 8
+    regions = weights_from_rows(torch.full((2, w), 4.0), h, w, band_px=2.0)
+    color = torch.nn.Parameter(torch.zeros(1, 3, 1, 1))
+    target = torch.ones(2, 3, h, w)
+
+    class _Src:
+        def random_batch(self, n):
+            return SimpleNamespace(
+                mesh=torch.zeros(n, 4, 3),
+                blend_weight=torch.zeros(n, 129),
+                image=target,
+                mask=torch.ones(n, 1, h, w, dtype=torch.bool),
+                regions=regions,
+            )
+
+        def iter_batches(self, batch_size, shuffle=False):
+            yield self.random_batch(batch_size)
+
+        def __len__(self):
+            return 10
+
+    def render_fn(mesh, weight, batch, it):
+        return SimpleNamespace(
+            color=color.expand(batch.image.shape[0], 3, h, w),
+            alpha=torch.ones(batch.image.shape[0], 1, h, w))
+
+    obj = Objective(l1=1.0, ssim=0.0, region_l1=(1.0, 0.0, 1.0))
+    trainer = Trainer(source=_Src(), plan=ParameterPlan.appearance_only(
+        with_opacity=False), objective=obj, render_fn=render_fn,
+        params={"f_dc": color}, iterations=1, batch_size=2, device="cpu")
+    report = trainer.run()
+    assert "l1_head" in report.last_parts
+    assert "l1_torso" in report.last_parts
+    # 颜色应当被推动（说明梯度确实回传了）
+    assert float(color.detach().abs().sum()) > 0.0
