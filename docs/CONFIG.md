@@ -25,7 +25,7 @@ python scripts/show_recipe.py --name avatar --shell
 | `configs/train.yaml` | 三入口共用的训练参数 |
 | `configs/regions.yaml` | 头/颈带/躯干的接缝、区域损失权重、分层合成（**唯一一份**） |
 | `configs/model.yaml` | 模型结构参考值 |
-| `configs/torso.yaml` | 肩/胸网格参数（仅 `build_welded_mesh.py` 生成资产用） |
+| `configs/torso.yaml` | 躯干模板网格参数（`build_torso.py` 用） |
 | `configs/local.example.yaml` | 本机配置模板（入库） |
 | `configs/local.yaml` | 本机覆盖，不提交（缺省回退模板） |
 | `configs/train_<配方>.yaml` | `rgb` / `base` / `avatar` 各自的配方参数 |
@@ -124,23 +124,6 @@ LIVE3DGS_OUTPUT_DIR
 | `split_hole_weight` | `0.0` | 选点权重（缺口 vs 颜色残差） |
 | `split_pattern` / `split_mode` / `split_scale` | `random` / `copy` / `0.7` | 分裂方向/方式/尺度 |
 
-### 颈根保护 `train.pipeline.neck_guard`（纯头层）
-
-默认关闭；user1 等纯头层训练用 `--neck-guard` 显式打开。边界直接取 FLAME
-网格的颈根环投影，不另找颈线。
-
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `enabled` | `false` | 是否默认启用；命令行 `--neck-guard` / `--no-neck-guard` 覆盖 |
-| `edge_offset_px` / `edge_feather_px` | `0` / `0` | 颈根边界下移 / loss 权重羽化（像素） |
-| `edge_center_frac` / `edge_center_feather_px` | `1.0` / `0` | 只对颈环中心带应用 offset（1=整条边界）；带边缘横向羽化 |
-| `fade` | `false` | `true` 才在颈根以下淡出 opacity；否则只做 loss mask |
-| `spill_weight` / `spill_band_px` | `0.1` / `32` | 边界以下 alpha→0 的权重和像素带 |
-| `scale_cap` / `opacity_cap` / `cap_height` | `0` / `0` / `0.06` | 颈根局部 cap；默认关（实验负结果） |
-| `margin` / `band` / `radius` | `0.02` / `0.03` / `0.12` | 仅 `fade: true` 时使用的 3D 淡出参数 |
-
-三个训练入口（`train_base/train_rgb/train_avatar`）都接受 `--neck-guard`。
-
 ### 区域划分 `regions`（`configs/regions.yaml`）
 
 带肩数据（有衣服/肩部）不再靠"切几何"处理：数据集只多一个
@@ -156,16 +139,13 @@ LIVE3DGS_OUTPUT_DIR
 | `gaussian_fade_m` | `0` | 逐高斯静态淡出高度（米），0 = 只靠逐像素权重 |
 | `loss.head/collar/torso` | `1.0 / 0.8 / 0.6` | 三块各自归一化后的相对权重（会归一化成和=1） |
 | `loss.ssim` | `head` | SSIM 用哪块：`head` / `all` / `none` |
-| `basis_support` | `null` | 基的区域支撑表（实验项，未接入主流程） |
+| `basis_support` | `null` | 基的区域支撑表（预留；当前未接入训练） |
 | `composite.mode` | `blend` | `blend`（加权混合）/ `over` |
 | `composite.clamp_alpha` | `true` | 必须开：否则过渡带出现发亮的环 |
 | `composite.align` | `none` | 带内颜色对齐：`none` / `gain_bias` |
 
 训练开关：`--regions` / `--no-regions`（覆盖 `enabled`）、`--region-masks <路径>`、
 `--region-band-px`。评测：`--regions` 会额外输出 `quality.regions`。
-
-⚠️ 不要和 `--neck-guard` 同时开：两者对"谁该画哪片像素"的语义冲突，见
-`docs/REGIONS.md` §6。
 
 ### 新视角监督 `train.pipeline.novel_view`
 
@@ -179,10 +159,10 @@ LIVE3DGS_OUTPUT_DIR
 | `frames` | `80` | 支持统计帧数 |
 | `yaws` | `±10…±50` | 候选角度 |
 
-## 6. torso.yaml（legacy 资产生成）
+## 6. torso.yaml（躯干模板）
 
-只给 `build_welded_mesh.py` 生成肩/胸模板用；训练不再读本文件。当前 `--body`
-的统一上半身网格使用 `flame2023_extended.pkl`，也不读它。
+只给 `scripts/build_torso.py` 生成独立躯干模板（`data/torso_template.obj`）
+用；训练不读本文件。躯干层尚未接入训练管线，这里是给它预留的网格参数。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -190,7 +170,7 @@ LIVE3DGS_OUTPUT_DIR
 | `shoulder_width` / `chest_width` | `0.215` / `0.215` | 肩 / 下缘半宽（米） |
 | `depth_front` / `depth_back` | `0.095` / `0.125` | 前后深度（米） |
 | `drop` | `0.42` | 向下延伸长度（米，覆盖衬衫下摆） |
-| `shoulder_at` | `0.10` | 在总深度哪个比例到达肩宽；0.40 时肩线在颈下 17 cm，肩部没有支撑 |
+| `shoulder_at` | `0.10` | 在总深度哪个比例到达肩宽 |
 | `profile` | `smooth` | 宽度过渡：`smooth` / `linear` |
 | `cap_bottom` | `false` | 底部是否封口（高斯渲染不需要） |
 

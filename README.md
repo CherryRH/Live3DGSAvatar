@@ -52,9 +52,8 @@ conda activate live3dgs
 
 ## 区域划分：头 / 颈带 / 躯干（带肩数据的标准做法）
 
-带肩/带衣服的数据（如 `user1`）不再靠"切几何"处理——历史工具
-（`prune_head_cloth.py` 等）按静止位置给高斯硬指派归属，会切到颈部皮肤、
-并让边界跳变。现在的做法是**只加掩码、不动数据**：
+带肩/带衣服的数据（如 `user1`）**只加掩码、不动数据**——按几何位置给高斯
+硬指派归属会切到颈部皮肤、并让边界跳变：
 
 ```bash
 python scripts/make_region_masks.py --subject user1   # 写 datasets/user1/region_masks.npz
@@ -68,23 +67,6 @@ bash eval.sh --subject user1 --work-name <版本> -- --regions   # 输出 qualit
 - 分层合成走 `core/render/composite.py` 的唯一实现（加权混合 + alpha 夹紧）。
 
 语义、限制与新数据集检查清单见 [`docs/REGIONS.md`](docs/REGIONS.md)。
-旧的 `--neck-guard` 与之语义冲突，不要同时开。
-
-## 肩部扩展（实验中，未收尾）
-
-目前保留的是**统一上半身网格**实验：`--body` 加载
-`data/shoulder_mesh/flame2023_extended.pkl`（头 5083 + 肩/胸），头和躯干共用
-一张 mesh、同一批高斯，不再生成 `body.npz`。默认仍是纯 FLAME 头层；只有
-`user1` 这类带肩部衣服的数据集需要加 `--body`：
-
-```bash
-# 统一上半身网格（实验）
-bash train_base.sh --subject user1 --work-name base_body --no-eval -- --body
-```
-
-旧的**分层躯干**（`body.npz` / `LayeredAvatar` / `train_body.py`）已移除；
-后续方向是把头和躯干分开训练，不再在头模型里拼独立体层。统一上半身网格
-（`--body`）仍保留为实验代码，详见 `docs/TRAINING.md` 第 11 节。
 
 ## 头转语义：整头旋转（与 RDF 一致）
 
@@ -97,9 +79,8 @@ RDF 的 `x` 分段是 `[exp100][global3][neck3][jaw3][eye_l3][eye_r3][trans3]`�
 - `blend_weight` 的头姿段仍是 `global @ neck` 的复合值，不拆分；
 - `live` 模式直接使用 RDF 返回的 `verts`，与离线数据集同语义。
 
-不做蒙皮是因为后续要把头/躯干分开训练：FLAME 只专注头部，蒙皮会在颈根引入
-额外形变，反而让头部和独立躯干的拼合更复杂。`user1` 已按整头语义重新跑 RDF
-并重建。
+不做蒙皮是因为数据本身就是整头语义：RDF 把转头记在 `global` 上，颈根环跟着
+一起转，任何按 `1−root` 权重的二次蒙皮都会与数据打架。
 
 ## SyncFix 配置
 
@@ -131,7 +112,6 @@ bash build_dataset.sh <图像目录> --name <对象>
 bash build_dataset.sh --video videos/<对象> --name <对象>   # 从视频直接构建
 bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes  # 只去背景，保留衣服
 bash train_base.sh --subject <对象>                    # 修复图的来源（work-name 默认 base）
-bash train_base.sh --subject user1 --neck-guard        # 纯头层：FLAME 颈根边界收住
 python scripts/make_region_masks.py --subject user1    # 带肩数据：先生成区域掩码（不动原数据）
 bash train_base.sh --subject user1 --regions           # 按头/颈带/躯干分区训练（见 docs/REGIONS.md）
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
@@ -176,8 +156,7 @@ bash train_avatar.sh --subject <对象> --no-repairs   # 无修复图对照
 # 评测（默认末尾留出集全部；--frames 可只测前 N 帧）
 bash eval.sh --subject <对象> --work-name <版本> --frames 200
 bash eval.sh --subject <对象> --work-name <版本> --base-work <基线版本>
-# 纯头层（目录有 neck_guard.json）的 masked 指标自动只算颈根以上；
-# 全图 PSNR 只作参考，不能用它和干净人头数据集直接比。
+# 带肩数据的头部质量看 quality.regions.head（全图 PSNR 会被衣服面积主导）
 ```
 
 ## 产物

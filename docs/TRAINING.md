@@ -13,6 +13,16 @@
 数值默认值只在 `configs/train.yaml`（与 `configs/model.yaml`）里，本文件不重复
 列数字；`python scripts/show_config.py --shell-avatar` 会打印训练脚本实际用的值。
 
+## 0. 参数解析（`pipeline/`）
+
+`scripts/train.py` 只是薄壳：命令行、环境变量、YAML、兜底的优先级解析全部在
+`live3dgsavatar/pipeline/settings.py`，产出不可变的 `TrainSettings`。
+脚本里**不再出现** `args.X if args.X is not None else cfg.get(...)` 这种副本，
+默认值只在 `configs/*.yaml` 与本文件注释里各出现一次。
+
+`pipeline/sources.py` 放训练用的数据源组合器（真实帧 + 修复帧混批），
+可以离线构造 `Batch` 测试混批比例与退火曲线。
+
 ## 1. Trainer
 
 `Trainer` 只负责循环、计时、日志和 hook，不关心具体任务：
@@ -168,8 +178,8 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 避免衣服面积把头部梯度稀释。参数在 `configs/regions.yaml`，开关只有
 `--regions/--no-regions/--region-masks/--region-band-px` 四个。
 
-**不要和 `--neck-guard` 同时开**：后者把 `alpha_target` 在颈线以下教成 0，
-与"颈带由区域权重表达"冲突。详见 `docs/REGIONS.md`。
+区域权重逐像素互补，训练与合成用同一份，不再需要额外的颈线 mask。
+详见 `docs/REGIONS.md`。
 
 ## 9. 视角语义：头转，不是转相机
 
@@ -195,33 +205,3 @@ v' = D·(v − J) + J
 `showcase.png`（2x5，含 ±60°），对比视频需显式 `--save-video`。
 
 指标口径、留出集用法、报告字段见 `docs/EVALUATION.md`。
-
-## 11. 肩部扩展（实验中，未收尾）
-
-FLAME 头网格只到颈根，肩/胸/衣服在它之外。旧的分层躯干路线已删除；
-下面只保留统一上半身网格这条实验路线。
-
-### 11.1 当前主路线：统一上半身网格（`--body`）
-
-`scripts/build_extended_flame.py` 在 FLAME2023 头/牙齿网格上向下延伸肩/胸，
-生成 `data/shoulder_mesh/flame2023_extended.pkl`（5683 顶点 / 11232 面，共享
-颈根环）。训练时头、颈、肩、衣服是**同一张 mesh、同一批高斯**，没有独立的
-`body.npz`，也没有分层拼接/归属合成。
-
-```bash
-bash train_base.sh --subject user1 --work-name base_body \
-     --no-eval -- --body --iterations 6000
-```
-
-- 默认仍是纯头层；只有需要上半身的数据集（如 `user1`）加 `--body`。
-- 体层关节/权重在扩展 pkl 里，逐顶点回滚到 body joint；旧的
-  `flame2023_welded.npz` 只作为生成扩展资产的历史输入保留。
-- 这条路线目前是**实验**：没有解决头驱动外观与独立躯干外观的冲突，也没有
-  可靠超过“纯头层 + 颈根保护”的指标；但代码和资产保留，方便继续做。
-
-### 11.2 旧分层躯干（已移除）
-
-旧 `body.npz` / `LayeredAvatar` / `train_body.py` 路线已整体删除，不再支持
-“头层 + 独立躯干层”的拼接。原因是头层和体层会抢同一片衣领梯度，和修复图/
-统一网格的组合也没有走通。后续方向是头、躯干分开训练；本仓库只保留纯头层
-与实验性的统一上半身网格。

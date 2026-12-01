@@ -76,14 +76,6 @@
 - `frame_metrics(image, ref_rgb, ref_mask, with_lpips=...)`：单帧 PSNR/SSIM/LPIPS/锐度；
 - GT 读取：RGBA 一律按 `rgb*alpha + bg*(1-alpha)` 合成，mask 为 `alpha>0.5`
   （`live3dgsavatar.data.rgba`）；训练/评测/视频/前端共用这套口径。
-- 纯头层模型（目录有 `neck_guard.json`）的 masked PSNR/SSIM 默认只算
-  FLAME 颈根边界以上（`render_test --region auto`），并且边界偏移读取
-  sidecar 的 `edge_offset_px`，与训练验证/选模完全一致；全图 PSNR 仍记录，
-  但包含主动不渲染的颈下衣服，不能直接和 clean 数据集比。
-  可用 `--region full|head` 强制切换。`--region auto` 会给每个模型用
-  自己的 sidecar offset（与各自训练口径一致）；比较不同 offset 的模型时
-  要换成固定口径（`--region head` 当前固定 offset=0），否则 mask 不同、
-  PSNR 不可直接比。
 - 口径：PSNR 在 mask 内；SSIM 把 mask 外**置 0** 后再滤波（与背景色无关）；
   LPIPS 是 full-image；锐度统一用 `core.metrics.sharpness`（mask 内平均梯度）；
 - `summarize_quality`：汇总 PSNR（全图/mask）、SSIM、LPIPS、锐度；

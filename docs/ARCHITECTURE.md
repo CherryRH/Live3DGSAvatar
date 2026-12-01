@@ -18,6 +18,7 @@
 core/        高斯、形变、绑定、相机、光栅化、PLY、指标
 data/        数据集、Scene、样本源、FLAME、姿态、模型目录
 training/    Trainer、损失、参数计划、观测
+pipeline/    训练参数解析（唯一落点）、数据源组合器
 evaluation/  缺陷、视角、表情、选择器、鲁棒性、评测协议
 app/         GUI 后端、WebSocket 协议、会话、设置
 tracking/    RDF 实时驱动桥
@@ -29,7 +30,7 @@ compat/      chumpy / numpy 兼容补丁
 依赖方向严格单向：
 
 ```text
-app / tracking / scripts → evaluation / training / data → core
+app / tracking / scripts → pipeline → evaluation / training / data → core
 config / compat 作为基础设施，可被任意层使用
 ```
 
@@ -56,7 +57,6 @@ src/live3dgsavatar/
       bind.py          切空间 → 世界空间
       binding.py       UV 光栅化 → Binding
     regions.py         接缝折线 → 三个互补区域权重（唯一实现）
-    ownership.py       历史接口，已委托给 regions + composite
     io/ply.py          PLY 读写 + 内嵌结构
     render/
       pipeline.py      render_frame / render_gaussians（deform → render 的唯一组合）
@@ -82,7 +82,7 @@ src/live3dgsavatar/
 |---|---|
 | `build_dataset.sh` | 跟踪、烘焙数据集 |
 | `train_rgb.sh` | RGBAvatar 风格参照 |
-| `train_base.sh` / `scripts/train.py` | 基础训练 |
+| `train_base.sh` / `scripts/train.py` | 基础训练（参数全部经 `pipeline/` 解析） |
 | `train_avatar.sh` | 单阶段头像重建，可选挂加密 |
 | `eval.sh` / `scripts/render_test.py` | 留出集评测 |
 | `run_gui.sh` / `app/server.py` | GUI 与推流 |
