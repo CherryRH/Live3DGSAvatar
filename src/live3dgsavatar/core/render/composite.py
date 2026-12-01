@@ -2,12 +2,10 @@
 
 为什么单独一个模块
 ------------------
-此前"两张图拼起来"至少有三份实现：`core/ownership.py` 的 `render_owned`、
-`train.py` 里 `--body` 的 `domain_head/domain_torso` 分支、以及评测脚本里
-"头区 mask" 的近似。三份的 alpha 处理方式不同（union / 加权 / 硬 mask），
-于是同一个模型在不同入口看起来不一样。
+"两张图拼起来"只有这一个实现——训练、评测、GUI 必须走这里，
+否则同一模型在不同入口的 alpha 处理会不一致。
 
-本模块只做一件事，并且把它做对：
+它只做一件事，并且把它做对：
 
     C = C_head · w_head + C_torso · w_torso
     A = clamp(A_head · w_head + A_torso · w_torso, 0, 1)

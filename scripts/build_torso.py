@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 """从 FLAME 的脖子边界环挤出肩/胸网格（legacy 资产生成）。
 
-**训练不再使用本脚本的产物**。它现在只作为 `build_welded_mesh.py` 的
-网格生成 helper，供旧 welded 资产/旧模型复现；当前训练入口不读
+**训练暂不读本脚本的产物**：它生成独立躯干层的模板网格
+（`data/torso_template.obj` + meta），给后续"头/躯干分层训练"预留资产。
+当前训练入口不读
 `torso.obj` / `body.npz`。
 
 输出：

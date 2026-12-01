@@ -2,14 +2,9 @@
 
 为什么要有这个模块
 ------------------
-仓库里此前有三处各自实现过"颈线/归属"：
-
-- `core/neck_guard.py` 的 `neck_edge_boundary`（逐列取颈环投影下边界）；
-- `core/ownership.py` 的 `neck_rows`/`ownership_weight`（颈环中心投一行，sigmoid）；
-- `scripts/train.py` 里 `welded_neck` + 内联的 `head_m`/`body_m` 划分。
-
-三份实现的边界定义、羽化方式、fallback 都不一样，于是"同一帧在不同入口
-得到不同颈线"，调参结论互相矛盾。这里把它们统一成一套**纯函数**：
+"颈线/归属"曾经在多处各自实现（颈根环逐列下边界、颈环中心投影 + sigmoid、
+训练脚本里内联的 head/body 划分），边界定义、羽化方式、fallback 都不一样，
+于是"同一帧在不同入口得到不同颈线"。本模块是唯一实现，且只有**纯函数**：
 
     polyline (屏幕像素)  ──polyline_rows──▶  每列接缝行号 [B,W]
                                               │

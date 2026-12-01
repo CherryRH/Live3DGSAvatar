@@ -3,7 +3,7 @@
 单独放在 `core/deform/` 是因为它同时被：
 
 - `tracking/pose_drive.py`（头转的基准变换）
-- `scripts/build_torso.py`（welded 资产的肩胸模板对齐）
+- `scripts/build_torso.py`（躯干模板的肩胸对齐）
 
 使用。**数学部分不依赖数据/跟踪层**，否则 `core/` 会反向依赖上层。
 
