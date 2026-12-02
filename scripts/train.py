@@ -166,6 +166,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="统计逐面支持时抽多少帧真实图（默认 80）")
     p.add_argument("--nv-yaws", type=float, nargs="+", default=None,
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
+    p.add_argument("--layer", choices=("all", "head", "torso"), default=None,
+                   help="训练哪一层：all=单模型（默认，区域权重取配置）/ "
+                        "head=FLAME 头 / torso=静态躯干模板")
+    p.add_argument("--torso-asset", type=Path, default=None,
+                   help="躯干模板资产 npz（prepare_torso_asset.py 产物）")
     p.add_argument("--regions", dest="regions", action="store_true",
                    default=None,
                    help="启用头/颈带/躯干区域化训练（读 datasets/<对象>/region_masks.npz）")
@@ -240,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     nv_min_px, nv_frames = settings.nv_min_px, settings.nv_frames
     nv_yaws = list(settings.nv_yaws)
     max_frames, train_split = settings.max_frames, settings.train_split
+    layer = settings.layer
     regions_enabled = settings.regions.enabled
     region_loss_cfg = settings.regions.loss
     region_ssim = settings.regions.ssim
@@ -374,13 +380,35 @@ def main(argv: list[str] | None = None) -> int:
     scene = load_scene(cfg, frames=1, device=str(device))
     glctx = dr.RasterizeCudaContext()
 
-    # 训练用拓扑/UV 一律来自数据集（FLAME 头 + 牙齿）
-    train_faces = scene.faces.to(device)
-    train_uvs = scene.uvs.to(device)
-    train_uv_faces = scene.uv_faces.to(device)
+    # 训练用拓扑/UV：头层来自数据集（FLAME + 牙齿），躯干层来自静态模板资产
+    torso_asset = None
+    if layer == "torso":
+        from live3dgsavatar.data.torso_asset import TorsoAsset
+
+        asset_path = settings.torso_asset or (data_dir / "torso_asset.npz")
+        torso_asset = TorsoAsset.load(asset_path)
+        torso_mesh = torso_asset.mesh(device)
+        train_faces, train_uvs = torso_mesh.faces, torso_mesh.uvs
+        train_uv_faces = torso_mesh.uv_faces
+        print(f"  躯干   : {asset_path.name}  {torso_asset.verts.shape[0]} 顶点 / "
+              f"{torso_asset.faces.shape[0]} 面（{torso_asset.rings} 圈）")
+    else:
+        train_faces = scene.faces.to(device)
+        train_uvs = scene.uvs.to(device)
+        train_uv_faces = scene.uv_faces.to(device)
 
     def make_mesh(verts: torch.Tensor) -> Mesh:
-        """`[B,V,3]` 世界空间顶点 → 训练用 Mesh。"""
+        """`[B,V,3]` 世界空间顶点 → 训练用 Mesh。
+
+        躯干层是静态的：不管数据集的逐帧顶点，一律返回同一张模板网格
+        （按批次数量复制，保持 batch 维与驱动参数一致）。
+        """
+        if torso_asset is not None:
+            base = torso_mesh.verts
+            b = int(verts.shape[0])
+            return Mesh(verts=base.expand(b, -1, -1).contiguous(),
+                        faces=torso_mesh.faces, uvs=torso_mesh.uvs,
+                        uv_faces=torso_mesh.uv_faces)
         return Mesh(verts=verts.to(device), faces=train_faces, uvs=train_uvs,
                     uv_faces=train_uv_faces)
 
@@ -388,20 +416,22 @@ def main(argv: list[str] | None = None) -> int:
         avatar = load_ply(init_path, config=avatar_cfg, device=str(device))
         print(f"  初始化 : {init_path}（warm start）")
     else:
-        binding = build_binding(scene.uvs.to(device), scene.uv_faces.to(device),
+        binding = build_binding(train_uvs, train_uv_faces,
                                 tex_size=avatar_cfg.tex_size, glctx=glctx,
                                 device=device)
         avatar = GaussianAvatar(avatar_cfg, binding).to(device)
 
     rasterizer = SimpleRasterizer()
 
-    # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转
+    # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转。
+    # 躯干层没有转头概念，不建（避免用整头旋转去转躯干）。
     pose_driver = None
-    try:
-        from live3dgsavatar.tracking.pose_drive import PoseDriver
-        pose_driver = PoseDriver(data_dir, device="cpu")
-    except Exception as exc:  # 资产/拓扑不匹配等：不阻断训练
-        print(f"  提示   : pose 驱动不可用（{exc}），退回相机绕转")
+    if layer == "head":
+        try:
+            from live3dgsavatar.tracking.pose_drive import PoseDriver
+            pose_driver = PoseDriver(data_dir, device="cpu")
+        except Exception as exc:  # 资产/拓扑不匹配等：不阻断训练
+            print(f"  提示   : pose 驱动不可用（{exc}），退回相机绕转")
 
     camera = Camera.from_intrinsics_extrinsics(
         K=scene.K, R=scene.R, T=scene.T,
@@ -617,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
 
     setup = RenderSetup(
         stage=stage,
+        alpha_region=(layer if (region_masks is not None
+                                and layer in ("head", "torso")) else None),
         surface_spill=surface_spill, surface_margin=surface_margin,
         surface_every=surface_every, surface_point=surface_point,
         surface_normal=surface_normal, surface_scale=surface_scale,
@@ -647,7 +679,8 @@ def main(argv: list[str] | None = None) -> int:
         eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
         surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
-        last_eval=last_eval)
+        last_eval=last_eval,
+        mask_region=(layer if layer in ("head", "torso") else None))
 
     out_dir.mkdir(parents=True, exist_ok=True)
 

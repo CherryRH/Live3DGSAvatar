@@ -215,3 +215,41 @@ def test_mixed_source_linear_anneals_sample_weight() -> None:
     assert src._repair_weight() == pytest.approx(1.0)
     src._step = 10
     assert src._repair_weight() == pytest.approx(0.2)
+
+
+# --------------------------------------------------------------- 分层训练 --
+
+def test_layer_torso_disables_basis_and_sets_region_profile(tmp_path) -> None:
+    s = build_settings(_args(layer="torso", regions=True, iterations=1000),
+                       _cfg(tmp_path))
+    assert s.layer == "torso"
+    assert s.regions.loss == (0.0, 0.5, 1.0)      # 只监督颈带 + 躯干
+    assert s.regions.ssim == "torso"
+    assert s.blend_start > s.iterations            # 静态层：形变基永不激活
+    assert not s.nv_enabled                        # 躯干层没有新视角监督
+
+
+def test_default_layer_is_single_model(tmp_path) -> None:
+    """不指定 --layer 时是单模型模式：区域权重仍取配置（旧行为不变）。"""
+    s = build_settings(_args(regions=True), _cfg(tmp_path))
+    assert s.layer == "all"
+    assert s.regions.loss == (1.0, 0.8, 0.6)
+
+
+def test_layer_head_region_profile(tmp_path) -> None:
+    s = build_settings(_args(layer="head", regions=True), _cfg(tmp_path))
+    assert s.layer == "head"
+    assert s.regions.loss == (1.0, 0.5, 0.0)
+    assert s.regions.ssim == "head"
+    assert s.blend_start <= s.iterations
+
+
+def test_unknown_layer_rejected(tmp_path) -> None:
+    with pytest.raises(SystemExit):
+        build_settings(_args(layer="neck"), _cfg(tmp_path))
+
+
+def test_layer_torso_needs_no_torso_asset_by_default(tmp_path) -> None:
+    """未显式给 --torso-asset 时由训练入口按数据集目录解析。"""
+    s = build_settings(_args(layer="torso", regions=True), _cfg(tmp_path))
+    assert s.torso_asset is None

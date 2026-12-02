@@ -83,6 +83,9 @@ class GarmentSegmenter:
 
         if not isinstance(rgb, Image.Image):
             rgb = Image.fromarray(np.asarray(rgb, dtype=np.uint8))
+        # 数据集是 RGBA；SegFormer 的 processor 不认 4 通道（"Unable to infer
+        # channel dimension format"）。分割只用 RGB，alpha 由调用方另取。
+        rgb = rgb.convert("RGB")
         ins = self._processor(images=rgb, return_tensors="pt")
         ins = {k: v.to(self.device) for k, v in ins.items()}
         with torch.no_grad():

@@ -79,6 +79,45 @@ bash train_base.sh --subject user1 -- --regions --no-repairs   # 直传训练参
 独立小基。这样"衣服不跟头动"不是靠损失去压，而是**驱动它的基根本不吃头姿**——
 RGBAvatar 的 NeRSemble 配置本来就是 `num_basis_in: 100`。
 
+## 3.5 分层训练与评测（头 / 躯干两个模型）
+
+同一套区域掩码可以训练**两个独立模型**：头层（FLAME）和躯干层（静态模板）。
+每层只监督自己的区域，合成时再接起来。
+
+```bash
+# 1) 躯干模板（现有参数网格）+ 训练资产（柱面 UV）
+python scripts/build_torso.py --subject user1
+python scripts/prepare_torso_asset.py --subject user1
+
+# 2) 两个模型（都用区域掩码）
+python scripts/train.py --subject user1 --work-name head_regions \
+    --layer head --regions --iterations 6000 --model-config configs/model_rgb.yaml
+python scripts/train.py --subject user1 --work-name torso_regions \
+    --layer torso --regions --iterations 12000 --model-config configs/model_torso.yaml
+
+# 3) 合成评测（分区 PSNR + 对比图 + 头转 showcase）
+python scripts/eval_layered.py --subject user1 \
+    --head-work head_regions --torso-work torso_regions \
+    --frames 100 --yaws "0,20,40" --head-coverage
+```
+
+分层语义（`--layer` 覆盖 `configs/regions.yaml` 的区域权重）：
+
+| `--layer` | 损失区域权重（头/颈带/躯干） | 形变基 | 验证区域 |
+|---|---|---|---|
+| `all`（默认） | 取配置（1.0 / 0.8 / 0.6） | 正常 | 全前景 |
+| `head` | 1.0 / 0.5 / 0.0 | 正常 | `head` |
+| `torso` | 0.0 / 0.5 / 1.0 | **永不激活**（静态层） | `torso` |
+
+两个必须知道的细节：
+
+1. **alpha 目标按区域裁剪**。分层时 `alpha_target = mask × 本层区域权重`，
+   否则头层会因为躯干区 alpha=0 而被 alpha 项处罚，被鼓励向下 splat 去解释衣服。
+2. **合成用 `head_coverage`**。固定接缝在头转时会失效：转过去的脸颊会落进
+   接缝以外的列（那里接缝被肩部抬高），躯干的领口模糊就糊到下巴上。
+   开 `head_coverage` 后接缝退化成"头层没覆盖时的先验"，
+   `w_head ← 1−(1−w_head)(1−cov)`。
+
 ## 4. 评测侧
 
 ```bash

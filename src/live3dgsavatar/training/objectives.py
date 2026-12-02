@@ -90,7 +90,7 @@ class Objective:
     # 三者之和会被归一化成 1，所以"打开分区"不会改变整体损失量级。
     # 全 0 = 关闭（走整幅 mask 的旧路径）。
     region_l1: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    # 区域化 SSIM 用哪块：head=（只算头区，推荐）| all=三块各自算 | off=mask
+    # 区域化 SSIM 用哪块：head / collar / torso（只算该区）| all=三块各自算
     region_ssim: str = "head"
     # 加密阶段：FLAME 表面内 alpha 要接近实心（防"半透明、透出背面"）
     mask_weight: float = 0.0
@@ -151,9 +151,11 @@ class Objective:
         if self.ssim > 0:
             if regions is not None and self.region_ssim == "all":
                 v = self._region_ssim(pred, target, m, regions)
-            elif regions is not None and self.region_ssim == "head":
-                head = regions.head > 0.5
-                v = _ssim(pred, target, head if m is None else (m & head))
+            elif regions is not None and self.region_ssim in (
+                    "head", "collar", "torso"):
+                w = getattr(regions, self.region_ssim)
+                w = w > 0.5
+                v = _ssim(pred, target, w if m is None else (m & w))
             else:
                 v = _ssim(pred, target, m)
             total = total + self.ssim * v

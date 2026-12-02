@@ -191,3 +191,37 @@ def test_composite_does_not_dip_in_band() -> None:
     # 颜色沿高度单调过渡（不出现回弹）
     col = out.color[0, 0, :, 0]
     assert bool((col[1:] <= col[:-1] + 1e-6).all())
+
+
+def test_over_background_does_not_double_colour() -> None:
+    """单层预览必须是 C + bg·(1−A)，不能把同一层叠两次。"""
+    from live3dgsavatar.core.render.composite import over_background
+
+    b, h, w = 1, 2, 2
+    layer = _out(torch.full((b, 3, h, w), 0.4), torch.ones(b, 1, h, w))
+    bg = torch.tensor([0.0, 0.0, 0.0])
+    out = over_background(layer, bg)
+    assert torch.allclose(out.color, torch.full((b, 3, h, w), 0.4), atol=1e-6)
+    # 半透明处背景按 (1−A) 补进来
+    # 预乘色 C=0.25、A=0.5（等价于原色 0.5 半透明）叠白底：0.25+0.5=0.75
+    half = _out(torch.full((b, 3, h, w), 0.25), torch.full((b, 1, h, w), 0.5))
+    out2 = over_background(half, torch.tensor([1.0, 1.0, 1.0]))
+    assert torch.allclose(out2.color, torch.full((b, 3, h, w), 0.75), atol=1e-6)
+
+
+def test_head_coverage_override_wins_where_head_is_opaque() -> None:
+    """头层覆盖到的地方优先：头转时固定接缝会把躯干糊到脸上。"""
+    b, h, w = 1, 8, 8
+    # 接缝在 4：上半头区、下半躯干区
+    weights = weights_from_rows(torch.full((b, w), 4.0), h, w, band_px=0.0)
+    head = _out(torch.zeros(b, 3, h, w), torch.zeros(b, 1, h, w))
+    # 头层实际覆盖了下半区（模拟头转过来）
+    head.alpha[:, :, 4:, :] = 1.0
+    torso = _out(torch.ones(b, 3, h, w), torch.ones(b, 1, h, w))
+    out = composite_layers(head, torso, weights, background=None,
+                           head_coverage=True)
+    # 下半区应由"头层"（黑）覆盖，而不是躯干（白）
+    assert float(out.color[0, :, 5, :].max()) < 1e-5
+    # 不开启时仍由躯干覆盖
+    out2 = composite_layers(head, torso, weights, background=None)
+    assert float(out2.color[0, :, 5, :].min()) > 0.99

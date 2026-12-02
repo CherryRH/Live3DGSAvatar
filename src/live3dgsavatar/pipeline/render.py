@@ -64,6 +64,9 @@ class RenderSetup:
     nv_alpha_min: float = 0.05
     nv_alpha_max: float = 0.6
     nv_yaws: tuple[float, ...] = ()
+    #: 分层训练时本层负责的区域名（`head`/`torso`）：alpha 目标只在区域内有效。
+    #: 不分层时为 None（alpha 目标就是整张前景 mask）。
+    alpha_region: str | None = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +225,14 @@ def make_render_fn(
                 out, mesh_verts, weight, batch, avatar, rasterizer, device,
                 make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
                 supported_face, setup, fwd.base_train)
+        if setup.alpha_region is not None and setup.stage != "hard_surface":
+            regions = getattr(batch, "regions", None)
+            if regions is not None:
+                # 分层：本层只对"自己的区域"负责。否则头层会因为躯干区
+                # alpha=0 而被 alpha 项处罚，被鼓励向下 splat 去解释衣服。
+                w = getattr(regions, setup.alpha_region, None)
+                if w is not None:
+                    out.alpha_target = batch.mask.to(out.alpha.dtype) * w
         if (setup.stage == "hard_surface" and setup.surface_spill > 0
                 and (int(iteration) + 1) % setup.surface_every == 0):
             _add_surface_terms(out, batch, surface, device, setup)

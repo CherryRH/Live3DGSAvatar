@@ -189,6 +189,13 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 区域权重逐像素互补，训练与合成用同一份，不再需要额外的颈线 mask。
 详见 `docs/REGIONS.md`。
 
+## 8.6 分层训练（`--layer`）
+
+`--layer head|torso` 用同一套区域掩码分别训练头层与躯干层：每层只监督自己的
+区域，躯干层的形变基永不激活（静态）。躯干模板用现有参数网格：
+`build_torso.py` → `prepare_torso_asset.py` → `train.py --layer torso`。
+合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5。
+
 ## 9. 视角语义：头转，不是转相机
 
 数据集的"大角度"是**头转、肩/胸不动**；绕头心转相机（`orbit_w2c`）会把胸口

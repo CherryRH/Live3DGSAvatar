@@ -203,3 +203,66 @@ def test_evaluate_updates_last_eval() -> None:
     with patched(E, forward_avatar=fake):
         _evaluator(sel_frames=0, last_eval=holder)(_Src())
     assert "psnr" in holder               # save_best 依赖它
+
+
+# ------------------------------------------------------- 分层：alpha 目标 --
+
+def test_alpha_target_is_region_gated() -> None:
+    """分层时 alpha 目标只在本层区域内有效，否则头层会被鼓励向下 splat。"""
+    from live3dgsavatar.core.regions import weights_from_rows
+
+    batch = _batch(1, h=8, w=8)
+    batch.regions = weights_from_rows(torch.full((1, 8), 4.0), 8, 8, band_px=0.0)
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(1), gaussians=None)
+
+    with patched(R, forward_avatar=fake_forward):
+        setup = RenderSetup(stage="base", alpha_region="head")
+        out = _render_fn(setup)(torch.zeros(1, 4, 3), None, batch, 0)
+    assert out.alpha_target is not None
+    # 头区（行 < 4）目标为 1，躯干区为 0
+    assert float(out.alpha_target[0, 0, :4, :].max()) > 0.99
+    assert float(out.alpha_target[0, 0, 4:, :].max()) < 1e-5
+
+
+def test_alpha_target_left_alone_without_regions() -> None:
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(1), gaussians=None)
+
+    with patched(R, forward_avatar=fake_forward):
+        out = _render_fn(RenderSetup(stage="base", alpha_region="torso"))(
+            torch.zeros(1, 4, 3), None, _batch(), 0)
+    assert not hasattr(out, "alpha_target")     # 没有 regions 就不改
+
+
+def test_evaluator_mask_region_restricts_psnr() -> None:
+    """分层验证必须只在本层区域内统计，否则躯干层在头部像素上被当成没画。"""
+    from live3dgsavatar.core.regions import weights_from_rows
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        # 上半（头区）全黑、下半（躯干区）与目标一致（0.5）
+        out = _out(1, fill=0.5)
+        out.color[:, :, :4, :] = 0.0
+        return SimpleNamespace(out=out, gaussians=None)
+
+    class _Src:
+        def iter_batches(self, k):
+            b = _batch(1, fill=0.5)
+            b.regions = weights_from_rows(torch.full((1, 8), 4.0), 8, 8,
+                                          band_px=0.0)
+            yield b
+
+    with patched(E, forward_avatar=fake_forward):
+        metrics = make_evaluator(
+            avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
+            make_mesh=_make_mesh, camera=_camera(), stage="base", batch_size=1,
+            eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=0,
+            surfaces=_AllTrueSurfaces(),
+            forwards=ForwardBundle.from_setup(RenderSetup()),
+            mask_region="torso")(_Src())
+    # 只看躯干区：预测与目标完全一致 → PSNR 上限
+    assert metrics["psnr"] >= 99.9

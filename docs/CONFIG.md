@@ -24,7 +24,8 @@ python scripts/show_recipe.py --name avatar --shell
 | `configs/render.yaml` | 渲染、模型结构默认值 |
 | `configs/train.yaml` | 三入口共用的训练参数 |
 | `configs/regions.yaml` | 头/颈带/躯干的接缝、区域损失权重、分层合成（**唯一一份**） |
-| `configs/model.yaml` | 模型结构参考值 |
+| `configs/model.yaml` | 模型结构参考值（盘状初始化） |
+| `configs/model_torso.yaml` | 独立躯干层结构（tex 384、盘状 1.8/0.5 mm） |
 | `configs/torso.yaml` | 躯干模板网格参数（`build_torso.py` 用） |
 | `configs/local.example.yaml` | 本机配置模板（入库） |
 | `configs/local.yaml` | 本机覆盖，不提交（缺省回退模板） |
@@ -133,6 +134,7 @@ LIVE3DGS_OUTPUT_DIR
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关；关闭时完全走原路径 |
+| `layer` | `all` | `all`=单模型 / `head` / `torso`（分层，见 `docs/REGIONS.md`） |
 | `file` | `region_masks.npz` | 数据集内的区域文件 |
 | `band_px` | `20` | 接缝过渡带总宽（像素）；0 = 硬边界 |
 | `outside` | `top` | 折线 x 范围外的列：退回折线最高行 |

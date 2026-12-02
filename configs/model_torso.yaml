@@ -1,0 +1,15 @@
+# 独立躯干层结构：贴面圆片、更高的 texel 密度。
+#
+# 躯干表面约 0.46 m²（0.42 m 高 × 约 1.1 m 周长），tex 384 下约 13.5 万 texel，
+# 平均间距 ~1.8 mm；盘状初始化的切向尺度取这个量级，法向压薄。
+model:
+  tex_size: 384
+  num_basis_in: 129
+  num_basis_blend: 20
+  mlp_hidden: [128, 128]
+  use_weight_proj: true
+  init_opacity: 0.5
+  init_scale_tangent: 0.0018
+  init_scale_normal: 0.0005
+  init_scaling: 0.0018
+  sh_degree: 0

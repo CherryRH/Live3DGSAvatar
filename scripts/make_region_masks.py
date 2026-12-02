@@ -98,6 +98,8 @@ def main(argv=None) -> int:
     if args.data_dir is not None:
         data_dir = Path(args.data_dir).expanduser()
     elif subject:
+        # `resolve_data_dir` 从配置里读 subject；不 set 会报"还没有选择数据集"
+        cfg.set("subject", subject)
         data_dir = Path(resolve_data_dir(cfg))
     else:
         raise SystemExit("[error] 需要 --subject 或 --data-dir")

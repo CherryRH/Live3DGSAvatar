@@ -37,7 +37,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..camera import Camera
     from .rasterizer import SimpleRasterizer
 
-__all__ = ["CompositeResult", "composite_layers", "render_layered"]
+__all__ = ["CompositeResult", "composite_layers", "render_layered",
+           "over_background"]
 
 
 @dataclass
@@ -72,10 +73,23 @@ def _as_bg(background, batch: int, device, dtype) -> torch.Tensor:
     raise ValueError(f"背景色形状无法识别：{tuple(bg.shape)}")
 
 
+def over_background(layer: RenderOutput, background=None) -> RenderOutput:
+    """单层（预乘）叠到背景上：`color = C + bg·(1−A)`。
+
+    分层预览必须用它，**不能**把同一层当两层喂给 `composite_layers`——
+    那会把颜色叠加两次（白区过曝、黑区压死），看起来像"模型坏了"。
+    """
+    bg = _as_bg(background, int(layer.alpha.shape[0]), layer.alpha.device,
+                layer.alpha.dtype)
+    return RenderOutput(color=layer.color + bg * (1.0 - layer.alpha),
+                        alpha=layer.alpha)
+
+
 def composite_layers(head: RenderOutput, torso: RenderOutput,
                      weights: RegionWeights, *,
                      background=None,
-                     clamp_alpha: bool = True) -> RenderOutput:
+                     clamp_alpha: bool = True,
+                     head_coverage: bool = False) -> RenderOutput:
     """把两层**预乘**渲染按区域权重合成。
 
     Args:
@@ -84,6 +98,11 @@ def composite_layers(head: RenderOutput, torso: RenderOutput,
             （`collar` 的份额已按 1:1 摊到两者，见 `core.regions`）
         background: 背景色 `[3]` / `[B,3]` / `[B,3,1,1]`；`None` = 黑
         clamp_alpha: 是否把合成 alpha 夹到 `[0,1]`（默认开，见模块 docstring）
+        head_coverage: 头层**实际覆盖到**的地方优先用头层
+            （`w_head ← 1−(1−w_head)(1−cov)`）。固定接缝在头转时会失效：
+            头转过去的脸颊会落进接缝以外的列（那里接缝被肩部抬高），
+            于是躯干的领口模糊会糊到下巴上。开着它，接缝只作为
+            "头层没覆盖时的先验"。
 
     Returns:
         合成后的 `RenderOutput`（`est_*`/`radii` 置空：分层模式下它们的
@@ -110,7 +129,11 @@ def composite_layers(head: RenderOutput, torso: RenderOutput,
     total = (w.head + w.collar + w.torso).clamp_min(1e-6)
     half = 0.5 * w.collar
     wh = ((w.head + half) / total).to(head.color.dtype)
-    wt = ((w.torso + half) / total).to(head.color.dtype)
+    if head_coverage:
+        # 头层覆盖到的地方优先（见 docstring）：接缝退化为"没覆盖时的先验"
+        cov = ((head.alpha - 0.05) / 0.5).clamp(0.0, 1.0)
+        wh = 1.0 - (1.0 - wh) * (1.0 - cov)
+    wt = (1.0 - wh).to(head.color.dtype)
     color = head.color * wh + torso.color * wt
     alpha = head.alpha * wh + torso.alpha * wt
     if clamp_alpha:

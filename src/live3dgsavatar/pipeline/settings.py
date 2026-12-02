@@ -81,11 +81,20 @@ def snapshot_structure_config(model_cfg: Path, out_dir: Path) -> Path:
     return target
 
 
+#: 各层的区域损失权重（head, collar, torso）。分层训练时每层只监督自己的区。
+LAYER_REGION_LOSS: dict[str, tuple[float, float, float]] = {
+    "head": (1.0, 0.5, 0.0),
+    "torso": (0.0, 0.5, 1.0),
+}
+
+
 @dataclass(frozen=True)
 class RegionsSettings:
     """头/颈带/躯干区域化（`configs/regions.yaml`）。"""
 
     enabled: bool = False
+    #: 训练哪一层：`head`（FLAME 头）/ `torso`（静态躯干模板）
+    layer: str = "head"
     path: Path | None = None
     band_px: float = 20.0
     loss: tuple[float, float, float] = (1.0, 0.8, 0.6)
@@ -168,6 +177,13 @@ class TrainSettings:
     random_bg: bool = False
     output_dir_explicit: bool = False
 
+    # ---- 分层 ----
+    #: 训练哪一层：`all`=单模型（区域权重取配置）/ `head`（FLAME 头）/
+    #: `torso`（独立静态躯干模板）
+    layer: str = "all"
+    #: 躯干模板资产（`scripts/prepare_torso_asset.py` 产物）；仅 torso 层用
+    torso_asset: Path | None = None
+
     # ---- 区域化 ----
     regions: RegionsSettings = field(default_factory=RegionsSettings)
 
@@ -215,6 +231,14 @@ def build_settings(args, cfg) -> TrainSettings:
     out_dir = (Path(args.output_dir).expanduser() if args.output_dir else
                Path(str(cfg.get("paths.output_dir", "output"))) / "train"
                / subject / work)
+
+    layer = str(_pick(args, "layer", cfg, "train.pipeline.layer", "all", str))
+    if layer not in ("all", "head", "torso"):
+        raise SystemExit(
+            f"[error] --layer 只能是 all/head/torso，实际 {layer!r}（all=单模型，"
+            "区域权重走 configs/regions.yaml）")
+    torso_asset = (Path(args.torso_asset).expanduser()
+                   if getattr(args, "torso_asset", None) is not None else None)
 
     stage = str(_pick(args, "stage", cfg, "train.pipeline.stage", "base", str))
     if stage not in ("base", "hard_surface"):
@@ -341,6 +365,13 @@ def build_settings(args, cfg) -> TrainSettings:
 
     nv_enabled = (stage != "hard_surface" and nv["every"] > 0
                   and (nv["hole"] > 0 or nv["spill"] > 0))
+    if layer == "torso":
+        # 躯干层是**静态**的：不启用形变基（否则衣服会跟着头姿动），
+        # 也没有新视角监督（那需要逐帧网格与头转驱动）。
+        blend_start = max(blend_start, iterations + 1)
+        nv_enabled = False
+        nv["hole"] = nv["spill"] = 0.0
+
     if nv_enabled and not nv_yaws:
         raise SystemExit("[error] 新视角监督需要至少一个 --nv-yaws")
 
@@ -380,20 +411,24 @@ def build_settings(args, cfg) -> TrainSettings:
                        else data_dir / str(rcfg.get("file", "region_masks.npz")))
         if args.region_band_px is not None:
             band_px = float(args.region_band_px)
+    loss = (float(loss_cfg.get("head", 1.0)),
+            float(loss_cfg.get("collar", 0.8)),
+            float(loss_cfg.get("torso", 0.6)))
+    ssim = str(loss_cfg.get("ssim", "head"))
+    if layer in LAYER_REGION_LOSS:
+        # 分层训练时，每层只监督自己的区域（覆盖配置里的"通用"权重）
+        loss = LAYER_REGION_LOSS[layer]
+        ssim = layer if layer in ("head", "torso") else ssim
     regions = RegionsSettings(
-        enabled=regions_enabled,
-        path=region_path,
-        band_px=band_px,
-        loss=(float(loss_cfg.get("head", 1.0)),
-              float(loss_cfg.get("collar", 0.8)),
-              float(loss_cfg.get("torso", 0.6))),
-        ssim=str(loss_cfg.get("ssim", "head")),
+        enabled=regions_enabled, layer=layer, path=region_path,
+        band_px=band_px, loss=loss, ssim=ssim,
     )
 
     return TrainSettings(
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
         models_dir=models_dir, target_name=args.promote_name or work,
         model_cfg=model_cfg, init_path=init_path,
+        layer=layer, torso_asset=torso_asset,
         stage=stage, iterations=iterations, batch_size=batch_size,
         blend_start=blend_start, test_ratio=test_ratio, eval_every=eval_every,
         eval_frames=eval_frames, save_every=save_every, patience=patience,
