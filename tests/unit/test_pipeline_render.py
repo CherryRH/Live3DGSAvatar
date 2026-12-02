@@ -71,13 +71,34 @@ class _AllTrueSurfaces:
         return torch.ones(batch.mask.shape, dtype=torch.bool)
 
 
-def _render_fn(setup, surfaces=None, supported_face=None):
+def _render_fn(setup, surfaces=None, supported_face=None, *,
+               pose_driver=None, scene=None):
     return make_render_fn(
-        avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
+        avatar=_avatar(), rasterizer=None, scene=scene or _scene(), device="cpu",
         make_mesh=_make_mesh, camera=_camera(), data_w2c=torch.eye(4),
         glctx=None, train_faces=torch.zeros(1, 3, dtype=torch.long),
-        pose_driver=None, supported_face=supported_face, surfaces=surfaces,
-        setup=setup, forwards=ForwardBundle.from_setup(setup))
+        pose_driver=pose_driver, supported_face=supported_face,
+        surfaces=surfaces, setup=setup,
+        forwards=ForwardBundle.from_setup(setup))
+
+
+def _composite_scene(w=8, h=8):
+    """复合拓扑（带静态段）：统一模型用的那套。"""
+    scene = _scene(w, h)
+    scene.static = SimpleNamespace(num_faces=2)
+    return scene
+
+
+class _RecordingDriver:
+    """记下有没有被调用（复合拓扑上**必须**不被调用）。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def turn(self, index, yaw, pitch=0.0):
+        self.calls += 1
+        return SimpleNamespace(mesh=torch.zeros(4, 3),
+                               weight=torch.zeros(129))
 
 
 # ------------------------------------------------------------- render_fn --
@@ -140,6 +161,32 @@ def test_novel_view_loss_attached_only_on_interval() -> None:
                            "nv_spill_loss")
         assert hasattr(fn(torch.zeros(1, 4, 3), None, _batch(), 1),
                        "nv_spill_loss")
+
+
+def test_novel_view_head_turns_only_for_pure_head() -> None:
+    """纯头：新视角按头转采；复合拓扑：整体旋转，绝不调用头转驱动。"""
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    calls = {}
+
+    def fake_face_id(verts, faces, cam, glctx, flip_y=False):
+        calls["cam"] = cam
+        return torch.zeros(8, 8, dtype=torch.long)
+
+    setup = RenderSetup(stage="base", nv_enabled=True, nv_every=1,
+                        nv_spill=0.5, nv_yaws=(40.0,))
+    with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
+        pure = _RecordingDriver()
+        fn = _render_fn(setup, pose_driver=pure)
+        fn(torch.zeros(1, 4, 3), None, _batch(), 0)
+        assert pure.calls == 1                  # 纯头：头转
+
+        static = _RecordingDriver()
+        fn = _render_fn(setup, pose_driver=static, scene=_composite_scene())
+        fn(torch.zeros(1, 4, 3), None, _batch(), 0)
+        assert static.calls == 0                # 复合拓扑：不许头转
 
 
 def test_surface_cache_prefers_explicit_batch_mask() -> None:

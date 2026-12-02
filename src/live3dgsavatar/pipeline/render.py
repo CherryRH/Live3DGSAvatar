@@ -260,9 +260,14 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
     """挂新视角几何项（spill / hole）到 `out`。"""
     i = random.randrange(int(mesh_verts.shape[0]))
     yaw = float(random.choice(setup.nv_yaws))
-    if pose_driver is not None:
-        # 与 GT 同语义：相机不动，头转
-        turned = pose_driver.turn(int(batch.indices[i]), yaw, 0.0)
+    from live3dgsavatar.tracking import view_turn
+
+    # 纯头模型：与 GT 同语义，相机不动、头转。
+    # 复合拓扑（带静态段）：整体旋转 —— 只转头会把躯干留在原地，采到的
+    # "新视角"对躯干完全没有监督意义（见 tracking/view_turn.py）。
+    turner = pose_driver if view_turn.head_turn_enabled(scene, pose_driver) else None
+    if turner is not None:
+        turned = turner.turn(int(batch.indices[i]), yaw, 0.0)
         verts_nv = turned.mesh.unsqueeze(0).to(device)
         # ⚠️ warm-up 期间主路径不传 weight，这里也必须一致，
         #    否则形变基会在 blend_start 之前被偷偷训练。
@@ -271,6 +276,7 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
         cam_nv = Camera(K=scene.K, w2c=data_w2c.unsqueeze(0).to(device),
                         width=scene.width, height=scene.height).to(device)
     else:
+        # verts 是当前帧的完整网格（复合拓扑已含静态段）→ 转轴是整模型中心
         verts_nv = mesh_verts[i:i + 1].to(device)
         weight_nv = None if weight is None else weight[i:i + 1].to(device)
         center_nv = verts_nv[0].mean(dim=0).detach().cpu()

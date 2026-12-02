@@ -614,23 +614,24 @@ class Session:
     def _view_camera(self, mesh):
         """当前帧的相机。
 
-        有 yaw/pitch 时优先按 **头转**（语义同 GT）：相机保持不动，由
-        `PoseDriver` 改网格的头姿。没有 RDF 跟踪结果才退回绕头心转相机。
+        yaw/pitch 的语义由拓扑决定（`tracking/view_turn.py`）：
+
+        - 纯头模型：**头转**（相机不动，`PoseDriver` 改头姿）；没有 RDF 跟踪
+          结果才退回绕头心转相机。
+        - 复合拓扑（带静态躯干）：**整体旋转** —— 相机绕模型中心转，躯干跟着
+          一起转，才能看到模型侧面。
         """
         if not self._view_shifted or self._w2c_cpu is None:
             return self.camera
-        if self._turn_driver() is not None:
-            return self.camera
-        from ..core.camera import orbit_w2c
-        from ..core.types import Camera
+        from ..tracking import view_turn
 
-        center = mesh[0].mean(dim=0).detach().cpu()
-        w2c = orbit_w2c(self._w2c_cpu, center,
-                        float(self.params.yaw), float(self.params.pitch))
-        return Camera(K=self.scene.K,
-                      w2c=w2c.unsqueeze(0).to(self.device),
-                      width=self.scene.width,
-                      height=self.scene.height).to(self.device)
+        if view_turn.head_turn_enabled(self.scene, self._turn_driver()):
+            return self.camera
+        # `mesh` 是当前帧的完整顶点（复合拓扑已含静态段）→ 转轴是整模型中心
+        return view_turn.orbit_camera(
+            self.scene, mesh, self._w2c_cpu,
+            float(self.params.yaw), float(self.params.pitch),
+            device=self.device)
 
     def _append_static(self, verts: torch.Tensor) -> torch.Tensor:
         """把合并模型的静态段接回顶点末尾（`[B,V,3]`）。
@@ -669,18 +670,20 @@ class Session:
         t_all = time.perf_counter()
 
         mesh, blend_weight = self._frame_inputs()
-        if self._view_shifted:
-            driver = self._turn_driver()
-            if driver is not None and self.timeline is not None:
-                try:
-                    turned = driver.turn(int(self.timeline.index),
-                                         float(self.params.yaw),
-                                         float(self.params.pitch))
-                    mesh = self._append_static(
-                        turned.mesh.unsqueeze(0).to(self.device))
-                    blend_weight = turned.weight.unsqueeze(0).to(self.device)
-                except Exception:
-                    pass
+        from ..tracking import view_turn
+
+        driver = self._turn_driver() if self._view_shifted else None
+        if view_turn.head_turn_enabled(self.scene, driver) and \
+                self.timeline is not None:
+            try:
+                turned = driver.turn(int(self.timeline.index),
+                                     float(self.params.yaw),
+                                     float(self.params.pitch))
+                mesh = self._append_static(
+                    turned.mesh.unsqueeze(0).to(self.device))
+                blend_weight = turned.weight.unsqueeze(0).to(self.device)
+            except Exception:
+                pass
 
         m = self._mesh_from_head(mesh)
         bg = torch.tensor(self.params.background, dtype=torch.float32, device=self.device)

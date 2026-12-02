@@ -1,0 +1,63 @@
+"""观察视角的旋转语义：**转头** 还是 **整体旋转**。
+
+同一组 yaw/pitch 在两套拓扑上含义不同，混用就会"看不到模型侧面"：
+
+- **纯头模型**（拓扑只有 FLAME + 牙齿）：yaw/pitch 是**头转** —— 相机不动，
+  顶点绕颈关节转（`PoseDriver.turn`），与数据集 GT 的语义一致。
+- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：yaw/pitch 是**整体旋转**
+  —— 相机绕模型中心转，等价于模型绕自身中心转。躯干是静态几何，只转头会把
+  它留在原地，看到的是"头在肩上扭"，而不是模型侧面。
+
+判据只有拓扑：`scene.static is not None` ⇒ 复合拓扑。GUI
+（`app/session.py`）、渲染测试（`scripts/render_test.py`）、新视角监督
+（`pipeline/render.py`）都从这里取语义，不允许各自再写一份 `if`。
+"""
+
+from __future__ import annotations
+
+from live3dgsavatar.core.camera import orbit_w2c
+from live3dgsavatar.core.types import Camera
+
+__all__ = ["BODY", "HEAD", "head_turn_enabled", "is_body_rotation",
+           "orbit_camera", "rotation_scope"]
+
+HEAD = "head"
+BODY = "body"
+
+
+def rotation_scope(scene) -> str:
+    """`"body"`（整体旋转）或 `"head"`（绕颈转头）。"""
+    return BODY if getattr(scene, "static", None) is not None else HEAD
+
+
+def is_body_rotation(scene) -> bool:
+    return rotation_scope(scene) == BODY
+
+
+def head_turn_enabled(scene, driver) -> bool:
+    """这次视角变化该不该用 `PoseDriver.turn`（头转）。
+
+    复合拓扑一律不用：躯干是静态段，转头只会把它留在原地。
+    """
+    return driver is not None and not is_body_rotation(scene)
+
+
+def orbit_camera(scene, verts, base_w2c, yaw_deg: float = 0.0,
+                 pitch_deg: float = 0.0, *, device="cuda") -> Camera:
+    """整体旋转：相机绕 `verts` 的质心转，返回该视角的相机。
+
+    `verts` 应是**当前帧的完整网格**（复合拓扑已经是 FLAME + 静态段），
+    这样转轴是整模型中心而不是头心 —— 只有头心转，躯干会慢慢移出画面。
+
+    Args:
+        scene: 取内参/分辨率
+        verts: `[V,3]` 或 `[1,V,3]`，当前帧顶点（世界坐标）
+        base_w2c: `[4,4]` 数据集相机
+        yaw_deg / pitch_deg: 视角偏移（度）
+        device: 输出设备的字符串
+    """
+    v = verts.reshape(-1, 3)
+    center = v.mean(dim=0).detach().cpu()
+    w2c = orbit_w2c(base_w2c, center, float(yaw_deg), float(pitch_deg))
+    return Camera(K=scene.K, w2c=w2c.unsqueeze(0).to(device),
+                  width=scene.width, height=scene.height).to(device)

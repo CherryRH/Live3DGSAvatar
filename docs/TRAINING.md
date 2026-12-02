@@ -217,22 +217,32 @@ python scripts/merge_avatar_layers.py --subject <对象> \
 
 合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5–3.6。
 
-## 9. 视角语义：头转，不是转相机
+## 9. 视角语义：按拓扑决定（头转 / 整体旋转）
 
-数据集的"大角度"是**头转、肩/胸不动**；绕头心转相机（`orbit_w2c`）会把胸口
-一起转走，与 GT 差约 12 dB。因此修复图、showcase、前端视角
-统一走 `tracking/pose_drive.py`：
+yaw/pitch 在同一个渲染入口里有两种解释，判据只有**拓扑**，实现只有一处
+（`tracking/view_turn.py`），GUI / `render_test` / 新视角监督共用：
+
+| 拓扑 | 语义 | 为什么 |
+|---|---|---|
+| 纯头（FLAME + 牙齿） | **头转**：相机不动，顶点绕颈关节转 | 数据集的"大角度"就是头转、肩胸不动；绕头心转相机会把胸口一起转走，与 GT 差约 12 dB |
+| 复合拓扑（FLAME + 静态躯干） | **整体旋转**：相机绕整模型中心转 | 躯干是静态几何，只转头会把它留在原地 —— 看到的是"头在肩上扭"，不是模型侧面 |
+
+头转的实现（`tracking/pose_drive.py`）：
 
 ```
-v' = D·(v − J) + J
+v' = D·(v - J) + J
 ```
 
 - `J` 是颈关节（有 RDF 时由 `identity` 算，缺 RDF 时用过渡带质心）；
 - `D` 是相对当前头姿的增量旋转。
 
 整张网格（颈根、牙齿、头发）一起绕颈根转，与 RDF 的 `global` 整头语义一致；
-**不做**按 `1−root` 权重的颈椎蒙皮。`turn(idx, 0)` 与数据集网格**逐位一致**
-（`tests/unit/test_pose_drive.py`）；网格拓扑对不上时才退回相机绕转。
+**不做**按 `1-root` 权重的颈椎蒙皮。`turn(idx, 0)` 与数据集网格**逐位一致**
+（`tests/unit/test_pose_drive.py`）。
+
+整体旋转的实现（`view_turn.orbit_camera`）：`orbit_w2c(w2c, center, yaw, pitch)`，
+`center` 取**当前帧完整网格**的质心（复合拓扑已含静态段）—— 只绕头心转，
+躯干会慢慢移出画面。`yaw=pitch=0` 恒等。
 
 ## 10. 评测
 

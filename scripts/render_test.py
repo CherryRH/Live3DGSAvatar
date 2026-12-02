@@ -427,18 +427,31 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
     base = driver.base_index(train_only=n - held)
     yaws = [float(v) for v in str(args.large_angle_yaws).split(",")
             if str(v).strip()]
+    from live3dgsavatar.tracking import view_turn
+
+    # 纯头：头转（与 GT 同语义）。复合拓扑：整体旋转（相机绕模型中心转），
+    # 否则躯干留在原地，量的不是"模型侧面"。
+    body = view_turn.is_body_rotation(scene)
+    base_w2c = camera.w2c[0].detach().cpu()
     out: dict[str, dict] = {}
     ref_sharp = None
     for yaw in [0.0] + yaws:
-        turned = driver.turn(base, yaw, 0.0)
-        mesh = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
+        if body:
+            pose = driver.turn(base, 0.0, 0.0)      # 恒等：拿基帧网格与权重
+            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda())
+            weight = pose.weight.unsqueeze(0).cuda()
+            cam = view_turn.orbit_camera(scene, verts[0], base_w2c, yaw, 0.0,
+                                         device="cuda")
+        else:
+            pose = driver.turn(base, yaw, 0.0)
+            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda())
+            weight = pose.weight.unsqueeze(0).cuda()
+            cam = camera
+        mesh = _mesh_from_head(scene, verts)
         with torch.no_grad():
-            res = render_frame(avatar, avatar_rasterizer[0], mesh,
-                               turned.weight.unsqueeze(0).cuda(), camera,
+            res = render_frame(avatar, avatar_rasterizer[0], mesh, weight, cam,
                                torch.zeros(1, 3, 1, 1, device="cuda"))
-            ids = face_id_map(scene.append_static(turned.mesh.unsqueeze(0).cuda()),
-                              _faces(scene),
-                              camera, glctx, flip_y=False)
+            ids = face_id_map(verts, _faces(scene), cam, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
         surf = (ids >= 0).cpu().numpy()
         alpha = res.alpha[0, 0].cpu().numpy()
@@ -692,10 +705,15 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     with torch.no_grad():
         gs = avatar.deform(mesh, weight)
 
-    # 有 RDF 跟踪结果就按"头转"渲染（与 GT 语义一致），否则退回相机绕转
+    # 纯头模型：有 RDF 跟踪结果就按"头转"渲染（与 GT 语义一致）。
+    # 复合拓扑模型：**整体旋转**（相机绕模型中心转），躯干跟着一起转 ——
+    # 只转头会把静态躯干留在原地，看到的不是模型侧面。
+    from live3dgsavatar.tracking import view_turn
+
+    body = view_turn.is_body_rotation(scene)
     driver = None
     data_dir = getattr(args, "data", None)
-    if data_dir is not None:
+    if data_dir is not None and not body:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         try:
             driver = PoseDriver(Path(data_dir))
@@ -716,7 +734,13 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())
             cam = Camera(K=K, w2c=w2c_data.unsqueeze(0),
                          width=scene.width, height=scene.height).to("cuda")
+        elif body:
+            # 整体旋转：模型绕自身中心转，不与基帧头姿做任何补偿
+            view = orbit_w2c_matrix(w2c_data, center, rotation_y(yaw))
+            cam = Camera(K=K, w2c=view.unsqueeze(0),
+                         width=scene.width, height=scene.height).to("cuda")
         else:
+            # 纯头但没有 RDF：用"绝对头姿"抵消基帧头姿，避免残留 roll
             R_target = (rotation_x(0.0) @ rotation_y(yaw))[:3, :3]
             view = orbit_w2c_matrix(w2c_data, center, R_target @ head_R.T)
             cam = Camera(K=K, w2c=view.unsqueeze(0),
