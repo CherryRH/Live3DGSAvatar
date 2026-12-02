@@ -117,7 +117,7 @@ python scripts/render_test.py --subject bala --dataset bala \
 ### 大角度指标（`perf.large_angle`，默认 ±45°）
 
 留出集几乎全是正脸（bala p50 yaw 0.9°），PSNR 看不出大角度退化。`render_test.py`
-默认再按 **±45° 头转**（相机不动、由 `pose_drive` 转基帧）渲染两张，记录：
+默认再按 **±45° 视角变化**渲染两张（纯头模型是头转、带躯干的统一模型是整体旋转，见 `docs/TRAINING.md` §9），记录：
 
 | 字段 | 含义 |
 |---|---|

@@ -131,7 +131,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--save-images", action="store_true",
                    help="额外落盘渲染 PNG（默认只出对比视频；多模型时按版本分子目录）")
     p.add_argument("--large-angle", dest="large_angle", action="store_true",
-                   default=True, help="额外算大角度指标（默认开，±45° 头转）")
+                   default=True, help="额外算大角度指标（默认开，±45° 视角变化）")
     p.add_argument("--no-large-angle", dest="large_angle", action="store_false",
                    help="关闭大角度指标")
     p.add_argument("--large-angle-yaws", default="45,-45",
@@ -353,7 +353,7 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "ssim": "mask 外置 0 后的局部 SSIM（背景无关）",
         "lpips_scope": "full-image（两侧都合成到同一 metrics 背景）",
         "metric_background": list(background),
-        "large_angle_views": "render_test --large-angle-yaws（默认 ±45° 头转）",
+        "large_angle_views": "render_test --large-angle-yaws（默认 ±45°）",
         "lpips": {"backbone": "alex", "version": lpips_version},
     }
 
@@ -401,7 +401,7 @@ def _frontal_frame(scene, frames: list[int]) -> int:
 
 
 def _large_angle_metrics(avatar, scene, args) -> dict | None:
-    """大角度质量：头转 ±45°，在**没有 GT** 的情况下量化几何/锐度/薄雾。
+    """大角度质量：±45° 视角变化，在**没有 GT** 的情况下量化几何/锐度/薄雾。
 
     这些量与留出集 PSNR 互补：留出集几乎全是正脸，看不出大角度退化。
     """
