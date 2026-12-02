@@ -24,10 +24,8 @@ L1 + SSIM 0.1 + 新视角 spill；LPIPS 默认关。验证集取末尾 30%。
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import sys
-import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -194,7 +192,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from live3dgsavatar.config import load_config
-    from live3dgsavatar.data.models import promote_model
 
     cfg = load_config()
 
@@ -385,9 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.training.objectives import Objective
     from live3dgsavatar.training.plans import GroupPlan, ParameterPlan
-    from live3dgsavatar.training.schedule import EarlyStopping
-    from live3dgsavatar.training.trainer import (CheckpointHook, LogHook, Trainer,
-                                                 ValidationHook)
+    from live3dgsavatar.training.trainer import Trainer
 
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -700,65 +695,16 @@ def main(argv: list[str] | None = None) -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    from live3dgsavatar.core.io.ply import save_ply
+    # 存档 / 验证 / 早停：与其他训练入口共用一套装配（pipeline/checkpoints.py）。
+    from live3dgsavatar.pipeline.checkpoints import CheckpointManager
 
-    # 训练循环内的墙钟：每次存盘打印累计耗时，report 里也留一份。
-    # t0 在 trainer.run() 前才置位，不把数据加载/预处理算进训练时间。
-    timing = {"t0": None, "best": None, "saves": []}
-
-    def _elapsed() -> float:
-        return 0.0 if timing["t0"] is None else time.perf_counter() - timing["t0"]
-
-    def save(iteration: int) -> None:
-        path = out_dir / f"model_{iteration:06d}.ply"
-        save_ply(avatar, path)
-        secs = _elapsed()
-        timing["saves"].append({"iteration": iteration, "file": path.name,
-                                "seconds": round(secs, 1)})
-        print(f"  [save] 第 {iteration} 步 {path.name}（累计 {secs:.1f}s）",
-              flush=True)
-
-    early_metric_name = (early_metric or
-                         ("psnr_surface" if stage == "hard_surface" else "score"))
-    # 指标必须真的会被算出来，否则 ValidationHook 永远不 update，
-    # 跑满预算却没有 best 模型（评审 B6）。
-    if early_metric_name == "psnr_surface" and stage != "hard_surface":
-        raise SystemExit(
-            "[error] --early-metric psnr_surface 只适用于 --stage hard_surface")
-    if early_metric_name == "score" and stage == "hard_surface":
-        raise SystemExit(
-            "[error] --early-metric score 只适用于 base 阶段")
-
-    def save_best(iteration: int, metric: float) -> None:
-        """验证指标刷新最好成绩时存一份 —— 后训变差也能拿回好的那份。"""
-        save_ply(avatar, out_dir / "model_best.ply")
-        secs = _elapsed()
-        timing["best"] = secs
-        shown_psnr = (last_eval.get("psnr_surface", last_eval.get("psnr", float("nan")))
-                      if stage == "hard_surface"
-                      else last_eval.get("psnr", float("nan")))
-        if early_metric_name == "score":
-            print(f"  [best] 第 {iteration} 步 score {metric:.2f}"
-                  f"（PSNR {last_eval.get('psnr', float('nan')):.2f}，"
-                  f"SSIM {last_eval.get('ssim', float('nan')):.4f}，"
-                  f"LPIPS {last_eval.get('lpips', float('nan')):.4f}）"
-                  f" → model_best.ply（累计 {secs:.1f}s）", flush=True)
-        else:
-            label = {"psnr_surface": "表面 PSNR", "psnr": "PSNR（mask 内）"}.get(
-                early_metric_name, early_metric_name)
-            print(f"  [best] 第 {iteration} 步 {label} {metric:.2f} dB"
-                  f" → model_best.ply（累计 {secs:.1f}s）", flush=True)
-
-    val_hook = ValidationHook(
-        source=val_src, evaluate=evaluate, every=eval_every,
-        early_stop=EarlyStopping(patience=patience, min_delta=min_delta),
-        metric=early_metric_name,
-        on_improve=save_best, start_after=early_stop_after)
-    hooks = [
-        LogHook(every=100),
-        val_hook,
-        CheckpointHook(save=save, every=save_every),
-    ]
+    ckpt = CheckpointManager(
+        avatar=avatar, out_dir=out_dir, stage=stage, val_source=val_src,
+        evaluate=evaluate, eval_every=eval_every, patience=patience,
+        min_delta=min_delta, early_stop_after=early_stop_after,
+        save_every=save_every, early_metric=early_metric, last_eval=last_eval)
+    hooks = ckpt.hooks
+    val_hook, timing = ckpt.val_hook, ckpt.timing
     if need_support:
         def sample_face_stats(n_frames: int):
             """逐面真实前景像素数（只统计真实数据，给新视角 hole 用）。
@@ -1011,7 +957,7 @@ def main(argv: list[str] | None = None) -> int:
                       iterations=iterations, batch_size=batch_size,
                       blend_start=blend_start, hooks=hooks, device=device,
                       post_step=post_step)
-    timing["t0"] = time.perf_counter()
+    ckpt.start()
     report = trainer.run()
 
     # 最终模型（训练结束时的那一份）—— 定期存档已在 CheckpointHook 里做过
@@ -1019,76 +965,24 @@ def main(argv: list[str] | None = None) -> int:
 
     final_ply = out_dir / "model.ply"
     save_ply(avatar, final_ply)
+    print(f"\n最终模型：{final_ply}（累计 {ckpt.elapsed():.1f}s）")
 
-    print(f"\n最终模型：{final_ply}（累计 {_elapsed():.1f}s）")
+    # 摘要 / 报告 / 装入 models/：与其他训练入口共用（pipeline/promote.py）
+    from live3dgsavatar.pipeline.promote import RunMeta, promote_run, summarise_run, write_report
 
-    print(f"\n训练结束：{report.iterations} 步，{report.seconds:.1f} s，"
-          f"{report.iters_per_s:.2f} it/s")
-    if report.best_metric is not None:
-        best_secs = timing["best"]
-        suffix = f"，累计 {best_secs:.1f}s" if best_secs is not None else ""
-        _label = {"score": "score", "psnr": "PSNR（mask 内）",
-                  "psnr_surface": "表面 PSNR"}.get(
-            early_metric_name, early_metric_name)
-        _unit = " dB" if early_metric_name in ("psnr", "psnr_surface") else ""
-        print(f"  最佳验证 {_label} {report.best_metric:.2f}{_unit}"
-              f"（第 {report.best_iteration} 步{suffix}）")
-    if report.stopped_early:
-        print(f"  早停   : 连续 {patience} 次验证提升 < {min_delta:g} dB"
-              f"（每 {eval_every} 步验证）")
-    eval_history = [
-        {"iteration": int(it),
-         **{k: float(v) for k, v in metrics.items()
-            if isinstance(v, (int, float, np.integer, np.floating))}}
-        for it, metrics in val_hook.history
-    ]
-    # best_psnr 必须是"best 那一步真实的 PSNR"，不能塞组合分（评审 B3）
-    best_psnr = None
-    best_metric_values: dict = {}
-    for it, metrics in val_hook.history:
-        if report.best_iteration is not None and int(it) == int(report.best_iteration):
-            best_metric_values = {k: float(v) for k, v in metrics.items()
-                                  if isinstance(v, (int, float, np.integer, np.floating))}
-            best_psnr = best_metric_values.get("psnr",
-                                               best_metric_values.get("psnr_surface"))
-            break
-    report_path = out_dir / "report.json"
-    report_path.write_text(json.dumps({
-        "subject": subject, "work_name": work, "stage": stage,
-        "iterations": report.iterations, "seconds": report.seconds,
-        "best_psnr": best_psnr, "best_iteration": report.best_iteration,
-        "best_metric": report.best_metric,
-        "best_metric_name": early_metric_name,
-        "best_metric_values": best_metric_values,
-        "best_saved": bool(report.best_saved),
-        "best_seconds": (round(timing["best"], 1)
-                         if timing["best"] is not None else None),
-        "checkpoints": timing["saves"],
-        "eval_every": eval_every, "patience": patience,
-        "min_delta": min_delta, "early_stop_after": early_stop_after,
-        "ssim_weight": ssim_weight, "lpips_weight": lpips_weight,
-        "lpips_from": lpips_from,
-        "eval_history": eval_history,
-        "stopped_early": report.stopped_early,
-    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    meta = RunMeta.of(settings, metric_name=ckpt.metric_name)
+    summarise_run(meta, report, timing)
+    report_path, _ = write_report(out_dir=out_dir, meta=meta, report=report,
+                                  val_hook=val_hook, timing=timing)
 
-    best_ply = out_dir / "model_best.ply"
-    src = best_ply if best_ply.is_file() else final_ply
-    print(f"  装入来源：{src.name}")
     name = args.promote_name or work
-    target = models_dir / subject / name
     try:
-        promote_model(source_ply=src, structure_config=model_cfg,
-                      report=report_path, target=target, force=args.force)
+        promote_run(out_dir=out_dir, report_path=report_path,
+                    target=models_dir / subject / name, subject=subject,
+                    name=name, structure_config=model_cfg, force=args.force)
     except (FileExistsError, FileNotFoundError) as e:
         print(f"[error] {e}", file=sys.stderr)
         return 1
-    print(f"已装入：{target}")
-    # 最终模型只保留在 models/；output/train 只留 checkpoint 与报告。
-    for duplicate in (final_ply, best_ply):
-        if duplicate.is_file():
-            duplicate.unlink()
-    print(f"  评测：bash eval.sh --subject {subject} --work-name {name}")
     return 0
 
 
