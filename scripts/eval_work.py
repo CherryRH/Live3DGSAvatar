@@ -36,6 +36,10 @@ def parse_args(argv=None):
     p.add_argument("--test-ratio", type=float, default=0.3)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--region-masks", type=Path, default=None)
+    p.add_argument("--lpips-frames", type=int, default=30,
+                   help="用多少帧算 LPIPS（0=不算；LPIPS 贵，默认抽 30 帧）")
+    p.add_argument("--ply", type=Path, default=None,
+                   help="直接指定 PLY（评 output/train 里的中间 checkpoint 用）")
     p.add_argument("--json", type=Path, default=None, help="把报告写到这个文件")
     return p.parse_args(argv)
 
@@ -57,7 +61,8 @@ def main(argv=None) -> int:
     from live3dgsavatar.data.rgba import composite_rgba
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.data.static_layer import resolve_static_mesh
-    from live3dgsavatar.evaluation.protocol import (summarize_quality,
+    from live3dgsavatar.evaluation.protocol import (lpips_score,
+                                                    summarize_quality,
                                                     summarize_regions)
     from PIL import Image
 
@@ -67,12 +72,14 @@ def main(argv=None) -> int:
     data_dir = resolve_data_dir(cfg)
     models_dir = Path(str(cfg.get("paths.model_dir", "models")))
     model_dir = models_dir / args.subject / args.work
-    ply = model_dir / "model.ply"
+    ply = args.ply or (model_dir / "model.ply")
     if not ply.is_file():
         raise SystemExit(f"[error] 找不到模型：{ply}")
 
     # 合并模型（带 static_mesh.npz）要载入复合拓扑，否则 face_id 越界
-    static = resolve_static_mesh(model_dir)
+    # 中间 checkpoint 所在目录没有 static_mesh.npz，退回按 work 名找
+    static = resolve_static_mesh(model_dir) or resolve_static_mesh(
+        models_dir / args.subject / args.work)
     scene = load_scene(cfg, frames=-1, device="cuda", static_mesh=static)
     avatar = load_ply(ply, config=read_embedded_config(ply), device="cuda")
     cam = Camera.from_intrinsics_extrinsics(
@@ -116,6 +123,13 @@ def main(argv=None) -> int:
 
     quality = summarize_quality(images, gt)
     quality["regions"] = summarize_regions(images, gt, masks)
+    if args.lpips_frames > 0:
+        picked = sorted(images)[:: max(1, len(images) // args.lpips_frames)]
+        scores = [lpips_score(images[i], gt[i][0]) for i in picked[:args.lpips_frames]]
+        scores = [v for v in scores if v is not None]
+        if scores:
+            quality["lpips"] = {"median": float(np.median(scores)),
+                                "n": len(scores)}
 
     def median(block):
         return (block or {}).get("psnr_masked", {}).get("median")
