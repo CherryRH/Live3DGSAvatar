@@ -596,7 +596,8 @@ def test_set_drive_dataset_swaps_scene_and_frame_count() -> None:
 
     called: dict = {}
 
-    def fake_load_scene(cfg, frames=None, device=None, data_dir=None):  # noqa: ANN001
+    def fake_load_scene(cfg, frames=None, device=None, data_dir=None,
+                        static_mesh=None):  # noqa: ANN001
         called["data_dir"] = data_dir
         return _tiny_scene(num_frames=11)
 

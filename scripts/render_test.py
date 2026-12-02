@@ -371,8 +371,12 @@ from live3dgsavatar.evaluation.protocol import (  # noqa: E402
 # ------------------------------------------------------------- 渲染 --
 
 def _mesh_from_head(scene, verts):
-    """头/牙齿顶点 → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
+    """头/牙齿顶点 → 渲染用 Mesh（拓扑/UV 来自数据集）。
+
+    合并模型（复合拓扑）没有躯干顶点就索引越界，所以先补上静态段。
+    """
     from live3dgsavatar.core.types import Mesh
+    verts = scene.append_static(verts)
     return Mesh(verts=verts, faces=scene.faces, uvs=scene.uvs,
                 uv_faces=scene.uv_faces)
 
@@ -432,7 +436,8 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
             res = render_frame(avatar, avatar_rasterizer[0], mesh,
                                turned.weight.unsqueeze(0).cuda(), camera,
                                torch.zeros(1, 3, 1, 1, device="cuda"))
-            ids = face_id_map(turned.mesh.unsqueeze(0).cuda(), _faces(scene),
+            ids = face_id_map(scene.append_static(turned.mesh.unsqueeze(0).cuda()),
+                              _faces(scene),
                               camera, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
         surf = (ids >= 0).cpu().numpy()

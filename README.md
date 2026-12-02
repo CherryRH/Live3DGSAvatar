@@ -119,6 +119,8 @@ python scripts/build_torso.py --subject user1 && python scripts/prepare_torso_as
 python scripts/train.py --subject user1 --work-name head_regions --layer head --regions
 python scripts/train.py --subject user1 --work-name torso_regions --layer torso --regions
 python scripts/eval_layered.py --subject user1 --head-work head_regions --torso-work torso_regions
+python scripts/merge_avatar_layers.py --subject user1 --head-work head_regions --torso-work torso_regions
+# → models/user1/layered：一个模型一次渲染两层，GUI 直接选 layered 就能看
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
 # 修复图（缺省时 train_avatar.sh 会用 base 自动生成；SyncFix 路径见 configs/local.yaml）
 bash train_avatar.sh --subject <对象>                    # 盘状 + 修复图 + 退火，默认不加密
@@ -143,6 +145,7 @@ bash run_gui.sh --subject <对象> --work-name base
 | `make_region_masks.py` | 从人像解析估领口、写 `region_masks.npz`（只加掩码） | `datasets/<对象>/region_masks.npz` |
 | `prepare_torso_asset.py` | 躯干模板 → 训练资产（三角化 + 柱面 UV） | `datasets/<对象>/torso_asset.npz` |
 | `eval_layered.py` | 头/躯干两个模型分层合成评测（分区指标 + showcase） | `output/layered/<对象>/<头>+<躯干>/` |
+| `merge_avatar_layers.py` | 头层 + 躯干层合并成**一个**模型 work（复合拓扑，一次渲染） | `models/<对象>/layered/` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
 | `run_gui.sh` | 浏览器预览与实时驱动 | 本地 Web 页面 |
 | `run_tracking.sh` | 启动 RDF 实时追踪服务 | 追踪 sidecar |

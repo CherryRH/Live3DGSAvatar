@@ -297,9 +297,14 @@ class Session:
         # 载入全部才能让「数据集帧」滑块走满全程。
         # ⚠️ 不要改用 `render.frames`（那是渲染测试的采样量，会让滑块被夹住）。
         preload = int(cfg.get("app.preload_frames", -1))
+        # 分层的"合并模型"带一段逐帧不动的静态子网格（躯干）；它把拓扑扩展成
+        # FLAME + 躯干，一个 avatar 就能渲染两层。没有就返回 None，走原路径。
+        from ..data.static_layer import resolve_static_mesh
+        static_path = resolve_static_mesh(model_ply.parent)
         # ⚠️ 显式给出设备：`load_scene` 会把**帧、拓扑、相机**统一搬到该设备，
         #    下面的 `load_ply(device="cuda")` 与 `Camera.to("cuda")` 才与之一致。
-        scene = load_scene(cfg, frames=preload, device=self.device)
+        scene = load_scene(cfg, frames=preload, device=self.device,
+                           static_mesh=static_path)
 
         av_cfg = resolve_avatar_config(cfg, model_ply)
         try:
@@ -391,8 +396,11 @@ class Session:
             return self.state()
 
         preload = int(self.cfg.get("app.preload_frames", -1))
+        from ..data.static_layer import resolve_static_mesh
+        static_path = (resolve_static_mesh(self.model_path.parent)
+                       if self.model_path is not None else None)
         scene = load_scene(self.cfg, frames=preload, device=self.device,
-                           data_dir=data_dir)
+                           data_dir=data_dir, static_mesh=static_path)
 
         # 拓扑必须与模型训练时的一致：每个高斯都绑在"某个面 + 重心坐标"上，
         # 面数或顶点数一变，绑定就指向了错的三角形。
@@ -624,6 +632,18 @@ class Session:
                       width=self.scene.width,
                       height=self.scene.height).to(self.device)
 
+    def _append_static(self, verts: torch.Tensor) -> torch.Tensor:
+        """把合并模型的静态段接回顶点末尾（`[B,V,3]`）。
+
+        合并模型（`scripts/merge_avatar_layers.py`）的拓扑是 FLAME + 躯干；但
+        `PoseDriver.turn()` 只返回 FLAME 顶点。静态段逐帧不变，拼回去即可
+        （实现只有一处：`Scene.append_static`）。
+        """
+        scene = self.scene
+        if scene is None or getattr(scene, "static", None) is None:
+            return verts
+        return scene.append_static(verts)
+
     def _mesh_from_head(self, mesh):
         """头/牙齿 `[1,V,3]` → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
         return Mesh(verts=mesh, faces=self.scene.faces, uvs=self.scene.uvs,
@@ -656,7 +676,8 @@ class Session:
                     turned = driver.turn(int(self.timeline.index),
                                          float(self.params.yaw),
                                          float(self.params.pitch))
-                    mesh = turned.mesh.unsqueeze(0).to(self.device)
+                    mesh = self._append_static(
+                        turned.mesh.unsqueeze(0).to(self.device))
                     blend_weight = turned.weight.unsqueeze(0).to(self.device)
                 except Exception:
                     pass

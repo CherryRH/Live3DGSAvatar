@@ -194,7 +194,22 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 `--layer head|torso` 用同一套区域掩码分别训练头层与躯干层：每层只监督自己的
 区域，躯干层的形变基永不激活（静态）。躯干模板用现有参数网格：
 `build_torso.py` → `prepare_torso_asset.py` → `train.py --layer torso`。
-合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5。
+注意 alpha 目标是 `mask × 本层区域**软**权重`：过渡带里两层各画一半，
+所以领口在**合成时**只有约 0.78 的覆盖率（`docs/REGIONS.md` §6 已知限制）。
+
+合并成一个模型（GUI 只能载入一个）：
+
+```bash
+python scripts/merge_avatar_layers.py --subject <对象> \
+    --head-work <头层> --torso-work <躯干层>
+# → models/<对象>/layered/：复合拓扑（FLAME + 静态躯干），一次渲染两层
+```
+
+合并模型与 `eval_layered.py` 的合成结果同量级（同一批帧上略高），但只有一个
+模型、一次光栅化，层间遮挡由深度排序决定。`load_scene` 看到
+`<work>/static_mesh.npz` 会自动拼拓扑，所有入口无需改动。
+
+合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5–3.6。
 
 ## 9. 视角语义：头转，不是转相机
 

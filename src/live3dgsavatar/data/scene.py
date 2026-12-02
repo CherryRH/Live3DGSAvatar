@@ -50,6 +50,9 @@ class Scene:
     #: 逐帧内参（可选）。"每帧裁剪框不同"的数据源需要它；
     #: 数据集是固定相机，保持 ``None`` 即可。
     K_list: list | None = None
+    #: 复合拓扑里的**静态段**（合并模型才有）：`StaticLayer` 或 None。
+    #: 头转类渲染（showcase / GUI 视角）只拿到 FLAME 顶点，要把它接回去。
+    static: object | None = None
 
     @property
     def num_frames(self) -> int:
@@ -60,6 +63,19 @@ class Scene:
     def total_frames(self) -> int:
         """数据集总帧数；未载入的帧无法访问。"""
         return self.dataset_frames or len(self.frames)
+
+    def append_static(self, verts):
+        """把静态段接在顶点末尾 `[B,V,3]`；普通模型原样返回。
+
+        `PoseDriver.turn()` 只返回 FLAME 顶点，而合并模型的 `faces` 是复合的
+        （FLAME + 躯干）。不接回去，面表就会索引到越界顶点（CUDA 断言）。
+        """
+        if self.static is None:
+            return verts
+        layer = self.static
+        sv = torch.from_numpy(layer.verts).to(verts.device, verts.dtype)
+        return torch.cat([verts, sv.unsqueeze(0).expand(verts.shape[0], -1, -1)],
+                         dim=1)
 
     def frames_tensor(self, idx: list[int], device: str | None = None):
         """按索引取网格顶点，堆成 `[B, V, 3]`。
@@ -91,6 +107,7 @@ def load_scene(
     device: str | None = None,
     data_dir: Path | None = None,
     frame_offset: int = 0,
+    static_mesh: Path | None = None,
 ) -> Scene:
     """加载模板几何、相机与若干帧的网格顶点。
 
@@ -103,6 +120,10 @@ def load_scene(
         device: 目标设备；``None`` 用 `runtime.device`（``cpu`` 便于无 GPU 自检）
         data_dir: 直接指定数据集目录。**用任意数据集驱动**时走这里 ——
             此时 `subject` 只决定模型路径，数据路径与它解耦
+        static_mesh: 可选，`StaticLayer` 的 npz（`static_mesh.npz`）。
+            给了就把这段**逐帧不变**的子网格接在 FLAME 顶点后面，返回的
+            `Scene` 是"复合拓扑"（`faces`/`uv_faces` 已偏移）。分层模型合并成
+            一个 work 后靠它一次渲染两层（见 `data/static_layer.py`）。
     """
     cfg = config or load_config()
     if subject is not None:
@@ -129,8 +150,47 @@ def load_scene(
             f"数据集格式无法识别：{data_dir}\n"
             f"需要 {MANIFEST_NAME}（自包含清单），或 checkpoint/（每帧 3DMM 参数）。\n"
             "数据集格式见 configs/ 与 build_dataset.sh。")
+    if static_mesh is None:
+        # 配置指向的模型 work 若带静态子网格（合并模型），默认就用它 ——
+        # 这样"载入合并模型"在任何入口（渲染测试 / GUI / 评测）都自动拿到
+        # 复合拓扑，不需要每个脚本各自传一遍。
+        static_mesh = static_mesh_from_config(cfg)
+    if static_mesh is not None:
+        scene = _append_static_layer(scene, Path(static_mesh))
     _warn_if_images_missing(data_dir, cfg)
     return scene
+
+
+def static_mesh_from_config(cfg: Config) -> Path | None:
+    """配置里的 (subject, work_name) 指向的 work 有 `static_mesh.npz` 就返回它。"""
+    from .static_layer import resolve_static_mesh
+
+    subject = str(cfg.get("subject") or "").strip()
+    work = str(cfg.get("work_name") or "").strip()
+    if not subject or not work:
+        return None
+    root = Path(str(cfg.get("paths.model_dir", "models")))
+    return resolve_static_mesh(root / subject / work)
+
+
+def _append_static_layer(scene: Scene, path: Path) -> Scene:
+    """把静态子网格接到 Scene 的每一帧后面（**拓扑随之扩展**）。"""
+    from dataclasses import replace
+
+    from .static_layer import StaticLayer
+
+    layer = StaticLayer.load(path)
+    v_flame = int(scene.frames[0]["mesh"].shape[0])
+    f_flame = int(scene.faces.shape[0])
+    faces, uvs, uv_faces = layer.append_to(scene.frames, scene.faces,
+                                           scene.uvs, scene.uv_faces)
+    # 绑定校验：复合拓扑里"FLAME 段"必须还是原来那套，否则 face_id 会错位
+    if int(faces[:f_flame].max()) >= v_flame:
+        raise ValueError(
+            f"{path} 拼接后 FLAME 段的面引用了越界顶点（>{v_flame}）；"
+            "静态网格的 faces 未做偏移？")
+    return replace(scene, faces=faces, uvs=uvs, uv_faces=uv_faces,
+                   static=layer)
 
 
 # ------------------------------------------------------- checkpoint 格式 --

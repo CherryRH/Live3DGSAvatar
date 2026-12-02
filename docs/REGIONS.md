@@ -118,6 +118,29 @@ python scripts/eval_layered.py --subject user1 \
    开 `head_coverage` 后接缝退化成"头层没覆盖时的先验"，
    `w_head ← 1−(1−w_head)(1−cov)`。
 
+### 3.6 合并成一个 work（GUI 只能载入一个模型）
+
+GUI 是"一个 `avatar` + 一套拓扑"，而分层是两个模型、两套拓扑（头绑 FLAME
+的 5083 顶点、躯干绑 `torso_asset` 的 630 顶点）。直接把躯干层当普通模型载入，
+它的 `face_id` 会指到 FLAME 的三角形上 —— 就是"错误绑定"。
+
+`merge_avatar_layers.py` 把躯干顶点**接在 FLAME 顶点之后**（面表 / UV 面表同步
+偏移），两个层于是活在同一套拓扑里：
+
+```bash
+python scripts/merge_avatar_layers.py --subject user1 \
+    --head-work head_regions --torso-work torso_regions
+# → models/user1/layered/{model.ply, config.yaml, static_mesh.npz, layers.json}
+```
+
+- 躯干段逐帧恒定 → 静止躯干是白拿的，不需要额外骨骼；
+- 一次光栅化渲染，**层间遮挡由深度排序决定**（2D 加权合成做不到这一点）；
+- 躯干层的形变基清零（否则会被头层的权重投影 MLP 带动）；
+- `load_scene` 看到 `<work>/static_mesh.npz` 就自动拼拓扑，训练/评测/GUI 都不用改。
+
+同一批留出帧上：合并单次渲染 21.28 dB / 合成 21.12 dB（均值口径），
+且合并版只有一次渲染、一个模型（GUI 直接可选）。
+
 ## 4. 评测侧
 
 ```bash
@@ -174,7 +197,10 @@ color = C + background·(1 − A)
    "颈部整块刚性"，这是预期行为，不是 bug；解法是颈部 twist 场（尚未实现）。
 3. **颈带很薄**：三块互补归一化后，`collar` 的 argmax 区域只有 1–2 行（512² 上约
    10 行）。做损失没问题（用软权重），做"区域二值掩码统计"时会偏小。
-4. **头发归属**：头发应始终算 head。解析模型把头发判成衣服时，`rows` 会被中位行
+4. **过渡带半透明**：两层在接缝带里各画一半（软 alpha 目标），合成后覆盖约 0.78，
+   领口略暗。合并成单次渲染（§3.6）没有这个问题（覆盖约 0.88）：深度排序是
+   "直接叠"，不是加权平均。
+5. **头发归属**：头发应始终算 head。解析模型把头发判成衣服时，`rows` 会被中位行
    约束拉回来；极端情况（长发盖住肩）需要人工检查 `meta["valid_ratio"]`。
 
 ## 7. 新数据集接入检查清单
