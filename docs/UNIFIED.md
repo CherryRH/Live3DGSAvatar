@@ -16,17 +16,34 @@
 | 逐像素/逐样本权重 | `weight_map` / `sample_weight` |
 | 分区指标 | `quality.regions` |
 
-训练一个统一模型今天只需要：
+训练一个统一模型：
 
 ```bash
-# work 目录里放 static_mesh.npz（复合拓扑），然后照常训：
-python scripts/train.py --subject <对象> --work-name unified \
-    --init-ply models/<对象>/layered/model.ply --layer all --regions
+# 1) 两个分层模型合并成一个 work（复合拓扑 + static_mesh.npz）
+bash scripts/merge_avatar_layers.py --subject <对象> --target unified
+# 2) 在复合拓扑上接着训（躯干段冻结几何，只学颜色/不透明度）
+python scripts/train_unified.py --subject <对象> --work-name unified \
+    --init-ply models/<对象>/unified/model.ply --regions
 ```
 
-`train.py` 负责三件事：把 work 写回 cfg（场景才会发现 `static_mesh.npz`）、
-数据源按同一份静态段拼网格、**躯干段的形变基梯度置零**（静态层不该学头姿）。
-注意 `--nv-every 0`：新视角 spill 用的是 FLAME 表面掩码，会把躯干判成溢出。
+**入口分两套，库只有一套**。`scripts/train.py` 是分层路线（纯头层 `--layer
+head|all`、独立躯干层 `--layer torso`），统一模型走 `scripts/train_unified.py`：
+
+| 模块 | 作用 |
+|---|---|
+| `unified/settings.py` | 在通用 `TrainSettings` 上只加"静态网格 + 策略" |
+| `unified/policy.py` | 归属（`face_id ≥ FLAME 面数`）→ 梯度分配（冻结躯干几何与基） |
+| `unified/pipeline.py` | 编排：复合拓扑 → 数据源 → 渲染 → 训练 → 收尾 |
+
+共用的是库：`data/`（数据源、静态段、复合拓扑）、`core/`（渲染、绑定）、
+`training/`（目标函数、循环、`param_mask`）、`pipeline/`（参数、设置、渲染、
+评测、存档与报告）。**共享层不得反向依赖 `unified/`**（有测试守着）。
+
+分开的理由：统一模型有四处与纯头层**相反**的取舍 —— 不用姿态驱动（整头旋转
+会把躯干一起转走）、强制关新视角监督（spill 按 FLAME 表面判溢出，躯干在表面
+外）、不做几何初始化、不做修复图混采。这些都在 `unified/pipeline.py` 里显式
+拒绝，而不是在同一份 `main` 里堆 `if`；Stage 1 的策略实验因此不会碰到
+rgb/base/avatar 三条已验证的配方。
 
 ## 2. 算法：三件套
 
@@ -42,9 +59,11 @@ python scripts/train.py --subject <对象> --work-name unified \
 ### 2.2 梯度分配
 
 1. **区域归一化**（已有）：头不会被躯干的面积稀释。
-2. **区域 lr + 基梯度置零**（已接）：躯干段 `xyz_b/rotation_b/color_b` 梯度置零。
-   这是唯一必须的"硬"约束，且落在**参数层**，不在图像层。
-3. **自适应均衡**（待做）：按两块梯度范数做 EMA 缩放（GradNorm 思路）。
+2. **基梯度置零**（已接，`unified/policy.py` → `training/param_mask.py`）：
+   躯干段 `xyz/scaling/rotation` 与 `xyz_b/rotation_b/color_b` 梯度置零，只留
+   颜色/不透明度。这是唯一必须的"硬"约束，且落在**参数层**，不在图像层。
+3. **区域 lr**（待做）：按归属给不同组学习率，而不是把梯度清成 0。
+4. **自适应均衡**（待做）：按两块梯度范数做 EMA 缩放（GradNorm 思路）。
 
 ### 2.3 动态分裂/剪枝
 
@@ -57,10 +76,10 @@ python scripts/train.py --subject <对象> --work-name unified \
 
 | 风险 | 证据 | 对策 |
 |---|---|---|
-| 梯度失衡：头把躯干的梯度吃掉 | 2026-11-26：体层单独 19.9 dB，联合只有 15.0 dB | 区域归一化 + 区域 lr + 基梯度置零（已接）；自适应均衡 |
+| 梯度失衡：头把躯干的梯度吃掉 | 2026-11-26：体层单独 19.9 dB，联合只有 15.0 dB | 区域归一化（已有）+ 基梯度置零（已接）；区域 lr 与自适应均衡待做 |
 | 容量/texel 密度不匹配 | 头 tex 256/各向同性 0.8mm vs 躯干 tex 384/盘状 1.8×0.5mm | 躯干改 free 高斯，或按需求分 UV 面积 |
 | 头姿串到躯干 | 基若不冻结，躯干会随头转 | 躯干基梯度置零（已接） |
-| 新视角 spill 把躯干判成溢出 | spill 用 FLAME 表面掩码 | 统一模型先关 `--nv-every` |
+| 新视角 spill 把躯干判成溢出 | spill 用 FLAME 表面掩码 | `train_unified.py` 强制关闭（打印说明） |
 
 ## 4. 分阶段与门槛（100 帧留出集，均值）
 

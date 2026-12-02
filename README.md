@@ -146,6 +146,7 @@ bash run_gui.sh --subject <对象> --work-name base
 | `prepare_torso_asset.py` | 躯干模板 → 训练资产（三角化 + 柱面 UV） | `datasets/<对象>/torso_asset.npz` |
 | `eval_layered.py` | 头/躯干两个模型分层合成评测（分区指标 + showcase） | `output/render_test/<对象>/<头>+<躯干>/` |
 | `merge_avatar_layers.py` | 头层 + 躯干层合并成**一个**模型 work（复合拓扑，一次渲染） | `models/<对象>/layered/` |
+| `train_unified.py` | 统一模型：在合并 work 上接着训一个高斯集（躯干段只学外观，见 `docs/UNIFIED.md`） | `models/<对象>/<版本>/` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
 | `run_gui.sh` | 浏览器预览与实时驱动 | 本地 Web 页面 |
 | `run_tracking.sh` | 启动 RDF 实时追踪服务 | 追踪 sidecar |

@@ -81,6 +81,17 @@ def _screenspace_points(xyz: torch.Tensor) -> torch.Tensor:
     return torch.zeros_like(xyz)
 
 
+def make_glctx():
+    """建一个 nvdiffrast 光栅化上下文（UV 绑定、面 id 图共用）。
+
+    放在这里而不是让每个上层脚本自己 `import nvdiffrast`：CUDA 扩展只允许在
+    本文件出现（见 `tests/unit/test_architecture.py`），上层拿这个函数即可。
+    """
+    import nvdiffrast.torch as dr  # noqa: PLC0415
+
+    return dr.RasterizeCudaContext()
+
+
 class SimpleRasterizer:
     """推理用：逐帧构造 `GaussianRasterizer`。
 

@@ -16,6 +16,11 @@
 默认超参取 `configs/train.yaml`：batch 8、20000 步、blend_start 0、
 L1 + SSIM 0.1 + 新视角 spill；LPIPS 默认关。验证集取末尾 30%。
 
+**分工**：本入口是**分层**路线（纯头层 `--layer head|all`、独立躯干层
+`--layer torso`）。"一个高斯集同时覆盖头和上半身"是另一条路线，走
+`scripts/train_unified.py`（编排在 `src/live3dgsavatar/unified/`）—— 拓扑、
+数据、策略都不同，硬塞进同一个 `main` 只会让两边都不敢改。
+
 **参数解析不在这里**：所有"命令行 > 环境变量 > YAML > 兜底"的解析都在
 `live3dgsavatar.pipeline.settings`，结果是不可变的 `TrainSettings`；
 本脚本只做编排（建数据源、建模型、跑 Trainer、落盘与装入模型目录）。
@@ -36,157 +41,12 @@ import live3dgsavatar  # noqa: F401
 # 取用（历史入口），实现已迁到 pipeline；这里保留再导出。
 from live3dgsavatar.pipeline import (  # noqa: E402, F401
     build_settings, resolve_structure_config, snapshot_structure_config)
+from live3dgsavatar.pipeline import args as args_parser  # noqa: E402
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="训练一个约简高斯 blendshape 头像")
-    p.add_argument("--subject", default=None, help="对象名（默认取配置）")
-    p.add_argument("--work-name", default=None, help="版本名（默认取配置）")
-    p.add_argument("--iterations", type=int, default=None, help="覆盖训练步数")
-    p.add_argument("--batch-size", type=int, default=None)
-    p.add_argument("--blend-start", type=int, default=None,
-                   help="第几步开始启用形变基（默认取 config，当前 0）")
-    p.add_argument("--mask-weight", type=float, default=None,
-                   help="背景在损失里的权重；1 表示与前景同权（默认）")
-    p.add_argument("--ssim-weight", type=float, default=None,
-                   help="SSIM 项权重（默认取 config，当前 0.1）")
-    p.add_argument("--lpips-weight", type=float, default=None,
-                   help="LPIPS 项权重（默认 0；建议 >=20000 步再开 0.01–0.03）")
-    p.add_argument("--lpips-from", type=int, default=None,
-                   help="第几步开始启用 LPIPS（默认取配置）")
-    p.add_argument("--random-bg", action="store_true",
-                   help="每批随机背景色（RGBAvatar 的 random_bg_color）")
-    p.add_argument("--train-split", choices=("train", "all"), default=None,
-                   help="训练帧来源：train=前 70%%（默认）；all=全数据集"
-                        "（仅用于对齐后训练口径的诊断，会让留出集指标虚高）")
-    p.add_argument("--test-ratio", type=float, default=None,
-                   help="验证集比例（0.3 表示末尾 30%%，默认 0.3）")
-    p.add_argument("--eval-every", type=int, default=None)
-    p.add_argument("--save-every", type=int, default=None)
-    p.add_argument("--patience", type=int, default=None,
-                   help="验证连续多少次无提升就停（次数 × eval-every 步）")
-    p.add_argument("--min-delta", type=float, default=None,
-                   help="认为'有提升'的最小 dB 幅度")
-    p.add_argument("--prefetch-workers", type=int, default=None,
-                   help="后台预取线程数；0 表示不预取")
-    p.add_argument("--early-metric",
-                   choices=("psnr", "psnr_surface", "score"),
-                   default=None,
-                   help="早停指标；psnr=mask 内 PSNR，psnr_surface=FLAME 表面内 PSNR"
-                        "（几何初始化阶段默认）")
-    p.add_argument("--eval-frames", type=int, default=None,
-                   help="验证只用其中 N 帧（等间隔抽样）；缺省用全部留出集")
-    p.add_argument("--early-stop-after", type=int, default=None,
-                   help="第几步之后允许早停；几何初始化默认 200，其余默认 blend_start+1000")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--model-config", type=Path, default=None,
-                   help="模型结构配置（默认：模型目录里的 config.yaml，"
-                        "没有就用仓库模板 configs/model.yaml）")
-    p.add_argument("--stage", choices=("base", "hard_surface"), default=None,
-                   help="训练阶段标签：base 保持旧流程；hard_surface 从 UV/FLAME "
-                        "初始化，先拟合几何表面（可选工具，主流程不用）")
-    p.add_argument("--surface-spill-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面外半透明溢出的权重（默认取配置）")
-    p.add_argument("--surface-margin", type=int, default=None,
-                   help="几何初始化：surface_spill 的边界余量像素")
-    p.add_argument("--surface-every", type=int, default=None,
-                   help="几何初始化：每多少步计算一次表面 alpha 约束；默认取配置")
-    p.add_argument("--surface-point-weight", type=float, default=None,
-                   help="几何初始化：高斯中心到 FLAME 表面的距离权重")
-    p.add_argument("--surface-normal-weight", type=float, default=None,
-                   help="几何初始化：最短轴与面法线对齐权重")
-    p.add_argument("--surface-scale-weight", type=float, default=None,
-                   help="几何初始化：法向尺度压短权重")
-    p.add_argument("--surface-size-weight", type=float, default=None,
-                   help="几何初始化：切向尺度上限权重")
-    p.add_argument("--surface-iso-weight", type=float, default=None,
-                   help="几何初始化：切向两轴等长（小圆片）权重")
-    p.add_argument("--surface-max-scale", type=float, default=None,
-                   help="几何初始化：切向尺度上限（米）")
-    p.add_argument("--surface-outside-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面外 alpha 归零权重")
-    p.add_argument("--alpha-weight", type=float, default=None,
-                   help="alpha 直接监督权重：向 GT 前景 mask 回归（0=关）")
-    p.add_argument("--surface-bg-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面内、原图无数据区域的 alpha 归零权重")
-    p.add_argument("--repair-dir", type=Path, default=None,
-                   help="几何初始化：额外混入的 SyncFix 修复图目录")
-    p.add_argument("--repair-schedule", default=None,
-                   choices=("none", "linear", "cosine", "ratio"),
-                   help="修复图退火：linear/cosine 衰减权重；ratio 后期减半（2/8→1/8）")
-    p.add_argument("--repair-final-weight", type=float, default=None,
-                   help="退火结束时的修复图样本权重（默认见配置）")
-    p.add_argument("--repair-per-batch", type=int, default=None,
-                   help="每个 batch 的修复图数量；缺省为 batch/2")
-    p.add_argument("--angle-weight", type=float, default=0.0,
-                   help="训练帧按 |yaw| 加权的尺度：20 = 每 20° 权重翻倍；0=均匀")
-    p.add_argument("--freeze-xyz", action="store_true",
-                   help="冻结 xyz / xyz_b（只训练外观与形状参数）")
-    p.add_argument("--densify", action="store_true",
-                   help="统一集合加密：全部高斯漂移，高残差处统一 split/prune")
-    p.add_argument("--densify-every", type=int, default=None)
-    p.add_argument("--densify-count", type=int, default=None)
-    p.add_argument("--densify-max", type=int, default=None)
-    p.add_argument("--densify-prune-opacity", type=float, default=None)
-    p.add_argument("--densify-split-mode", choices=("copy", "subdivide"),
-                   default=None,
-                   help="copy=父不动+追加副本（偏软）；subdivide=父换成两个子高斯")
-    p.add_argument("--densify-split-jitter", type=float, default=None,
-                   help="分裂副本沿自身尺度的随机位移倍数（1σ；0=原地复制）")
-    p.add_argument("--hard-xyz-lr", type=float, default=None,
-                   help="分层全量阶段的 xyz 小学习率；缺省沿用默认")
-    p.add_argument("--hard-offset-cap", type=float, default=None,
-                   help="几何初始化：切空间偏移上限（米）；每步后投影，防止长训练缓慢外漂")
-    p.add_argument("--resume-hard", action="store_true",
-                   help="hard_surface 阶段允许 --init-ply 热启动（带几何约束的 refine）")
-    p.add_argument("--init-ply", type=Path, default=None,
-                   help="从已有 PLY warm start（默认从 UV 绑定新建）")
-
-    p.add_argument("--lr-scale", type=float, default=1.0,
-                   help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
-    p.add_argument("--force", action="store_true",
-                   help="覆盖已存在的产物目录/模型版本（默认拒绝）")
-    p.add_argument("--nv-every", type=int, default=None,
-                   help="每 N 步做一次新视角几何监督；0 关闭（默认取配置）")
-    p.add_argument("--nv-hole-weight", type=float, default=None,
-                   help="新视角 supported 面上的 alpha 孔洞权重（默认 0）")
-    p.add_argument("--nv-spill-weight", type=float, default=None,
-                   help="新视角表面外半透明溢出权重（默认 0）")
-    p.add_argument("--nv-spill-margin", type=int, default=None,
-                   help="FLAME 表面外扩多少像素后仍允许（给头发留余量）")
-    p.add_argument("--nv-alpha-min", type=float, default=None,
-                   help="溢出惩罚的 alpha 下限（默认 0.05）")
-    p.add_argument("--nv-alpha-max", type=float, default=None,
-                   help="溢出惩罚的 alpha 上限（默认 0.6；实色头发不罚）")
-    p.add_argument("--nv-min-px", type=int, default=None,
-                   help="面至少多少真实前景像素才算 supported")
-    p.add_argument("--nv-frames", type=int, default=None,
-                   help="统计逐面支持时抽多少帧真实图（默认 80）")
-    p.add_argument("--nv-yaws", type=float, nargs="+", default=None,
-                   help="新视角的 yaw 候选（默认 ±10/20/30/40）")
-    p.add_argument("--layer", choices=("all", "head", "torso"), default=None,
-                   help="训练哪一层：all=单模型（默认，区域权重取配置）/ "
-                        "head=FLAME 头 / torso=静态躯干模板")
-    p.add_argument("--torso-asset", type=Path, default=None,
-                   help="躯干模板资产 npz（prepare_torso_asset.py 产物）")
-    p.add_argument("--regions", dest="regions", action="store_true",
-                   default=None,
-                   help="启用头/颈带/躯干区域化训练（读 datasets/<对象>/region_masks.npz）")
-    p.add_argument("--no-regions", dest="regions", action="store_false",
-                   help="关闭区域化训练（覆盖 configs/regions.yaml）")
-    p.add_argument("--region-masks", type=Path, default=None,
-                   help="区域掩码路径（默认 <数据集>/region_masks.npz）")
-    p.add_argument("--region-band-px", type=float, default=None,
-                   help="接缝过渡带宽度（像素；默认取 configs/regions.yaml）")
-
-    p.add_argument("--no-spill", action="store_true",
-                   help="关闭新视角 spill（原版无几何监督基线）")
-    p.add_argument("--output-dir", type=Path, default=None)
-    p.add_argument("--promote-name", default=None,
-                   help="装进 models/ 时用的名字（默认与 --work-name 相同）")
-    p.add_argument("--dry-run", action="store_true",
-                   help="不需要 GPU：检查数据与配置，打印将要做的事")
-    return p.parse_args(argv)
+    """命令行解析：开关定义在 `pipeline.args`（与统一模型入口共用）。"""
+    return args_parser.build_parser().parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -200,9 +60,8 @@ def main(argv: list[str] | None = None) -> int:
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
     settings = build_settings(args, cfg)
     subject, work = settings.subject, settings.work
-    # 场景拓扑必须跟"这次训的 work"一致：合并模型（work 里有 static_mesh.npz）
-    # 要载入**复合拓扑**（FLAME + 静态躯干），否则 `--init-ply` 的 face_id
-    # 指到错的三角形上。这里把 work 写回 cfg，`load_scene` 才会去自动发现它。
+    # work 写回配置：`load_scene` 按 (subject, work) 找拓扑与静态段，续训已有
+    # 版本时必须跟"这次训的 work"一致（合并模型的复合拓扑走 train_unified.py）。
     cfg.set("work_name", work)
     data_dir, out_dir = settings.data_dir, settings.out_dir
     models_dir = settings.models_dir
@@ -279,26 +138,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  区域   : {Path(region_path).name}  过渡带 "
               f"{region_masks.band_px:g}px  有效帧 {region_masks.valid_ratio:.0%}")
 
-    # 统一模型：数据侧也要拼静态段，否则 batch 里的 mesh 只有 FLAME 顶点，
-    # 与 avatar 的绑定（复合拓扑）对不上。场景还没载入，这里按配置自己找。
-    from live3dgsavatar.data.scene import static_mesh_from_config
-    from live3dgsavatar.data.static_layer import StaticLayer
-
-    _static_path = static_mesh_from_config(cfg)
-    static_layer = StaticLayer.load(_static_path) if _static_path else None
-    if static_layer is not None:
-        print(f"  静态段 : {_static_path.name}（{static_layer.num_verts} 顶点 / "
-              f"{static_layer.num_faces} 面）接在每帧网格后面")
     train_src = ManifestSource(data_dir, split=train_split, test_ratio=test_ratio,
                                device="cpu", seed=args.seed,
                                max_frames=(None if max_frames is None
                                            else int(max_frames)),
                                random_bg=bool(args.random_bg),
-                               region_masks=region_masks,
-                               static=static_layer)
+                               region_masks=region_masks)
     val_src = ManifestSource(data_dir, split="test", test_ratio=test_ratio,
-                             device="cpu", region_masks=region_masks,
-                             static=static_layer)
+                             device="cpu", region_masks=region_masks)
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
@@ -906,43 +753,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  [densify] split +{added} → {int(avatar.num_gaussians)}", flush=True)
         densify_hook = densify_post
 
+    # 复合拓扑上的"静态段只学颜色"属于统一模型路线，走 scripts/train_unified.py；
+    # 这里（纯头层 / 独立躯干层）只有一个可选的后处理钩子。
     post_step = (densify_hook if densify_hook is not None else offset_guard)
 
-    # 统一模型（复合拓扑）里，绑在静态子网格上的高斯是"躯干"：它的基必须留在 0，
-    # 否则会跟着头姿形变（头一转躯干就动）。归属在**参数层**生效，不动图像。
-    freeze_static = None
-    if layer == "all" and getattr(scene, "static", None) is not None:
-        n_static_faces = int(scene.static.num_faces)
-        n_flame_faces = int(train_faces.shape[0]) - n_static_faces
-        state = {"n": -1, "mask": None}
-
-        def _static_mask() -> torch.Tensor:
-            if int(avatar.num_gaussians) != state["n"]:
-                state["mask"] = avatar.binding_face_id >= n_flame_faces
-                state["n"] = int(avatar.num_gaussians)
-            return state["mask"]
-
-        def freeze_static() -> None:
-            # 躯干段是**静态**的：几何（xyz/scaling/rotation）与形变基都不该动，
-            # 只留颜色/不透明度可学。放开几何会让管子被 lr 推得发毛（肩上一片
-            # 白色拉丝），而它已经收敛过了。
-            mask = _static_mask()
-            for name in ("xyz", "scaling", "rotation"):
-                grad = getattr(avatar, name).grad          # [N, C]
-                if grad is not None:
-                    grad[mask] = 0
-            for name in ("xyz_b", "rotation_b", "color_b"):
-                grad = getattr(avatar, name).grad          # [K, N, C]
-                if grad is not None:
-                    grad[:, mask] = 0
-
-        print(f"  静态段 : {int(_static_mask().sum())}/{int(avatar.num_gaussians)} "
-              f"个高斯绑在躯干上（只学颜色/不透明度）")
-        inner = post_step
-        def post_step():                      # noqa: F811
-            if inner is not None:
-                inner()
-            freeze_static()
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
     render_fn = make_render_fn(
