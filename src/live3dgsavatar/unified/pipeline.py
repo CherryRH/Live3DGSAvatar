@@ -143,6 +143,7 @@ def run(args, cfg) -> int:
                                                 make_render_fn)
     from live3dgsavatar.pipeline.settings import snapshot_structure_config
     from live3dgsavatar.training.objectives import Objective
+    from live3dgsavatar.training.param_mask import OffsetCap
     from live3dgsavatar.training.plans import ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
 
@@ -220,7 +221,7 @@ def run(args, cfg) -> int:
     objective.ssim = train.ssim_weight
     objective.lpips = train.lpips_weight
     objective.lpips_from = train.lpips_from
-    objective.alpha = train.alpha_weight
+    objective.alpha = settings.policy.alpha_weight
     if ownership_on:
         # 只有头和躯干两块：归属概率在交界处自己淡出，没有独立颈带
         objective.region_l1 = settings.policy.region_coefs
@@ -237,6 +238,8 @@ def run(args, cfg) -> int:
         terms.append(f"regions(头/颈带/躯干 {train.regions.loss[0]:g}/"
                      f"{train.regions.loss[1]:g}/{train.regions.loss[2]:g}，"
                      f"带 {region_masks.band_px:g}px)")
+    if settings.policy.alpha_weight > 0:
+        terms.append(f"alpha {settings.policy.alpha_weight:g}(对 GT mask)")
     if train.ssim_weight > 0:
         terms.append(f"ssim {train.ssim_weight:g}")
     if train.lpips_weight > 0:
@@ -290,6 +293,9 @@ def run(args, cfg) -> int:
 
     # ---- 每步之后：先冻结（梯度分配），再按配额腾挪名额（容量分配） ----
     static_hook = policy.post_step()
+    cap = OffsetCap(settings.policy.offset_cap_mm / 1000.0)
+    if cap.enabled:
+        print(f"  偏移上限: {settings.policy.offset_cap_mm:g} mm（每步投影）")
     quota = None
     dens = settings.policy.densify
     if dens.enabled:
@@ -300,13 +306,15 @@ def run(args, cfg) -> int:
             every=dens.every, budget=dens.budget, shares=dens.shares,
             alpha=dens.alpha, prune_opacity=dens.prune_opacity,
             prune_usage_frac=dens.prune_usage_frac, scale=0.7,
-            jitter=dens.jitter, mode=dens.mode, capacity=dens.capacity)
+            jitter=dens.jitter, mode=dens.mode, capacity=dens.capacity,
+            max_offset=dens.max_offset_m)
         whose = ("自动" if dens.shares is None
                  else f"{dens.shares[0]:.0%}/{dens.shares[1]:.0%}")
         print(f"  加密   : 每 {dens.every} 步按区域配额腾挪（预算 {dens.budget}，"
               f"配额 {whose}，容量 {quota.capacity}）")
 
     def _post_step():
+        cap(avatar)
         if static_hook is not None:
             static_hook()
         if quota is not None:

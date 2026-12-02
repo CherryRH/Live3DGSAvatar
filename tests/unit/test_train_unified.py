@@ -164,6 +164,25 @@ def test_densify_flags_reach_settings(tmp_path) -> None:
     assert d.prune_opacity == pytest.approx(0.02)
 
 
+def test_alpha_weight_defaults_for_unified(tmp_path) -> None:
+    """统一模型默认带 alpha 监督：没有它，漂到轮廓外的高斯会被训成画背景。"""
+    _touch_static_mesh(tmp_path)
+    cfg = _cfg(tmp_path, train={"pipeline": {"iterations": 100, "batch_size": 2,
+                                             "test_ratio": 0.3, "enabled": True,
+                                             "unified": {"alpha_weight": 0.1}}})
+    assert build_unified_settings(_parse(), cfg).policy.alpha_weight == pytest.approx(0.1)
+    # 命令行优先
+    assert build_unified_settings(_parse(alpha_weight=0.2), cfg) \
+        .policy.alpha_weight == pytest.approx(0.2)
+
+
+def test_offset_cap_defaults_to_off_and_takes_cli(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    assert build_unified_settings(_parse(), _cfg(tmp_path)).policy.offset_cap_mm == 0.0
+    assert build_unified_settings(_parse(offset_cap_mm=6.0),
+                                  _cfg(tmp_path)).policy.offset_cap_mm == 6.0
+
+
 def test_densify_off_by_default_and_can_be_disabled(tmp_path) -> None:
     _touch_static_mesh(tmp_path)
     assert not build_unified_settings(_parse(), _cfg(tmp_path)).policy.densify.enabled

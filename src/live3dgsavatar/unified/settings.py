@@ -35,6 +35,9 @@ class DensifySettings:
     alpha: float = 1.0
     prune_opacity: float = 0.01
     prune_usage_frac: float = 0.05
+    #: 分裂候选的偏移上限（米）。**不要**用默认的 8 cm：那等于允许给已经漂到
+    #: 轮廓外的高斯再发副本，越分越飘（实测头段 p99 52 → 73 mm）。
+    max_offset_m: float = 0.008
     mode: str = "copy"
     jitter: float = 0.8
     #: 容量上限；None = 由模型的 `tex_size²` 决定
@@ -60,6 +63,13 @@ class UnifiedPolicy:
     ownership: bool = True
     ownership_scale: float = 0.5
     region_coefs: tuple[float, float, float] = (1.0, 0.0, 1.0)
+    #: alpha 直接监督的权重（向 GT 前景回归）。统一模型默认 0.1：
+    #: 没有它，漂到轮廓外的高斯会被 L1 训练成"画背景"，视觉上是一圈彩色漂浮点。
+    alpha_weight: float = 0.1
+    #: 每步把切空间偏移拉回该半径（毫米）；0 = 不限制。
+    #: 没有上限时偏移会一路漂（纯头模型实测中位数 16 mm），轮廓外的高斯还会
+    #: 被训练成"画背景"，视觉上就是一圈彩色漂浮点。
+    offset_cap_mm: float = 0.0
     densify: DensifySettings = field(default_factory=DensifySettings)
 
 
@@ -114,11 +124,19 @@ def _densify_settings(block: dict, args) -> DensifySettings:
         prune_opacity=float(getattr(args, "densify_prune_opacity", None)
                             or d.get("prune_opacity", 0.01)),
         prune_usage_frac=float(d.get("prune_usage_frac", 0.05)),
+        max_offset_m=float(d.get("max_offset_mm", 8.0)) / 1000.0,
         mode=str(getattr(args, "densify_split_mode", None) or d.get("mode", "copy")),
         jitter=float(getattr(args, "densify_split_jitter", None)
                      or d.get("jitter", 0.8)),
         capacity=(int(args.densify_max) if getattr(args, "densify_max", None)
                   else None))
+
+
+def _resolve_alpha(args, block: dict, fallback: float) -> float:
+    """alpha 权重：命令行 > 统一模型的配置块 > 通用配置。"""
+    if getattr(args, "alpha_weight", None) is not None:
+        return float(args.alpha_weight)
+    return float(block.get("alpha_weight", fallback))
 
 
 def build_unified_settings(args, cfg) -> UnifiedSettings:
@@ -143,5 +161,9 @@ def build_unified_settings(args, cfg) -> UnifiedSettings:
                               or block.get("ownership_scale", 0.5)),
         region_coefs=(tuple(float(c) for c in coefs) if coefs
                       else (1.0, 0.0, 1.0)),
+        alpha_weight=_resolve_alpha(args, block, train.alpha_weight),
+        offset_cap_mm=float(getattr(args, "offset_cap_mm", None)
+                            if getattr(args, "offset_cap_mm", None) is not None
+                            else block.get("offset_cap_mm", 0.0)),
         densify=_densify_settings(block, args))
     return UnifiedSettings(train=train, static_mesh=mesh, policy=policy)

@@ -137,3 +137,41 @@ def chain(*steps: Callable[[], None] | None) -> Callable[[], None] | None:
             step()
 
     return post_step
+
+
+class OffsetCap:
+    """把切空间偏移投影回半径 `cap` 之内（每步一次）。
+
+    基态位置由绑定面决定，`xyz` 只是**偏移**。没有上限时它会一路漂：落在
+    轮廓外的半透明高斯能略微降低背景 L1，于是被奖励着往外跑（实测纯头模型
+    偏移中位数 16 mm、最大 161 mm，视觉上就是一圈漂浮的"雾"）。
+
+    `hard_surface` 阶段的 `offset_guard` 是同一件事，这里抽出来给别的阶段复用。
+
+    Args:
+        cap: 半径（米）；`<= 0` 表示不限制
+        mask: 可选 `[N]` 布尔，只对这批行生效（例如只约束头部）
+    """
+
+    def __init__(self, cap: float, mask: torch.Tensor | None = None) -> None:
+        self.cap = float(cap)
+        self.mask = mask
+        self.clipped = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.cap > 0
+
+    def __call__(self, avatar) -> None:
+        if not self.enabled:
+            return
+        with torch.no_grad():
+            n = avatar.xyz.data.norm(dim=-1, keepdim=True)
+            f = (self.cap / n.clamp_min(1e-8)).clamp(max=1.0)
+            if self.mask is not None:
+                f = torch.where(self.mask.unsqueeze(-1), f,
+                                torch.ones_like(f))
+                self.clipped = int((self.mask & (f < 1.0).squeeze(-1)).sum())
+            else:
+                self.clipped = int((f < 1.0).sum())
+            avatar.xyz.data.mul_(f)

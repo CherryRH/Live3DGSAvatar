@@ -36,6 +36,8 @@ class QuotaDensify:
         prune_opacity: 不透明度低于它的直接进剪枝候选
         prune_usage_frac: 窗口内贡献低于区域内中位数该比例的，也进候选
         min_usage_keep: 每轮至少保留该比例的"在用"高斯（防剪空）
+        max_offset: 只允许偏移不超过它（米）的高斯当分裂候选 —— 别给已经
+            漂到轮廓外的高斯再发副本
         deadband: 配额差距小于该比例（占总数）就不动 —— 否则会在目标附近
             来回腾挪（实测每轮 ±760 个名额的空转）
         scale / jitter / pattern / mode: 原样传给 `split_unified`
@@ -48,6 +50,7 @@ class QuotaDensify:
                  shares: tuple[float, float] | None = None, alpha: float = 1.0,
                  prune_opacity: float = 0.01, prune_usage_frac: float = 0.05,
                  min_usage_keep: float = 0.5, deadband: float = 0.01,
+                 max_offset: float = 0.008,
                  scale: float = 0.7,
                  jitter: float = 0.8, pattern: str = "random",
                  mode: str = "copy", capacity: int | None = None,
@@ -65,6 +68,7 @@ class QuotaDensify:
         self.prune_usage_frac = float(prune_usage_frac)
         self.min_usage_keep = float(min_usage_keep)
         self.deadband = float(deadband)
+        self.max_offset = float(max_offset)
         self.scale = float(scale)
         self.jitter = float(jitter)
         self.pattern = pattern
@@ -232,7 +236,7 @@ class QuotaDensify:
             score[self.split.flame:] = 0.0
         else:
             score[: self.split.flame] = 0.0
-        idx = avatar.residual_indices(score, k)
+        idx = avatar.residual_indices(score, k, max_offset=self.max_offset)
         idx = idx[rows[idx]]
         if idx.numel() == 0:
             return 0

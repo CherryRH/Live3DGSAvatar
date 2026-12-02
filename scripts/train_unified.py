@@ -55,6 +55,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument("--densify-shares", type=float, nargs=2, default=None,
                    metavar=("HEAD", "TORSO"),
                    help="目标容量占比；缺省按两块归一化损失自动定")
+    g.add_argument("--offset-cap-mm", type=float, default=None,
+                   help="每步把切空间偏移拉回该半径（毫米）；0=不限制（默认）")
     g.add_argument("--densify-alpha", type=float, default=None,
                    help="自动配额的指数（share ∝ loss^alpha，默认 1）")
     return p.parse_args(argv)

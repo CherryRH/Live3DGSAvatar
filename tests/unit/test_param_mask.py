@@ -11,8 +11,9 @@ import torch
 
 from live3dgsavatar.core.avatar import AvatarConfig, GaussianAvatar
 from live3dgsavatar.core.deform.bind import Binding
-from live3dgsavatar.training.param_mask import (RowFreezer, chain, freeze_rows,
-                                                static_rows, zero_column_grads,
+from live3dgsavatar.training.param_mask import (OffsetCap, RowFreezer, chain,
+                                                freeze_rows, static_rows,
+                                                zero_column_grads,
                                                 zero_row_grads)
 
 
@@ -126,3 +127,41 @@ def test_chain_skips_none_and_keeps_order() -> None:
     both = chain(lambda: seen.append("b"), None, lambda: seen.append("c"))
     both()
     assert seen == ["a", "b", "c"]
+
+
+def test_offset_cap_projects_back_into_radius() -> None:
+    """偏移没有上限时会一路漂：这一步把它拉回半径内。"""
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.copy_(torch.tensor([[0.0, 0.0, 0.0],
+                                            [0.03, 0.0, 0.0],
+                                            [0.0, 0.002, 0.0]]))
+    cap = OffsetCap(0.01)
+    cap(avatar)
+    lengths = avatar.xyz.data.norm(dim=-1)
+    assert float(lengths.max()) <= 0.01 + 1e-6
+    assert float(lengths[1]) == pytest.approx(0.01)
+    assert float(lengths[2]) == pytest.approx(0.002)      # 没超的不动
+    assert cap.clipped == 1
+
+
+def test_offset_cap_can_be_limited_to_some_rows() -> None:
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.copy_(torch.tensor([[0.03, 0.0, 0.0],
+                                            [0.03, 0.0, 0.0],
+                                            [0.03, 0.0, 0.0]]))
+    cap = OffsetCap(0.01, mask=torch.tensor([True, False, False]))
+    cap(avatar)
+    lengths = avatar.xyz.data.norm(dim=-1)
+    assert float(lengths[0]) == pytest.approx(0.01)
+    assert float(lengths[1]) == pytest.approx(0.03)       # 不在掩码里，原样
+    assert cap.clipped == 1
+
+
+def test_offset_cap_disabled_is_noop() -> None:
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.copy_(torch.tensor([[0.03, 0.0, 0.0]] * 3))
+    OffsetCap(0.0)(avatar)
+    assert float(avatar.xyz.data.norm(dim=-1)[0]) == pytest.approx(0.03)
