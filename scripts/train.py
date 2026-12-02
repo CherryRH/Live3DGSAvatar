@@ -203,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
     settings = build_settings(args, cfg)
     subject, work = settings.subject, settings.work
+    # 场景拓扑必须跟"这次训的 work"一致：合并模型（work 里有 static_mesh.npz）
+    # 要载入**复合拓扑**（FLAME + 静态躯干），否则 `--init-ply` 的 face_id
+    # 指到错的三角形上。这里把 work 写回 cfg，`load_scene` 才会去自动发现它。
+    cfg.set("work_name", work)
     data_dir, out_dir = settings.data_dir, settings.out_dir
     models_dir = settings.models_dir
     target_name = settings.target_name
@@ -278,14 +282,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  区域   : {Path(region_path).name}  过渡带 "
               f"{region_masks.band_px:g}px  有效帧 {region_masks.valid_ratio:.0%}")
 
+    # 统一模型：数据侧也要拼静态段，否则 batch 里的 mesh 只有 FLAME 顶点，
+    # 与 avatar 的绑定（复合拓扑）对不上。场景还没载入，这里按配置自己找。
+    from live3dgsavatar.data.scene import static_mesh_from_config
+    from live3dgsavatar.data.static_layer import StaticLayer
+
+    _static_path = static_mesh_from_config(cfg)
+    static_layer = StaticLayer.load(_static_path) if _static_path else None
+    if static_layer is not None:
+        print(f"  静态段 : {_static_path.name}（{static_layer.num_verts} 顶点 / "
+              f"{static_layer.num_faces} 面）接在每帧网格后面")
     train_src = ManifestSource(data_dir, split=train_split, test_ratio=test_ratio,
                                device="cpu", seed=args.seed,
                                max_frames=(None if max_frames is None
                                            else int(max_frames)),
                                random_bg=bool(args.random_bg),
-                               region_masks=region_masks)
+                               region_masks=region_masks,
+                               static=static_layer)
     val_src = ManifestSource(data_dir, split="test", test_ratio=test_ratio,
-                             device="cpu", region_masks=region_masks)
+                             device="cpu", region_masks=region_masks,
+                             static=static_layer)
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
@@ -945,6 +961,42 @@ def main(argv: list[str] | None = None) -> int:
         densify_hook = densify_post
 
     post_step = (densify_hook if densify_hook is not None else offset_guard)
+
+    # 统一模型（复合拓扑）里，绑在静态子网格上的高斯是"躯干"：它的基必须留在 0，
+    # 否则会跟着头姿形变（头一转躯干就动）。归属在**参数层**生效，不动图像。
+    freeze_static = None
+    if layer == "all" and getattr(scene, "static", None) is not None:
+        n_static_faces = int(scene.static.num_faces)
+        n_flame_faces = int(train_faces.shape[0]) - n_static_faces
+        state = {"n": -1, "mask": None}
+
+        def _static_mask() -> torch.Tensor:
+            if int(avatar.num_gaussians) != state["n"]:
+                state["mask"] = avatar.binding_face_id >= n_flame_faces
+                state["n"] = int(avatar.num_gaussians)
+            return state["mask"]
+
+        def freeze_static() -> None:
+            # 躯干段是**静态**的：几何（xyz/scaling/rotation）与形变基都不该动，
+            # 只留颜色/不透明度可学。放开几何会让管子被 lr 推得发毛（肩上一片
+            # 白色拉丝），而它已经收敛过了。
+            mask = _static_mask()
+            for name in ("xyz", "scaling", "rotation"):
+                grad = getattr(avatar, name).grad          # [N, C]
+                if grad is not None:
+                    grad[mask] = 0
+            for name in ("xyz_b", "rotation_b", "color_b"):
+                grad = getattr(avatar, name).grad          # [K, N, C]
+                if grad is not None:
+                    grad[:, mask] = 0
+
+        print(f"  静态段 : {int(_static_mask().sum())}/{int(avatar.num_gaussians)} "
+              f"个高斯绑在躯干上（只学颜色/不透明度）")
+        inner = post_step
+        def post_step():                      # noqa: F811
+            if inner is not None:
+                inner()
+            freeze_static()
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
     render_fn = make_render_fn(

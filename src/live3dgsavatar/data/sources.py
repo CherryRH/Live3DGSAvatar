@@ -116,7 +116,8 @@ class ManifestSource:
                  exclude: set[int] | None = None,
                  max_frames: int | None = None,
                  random_bg: bool = False,
-                 region_masks=None) -> None:
+                 region_masks=None,
+                 static=None) -> None:
         if split not in ("train", "test", "all"):
             raise ValueError(f"split 只能是 train/test/all，实际 {split!r}")
         self.root = Path(data_dir)
@@ -135,6 +136,10 @@ class ManifestSource:
         self._rng = random.Random(seed)
         #: 区域掩码（`data.region_masks.RegionMasks`）；None = 不分区
         self.region_masks = region_masks
+        #: 静态子网格（`data.static_layer.StaticLayer`）：给了就把它的顶点接在
+        #: 每帧网格后面，与 `load_scene(static_mesh=...)` 的复合拓扑保持一致。
+        #: 统一模型（一个高斯集绑"头 + 静态躯干"）训练时必须传。
+        self.static = static
         self._region_width_checked = False
 
         manifest = self.root / "render_inputs.npz"
@@ -151,6 +156,11 @@ class ManifestSource:
             self._weight = np.asarray(d["blend_weight"], dtype=np.float32)
             self._names = [str(n) for n in d["names"]] if "names" in d.files else [
                 f"{i:05d}" for i in range(self._mesh.shape[0])]
+        if self.static is not None:
+            sv = np.asarray(self.static.verts, dtype=np.float32)
+            n = self._mesh.shape[0]
+            self._mesh = np.concatenate(
+                [self._mesh, np.broadcast_to(sv, (n,) + sv.shape)], axis=1)
         self._n_all = self._mesh.shape[0]
         if self._use_cache:
             cache = self.root / self.CACHE_NAME
