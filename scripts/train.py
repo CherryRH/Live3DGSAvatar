@@ -16,8 +16,9 @@
 默认超参取 `configs/train.yaml`：batch 8、20000 步、blend_start 0、
 L1 + SSIM 0.1 + 新视角 spill；LPIPS 默认关。验证集取末尾 30%。
 
-**分工**：本入口是**分层**路线（纯头层 `--layer head|all`、独立躯干层
-`--layer torso`）。"一个高斯集同时覆盖头和上半身"是另一条路线，走
+**分工**：本入口只做**纯头层** —— 它是纯头数据的高质量实现，也是统一模型的
+对照基线。`--layer all`（默认）与 `--layer head` 是纯头层的两种口径，差别只在
+姿态驱动与本层区域 alpha。"一个高斯集同时覆盖头和上半身"是另一条路线，走
 `scripts/train_unified.py`（编排在 `src/live3dgsavatar/unified/`）—— 拓扑、
 数据、策略都不同，硬塞进同一个 `main` 只会让两边都不敢改。
 
@@ -238,35 +239,14 @@ def main(argv: list[str] | None = None) -> int:
     scene = load_scene(cfg, frames=1, device=str(device))
     glctx = dr.RasterizeCudaContext()
 
-    # 训练用拓扑/UV：头层来自数据集（FLAME + 牙齿），躯干层来自静态模板资产
-    torso_asset = None
-    if layer == "torso":
-        from live3dgsavatar.data.torso_asset import TorsoAsset
-
-        asset_path = settings.torso_asset or (data_dir / "torso_asset.npz")
-        torso_asset = TorsoAsset.load(asset_path)
-        torso_mesh = torso_asset.mesh(device)
-        train_faces, train_uvs = torso_mesh.faces, torso_mesh.uvs
-        train_uv_faces = torso_mesh.uv_faces
-        print(f"  躯干   : {asset_path.name}  {torso_asset.verts.shape[0]} 顶点 / "
-              f"{torso_asset.faces.shape[0]} 面（{torso_asset.rings} 圈）")
-    else:
-        train_faces = scene.faces.to(device)
-        train_uvs = scene.uvs.to(device)
-        train_uv_faces = scene.uv_faces.to(device)
+    # 训练用拓扑/UV：来自数据集（FLAME + 牙齿）。头与上半身合一（复合拓扑）
+    # 走 scripts/train_unified.py，这里只管纯头层。
+    train_faces = scene.faces.to(device)
+    train_uvs = scene.uvs.to(device)
+    train_uv_faces = scene.uv_faces.to(device)
 
     def make_mesh(verts: torch.Tensor) -> Mesh:
-        """`[B,V,3]` 世界空间顶点 → 训练用 Mesh。
-
-        躯干层是静态的：不管数据集的逐帧顶点，一律返回同一张模板网格
-        （按批次数量复制，保持 batch 维与驱动参数一致）。
-        """
-        if torso_asset is not None:
-            base = torso_mesh.verts
-            b = int(verts.shape[0])
-            return Mesh(verts=base.expand(b, -1, -1).contiguous(),
-                        faces=torso_mesh.faces, uvs=torso_mesh.uvs,
-                        uv_faces=torso_mesh.uv_faces)
+        """`[B,V,3]` 世界空间顶点 → 训练用 Mesh（拓扑固定为数据集网格）。"""
         return Mesh(verts=verts.to(device), faces=train_faces, uvs=train_uvs,
                     uv_faces=train_uv_faces)
 
@@ -506,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     setup = RenderSetup(
         stage=stage,
         alpha_region=(layer if (region_masks is not None
-                                and layer in ("head", "torso")) else None),
+                                and layer == "head") else None),
         surface_spill=surface_spill, surface_margin=surface_margin,
         surface_every=surface_every, surface_point=surface_point,
         surface_normal=surface_normal, surface_scale=surface_scale,
@@ -538,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
         surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
         last_eval=last_eval,
-        mask_region=(layer if layer in ("head", "torso") else None))
+        mask_region=(layer if layer == "head" else None))
 
     out_dir.mkdir(parents=True, exist_ok=True)
 

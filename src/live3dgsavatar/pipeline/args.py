@@ -143,12 +143,10 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="统计逐面支持时抽多少帧真实图（默认 80）")
     p.add_argument("--nv-yaws", type=float, nargs="+", default=None,
                    help="新视角的 yaw 候选（默认 ±10/20/30/40）")
-    p.add_argument("--layer", choices=("all", "head", "torso"), default=None,
-                   help="训练哪一层：all=单模型纯头（默认，区域权重取配置）/ "
-                        "head=FLAME 头 / torso=静态躯干模板。"
-                        "头+躯干合一走 scripts/train_unified.py")
-    p.add_argument("--torso-asset", type=Path, default=None,
-                   help="躯干模板资产 npz（prepare_torso_asset.py 产物）")
+    p.add_argument("--layer", choices=("all", "head"), default=None,
+                   help="纯头层的两种口径：all=单模型（默认，无姿态驱动）/ "
+                        "head=FLAME 头（可用 RDF 头转驱动 + 本层区域 alpha）。"
+                        "头与上半身合一的训练走 scripts/train_unified.py")
     p.add_argument("--regions", dest="regions", action="store_true",
                    default=None,
                    help="启用头/颈带/躯干区域化训练（读 datasets/<对象>/region_masks.npz）")

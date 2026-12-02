@@ -219,14 +219,19 @@ def test_mixed_source_linear_anneals_sample_weight() -> None:
 
 # --------------------------------------------------------------- 分层训练 --
 
-def test_layer_torso_disables_basis_and_sets_region_profile(tmp_path) -> None:
-    s = build_settings(_args(layer="torso", regions=True, iterations=1000),
+def test_layer_head_sets_its_own_region_profile(tmp_path) -> None:
+    s = build_settings(_args(layer="head", regions=True, iterations=1000),
                        _cfg(tmp_path))
-    assert s.layer == "torso"
-    assert s.regions.loss == (0.0, 0.5, 1.0)      # 只监督颈带 + 躯干
-    assert s.regions.ssim == "torso"
-    assert s.blend_start > s.iterations            # 静态层：形变基永不激活
-    assert not s.nv_enabled                        # 躯干层没有新视角监督
+    assert s.layer == "head"
+    assert s.regions.loss == (1.0, 0.5, 0.0)      # 只监督头 + 颈带
+    assert s.regions.ssim == "head"
+    assert s.blend_start == 0                      # 头层照常启用形变基
+
+
+def test_layer_torso_is_rejected(tmp_path) -> None:
+    """本入口只做纯头层：独立躯干层已移除（合一走 train_unified.py）。"""
+    with pytest.raises(SystemExit, match="train_unified"):
+        build_settings(_args(layer="torso"), _cfg(tmp_path))
 
 
 def test_default_layer_is_single_model(tmp_path) -> None:
@@ -249,7 +254,7 @@ def test_unknown_layer_rejected(tmp_path) -> None:
         build_settings(_args(layer="neck"), _cfg(tmp_path))
 
 
-def test_layer_torso_needs_no_torso_asset_by_default(tmp_path) -> None:
-    """未显式给 --torso-asset 时由训练入口按数据集目录解析。"""
-    s = build_settings(_args(layer="torso", regions=True), _cfg(tmp_path))
-    assert s.torso_asset is None
+def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
+    """躯干层整套（layer=torso / --torso-asset）已从纯头入口移除。"""
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert not hasattr(s, "torso_asset")

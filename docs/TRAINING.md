@@ -198,13 +198,12 @@ SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 
 ## 8.6 分层训练（`--layer`）
 
-`--layer head|torso` 用同一套区域掩码分别训练头层与躯干层：每层只监督自己的
-区域，躯干层的形变基永不激活（静态）。躯干模板用现有参数网格：
-`build_torso.py` → `prepare_torso_asset.py` → `train.py --layer torso`。
-注意 alpha 目标是 `mask × 本层区域**软**权重`：过渡带里两层各画一半，
-所以领口在**合成时**只有约 0.78 的覆盖率（`docs/REGIONS.md` §6 已知限制）。
+`--layer all|head` 是**纯头层的两种口径**：`all`（默认）是单模型，
+`head` 额外启用 RDF 头转驱动，并把区域损失/alpha 收在本层（`(1, 0.5, 0)`）。
+本入口不再训练独立躯干层 —— 头与上半身合一走 `scripts/train_unified.py`
+（见 `docs/UNIFIED.md`）。
 
-合并成一个模型（GUI 只能载入一个）：
+历史产物（`models/<对象>/torso_regions`）与合并工具保留，用于复现分层对照：
 
 ```bash
 python scripts/merge_avatar_layers.py --subject <对象> \
