@@ -189,6 +189,24 @@ def test_novel_view_head_turns_only_for_pure_head() -> None:
         assert static.calls == 0                # 复合拓扑：不许头转
 
 
+def test_novel_view_spill_applies_to_composite_topology() -> None:
+    """复合拓扑**也要**算 spill：判据是 `train_faces`（复合面表），
+    躯干本来就在表面内，罚的只是轮廓之外的那圈薄雾。"""
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    def fake_face_id(verts, faces, cam, glctx, flip_y=False):
+        return torch.zeros(8, 8, dtype=torch.long)
+
+    setup = RenderSetup(stage="base", nv_enabled=True, nv_every=1,
+                        nv_spill=0.5, nv_yaws=(40.0,))
+    with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
+        fn = _render_fn(setup, scene=_composite_scene())
+        out = fn(torch.zeros(1, 4, 3), None, _batch(), 0)
+    assert hasattr(out, "nv_spill_loss")
+
+
 def test_surface_cache_prefers_explicit_batch_mask() -> None:
     cache = SurfaceMaskCache(_scene(), _camera(), glctx=None, device="cpu")
     batch = _batch()

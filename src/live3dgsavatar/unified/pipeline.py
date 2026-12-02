@@ -10,7 +10,7 @@
 | 拓扑 | FLAME + 牙齿 | FLAME + 牙齿 + 静态躯干（复合） |
 | 每帧网格 | 数据里的顶点 | 末尾拼同一段静态顶点 |
 | 视角旋转 | 头转（绕颈关节） | **整体旋转**（相机绕整模型中心）|
-| 新视角 spill | 可开 | **强制关闭** —— 它按 FLAME 表面判溢出，会把躯干当溢出 |
+| 新视角 spill | 可开 | 可开（判据是**复合面表**，躯干不算溢出） |
 | 几何初始化 | 可选 | **不做** —— 初始几何来自已收敛的合并模型 |
 | 修复图混采 | 可选 | **不做** —— 同上 |
 | 存档/报告/装入 | `pipeline.checkpoints` / `pipeline.promote` | 同 |
@@ -245,11 +245,23 @@ def run(args, cfg) -> int:
     if train.lpips_weight > 0:
         terms.append(f"lpips {train.lpips_weight:g}")
     print(f"  损失   : {' + '.join(terms)}")
-    # 新视角监督按 FLAME 表面判"溢出"，而躯干本来就在表面外 —— 必须关掉
-    print("  新视角 : 关闭（统一模型：spill/hole 按 FLAME 表面判定，"
-          "会把躯干当溢出）")
+    # 新视角监督：注意它判"表面外"用的是 `train_faces`，而统一模型的
+    # `train_faces` 是**复合面表**（FLAME + 静态段）—— 所以躯干本来就在表面内，
+    # 不会被当成溢出。这恰好是我们想要的：罚的是"模型轮廓之外"的薄雾，
+    # 也就是肩/脸外围那圈漂浮高斯。采样视角按 `tracking/view_turn` 整体旋转。
+    nv_on = bool(train.nv_enabled) and train.nv_spill > 0
+    if nv_on:
+        print(f"  新视角 : 每 {train.nv_every} 步，yaw {list(train.nv_yaws)}，"
+              f"spill {train.nv_spill:g}（轮廓按复合面表，整体旋转采样）")
+    else:
+        print("  新视角 : 关闭")
 
-    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=False,
+    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=nv_on,
+                        nv_every=train.nv_every, nv_spill=train.nv_spill,
+                        nv_hole=0.0, nv_margin=train.nv_margin,
+                        nv_alpha_min=train.nv_alpha_min,
+                        nv_alpha_max=train.nv_alpha_max,
+                        nv_yaws=tuple(float(v) for v in train.nv_yaws),
                         ownership=owner_fn)
     forwards = ForwardBundle.from_setup(setup)
 

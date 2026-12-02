@@ -10,6 +10,7 @@
 #   ./build_dataset.sh --video videos/biden.mp4 --name biden    # 从视频直接构建
 #   ./build_dataset.sh --video <视频> --name <对象> --fps 30 --limit 300
 #       [--head-factor 2.75] [--top-margin 0.08]  # 头颈构图，默认留头顶/脖子边缘
+#       [--size 512]                              # 输出边长（放大能保住头部像素）
 #   ... --keep-stage 保留 output/build/<name> 供检查
 #   ... --keep-clothes 抠图只去背景、保留衣服（默认会去掉上衣/裙子）
 #
@@ -50,6 +51,7 @@ KEEP_STAGE=0
 KEEP_CLOTHES=""
 HEAD_FACTOR="2.75"
 TOP_MARGIN="0.08"
+SIZE=
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -60,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --fps)     FPS="${2:-30}"; shift 2 ;;
     --head-factor) HEAD_FACTOR="${2:-}"; shift 2 ;;
     --top-margin)  TOP_MARGIN="${2:-}"; shift 2 ;;
+    --size)        SIZE="${2:-}"; shift 2 ;;
     --keep-stage) KEEP_STAGE=1; shift ;;
     --keep-images) KEEP_IMAGES="--keep-images"; shift ;;
     --keep-clothes) KEEP_CLOTHES="--keep-clothes"; shift ;;
@@ -79,6 +82,7 @@ if [[ -n "$VIDEO" ]]; then
             --limit "$LIMIT" --stride "$STRIDE" --skip-images)
   [[ -n "$HEAD_FACTOR" ]] && PRE_ARGS+=(--head-factor "$HEAD_FACTOR")
   [[ -n "$TOP_MARGIN" ]] && PRE_ARGS+=(--top-margin "$TOP_MARGIN")
+  [[ -n "$SIZE" ]] && PRE_ARGS+=(--size "$SIZE")
   [[ -n "$FORCE" ]] && PRE_ARGS+=(--force)
   conda run -n "$MAIN_ENV" --no-capture-output \
     python scripts/prepare_video.py "${PRE_ARGS[@]}"
