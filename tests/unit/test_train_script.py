@@ -270,3 +270,34 @@ def test_build_dataset_renames_images_to_five_digits(tmp_path) -> None:
 
 
 # ------------------------------------------------------- 缺陷定位脚本 --
+
+
+def test_structure_config_fallback_skips_merged_works(tmp_path) -> None:
+    """合并模型（带 static_mesh.npz）的结构不能当新模型的结构。"""
+    m = _load()
+    merged = tmp_path / "models" / "s" / "layered"
+    merged.mkdir(parents=True)
+    (merged / "config.yaml").write_text("model:\n  tex_size: 456\n",
+                                        encoding="utf-8")
+    (merged / "static_mesh.npz").write_bytes(b"")
+    plain = tmp_path / "models" / "s" / "head"
+    plain.mkdir(parents=True)
+    (plain / "config.yaml").write_text("model:\n  tex_size: 256\n",
+                                       encoding="utf-8")
+    got = m.resolve_structure_config(tmp_path / "models", "s", "brand_new")
+    assert got == plain / "config.yaml"
+
+
+def test_structure_config_fallback_falls_back_to_repo_default(tmp_path) -> None:
+    m = _load()
+    merged = tmp_path / "models" / "s" / "layered"
+    merged.mkdir(parents=True)
+    (merged / "config.yaml").write_text("model:\n  tex_size: 456\n",
+                                        encoding="utf-8")
+    (merged / "static_mesh.npz").write_bytes(b"")
+    default = tmp_path / "configs" / "model.yaml"
+    default.parent.mkdir(parents=True)
+    default.write_text("model:\n  tex_size: 256\n", encoding="utf-8")
+    got = m.resolve_structure_config(tmp_path / "models", "s", "brand_new",
+                                     repo_default=default)
+    assert got == default

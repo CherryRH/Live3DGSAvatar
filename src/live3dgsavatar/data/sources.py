@@ -75,8 +75,10 @@ class Batch:
     bg: torch.Tensor | None = None
     #: 逐帧 FLAME surface mask（修复帧混合训练用）
     surface: torch.Tensor | None = None
-    #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`
+    #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`（区域损失/指标）
     regions: object | None = None
+    #: alpha 目标专用的羽化权重（交界处淡出）；None = 与 `regions` 相同
+    alpha_regions: object | None = None
 
     def __len__(self) -> int:
         return self.image.shape[0]
@@ -279,6 +281,13 @@ class ManifestSource:
                         "不一致：数据集分辨率变了，请重新生成 region_masks.npz")
                 self._region_width_checked = True
             regions = self.region_masks.weights(indices, height=h, width=w)
+            # alpha 目标用**羽化**权重（区域归属仍用二值的 regions）：
+            # 二值目标会让交界处两层都"必须完全不透明"，合并模型单次渲染时
+            # 近的那层直接盖住另一层（脖子被躯干糊掉）。
+            alpha_regions = self.region_masks.alpha_weights(
+                indices, height=h, width=w)
+        else:
+            alpha_regions = None
         return Batch(
             mesh=torch.stack([s.mesh for s in items]),
             blend_weight=torch.stack([s.blend_weight for s in items]),
@@ -287,6 +296,7 @@ class ManifestSource:
             indices=torch.tensor(indices, dtype=torch.long),
             bg=bg,
             regions=regions,
+            alpha_regions=alpha_regions,
         )
 
     # ------------------------------------------------------------ 迭代 --

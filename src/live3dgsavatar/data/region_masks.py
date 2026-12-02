@@ -11,6 +11,9 @@
    接口留在 `RegionMasks.from_rows` 之外（见 docs/REGIONS.md）。
 3. 估算只依赖 `data.garment` 的衣服掩码，不做任何逐帧手工干预；估不出来
    的帧标记 `valid=False`，运行时退化为"整帧都算头"（宁可少切，不乱切）。
+4. **几何依托的 support 优先**：`data/region_support.head_support` 给出逐帧的
+   "头/hair 掩码"，存成 `support`。有它时 `head`/`torso` 直接用这张二值掩码
+   （不再有过渡带），`rows` 只作为诊断与回退。理由见 `region_support.py`。
 """
 
 from __future__ import annotations
@@ -25,7 +28,19 @@ import torch
 from ..core.regions import RegionWeights, weights_from_rows
 
 __all__ = ["RegionMasks", "rows_from_cloth", "rows_from_tops",
-           "DEFAULT_BAND_PX"]
+           "weights_from_support", "DEFAULT_BAND_PX"]
+
+
+def weights_from_support(support: torch.Tensor) -> RegionWeights:
+    """二值 support `[B,1,H,W]` → 互补的 head/torso 权重（collar 恒 0）。
+
+    与 `weights_from_rows` 的区别：这里没有过渡带。support 本身就是"头的几何
+    覆盖到哪儿"，而过渡带只会在带里制造"两层各画一半"（合成覆盖率 < 1）。
+    """
+    head = support.to(torch.float32).clamp(0.0, 1.0)
+    torso = 1.0 - head
+    collar = torch.zeros_like(head)
+    return RegionWeights(head=head, collar=collar, torso=torso)
 
 #: 默认过渡带宽（像素）；与 configs/regions.yaml 的 `regions.band_px` 一致
 DEFAULT_BAND_PX = 20.0
@@ -155,6 +170,11 @@ class RegionMasks:
             （`weights_from_polyline` 的折线 x 范围之外）；本类存的是逐列
             行号，生成时已经把两侧列插值补齐，所以这里通常不起作用。
             保留字段是为了"以后改成 3D 环 + 逐帧投影"时不用改文件格式。
+        support: `[N,H,W]` bool；几何依托的头区 support。给了就**优先用**它，
+            `rows` 只作诊断/回退。区域归属（损失/指标）用它的二值形态。
+        weight: `[N,H,W]` uint8；support 的羽化版（边界 ±band_px/2 过渡），
+            **只用于 alpha 目标**：二值目标会让交界处两层都"必须完全不透明"，
+            合并成单次渲染时近的那层会盖住另一层。
         meta: 生成信息（来源目录、模型、中位接缝高度等）
     """
 
@@ -163,6 +183,8 @@ class RegionMasks:
     band_px: float = DEFAULT_BAND_PX
     outside: str = "top"
     meta: dict = field(default_factory=dict)
+    support: np.ndarray | None = None
+    weight: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.rows = np.asarray(self.rows, dtype=np.float32)
@@ -176,6 +198,23 @@ class RegionMasks:
             raise ValueError(f"band_px 应为非负，实际 {self.band_px}")
         if self.outside not in ("top", "ignore"):
             raise ValueError(f"outside 只能是 top/ignore，实际 {self.outside!r}")
+        if self.weight is not None:
+            self.weight = np.asarray(self.weight, dtype=np.uint8)
+            if self.weight.ndim != 3:
+                raise ValueError(f"weight 应为 [N,H,W]，实际 {self.weight.shape}")
+            if int(self.weight.shape[0]) != int(self.rows.shape[0]):
+                raise ValueError(
+                    f"weight 帧数 {self.weight.shape[0]} 与 rows "
+                    f"{self.rows.shape[0]} 不一致")
+        if self.support is not None:
+            self.support = np.asarray(self.support, dtype=bool)
+            if self.support.ndim != 3:
+                raise ValueError(
+                    f"support 应为 [N,H,W]，实际 {self.support.shape}")
+            if int(self.support.shape[0]) != int(self.rows.shape[0]):
+                raise ValueError(
+                    f"support 帧数 {self.support.shape[0]} 与 rows "
+                    f"{self.rows.shape[0]} 不一致")
 
     # ------------------------------------------------------------ 基本属性 --
     def __len__(self) -> int:
@@ -214,6 +253,9 @@ class RegionMasks:
     def weights(self, indices, height: int, width: int, *,
                 device=None, dtype=torch.float32) -> RegionWeights:
         """按帧号取三个区域权重 `[B,1,H,W]`。"""
+        if self.support is not None:
+            return self.support_weights(indices, height, width,
+                                        device=device, dtype=dtype)
         rows = self.rows_for(indices)
         if int(rows.shape[1]) != int(width):
             raise ValueError(
@@ -223,13 +265,68 @@ class RegionMasks:
                               band_px=self.band_px, outside=self.outside)
         return w.to(device) if device is not None else w
 
+    def support_weights(self, indices, height: int, width: int, *,
+                        device=None, dtype=torch.float32) -> RegionWeights:
+        """按帧号取几何 support 权重 `[B,1,H,W]`（head/torso 二值互补）。"""
+        if self.support is None:
+            raise ValueError("这份区域掩码没有 support（用 --geometric 重新生成）")
+        idx = np.asarray(indices, dtype=np.int64)
+        mask = self.support[idx]
+        if tuple(mask.shape[1:]) != (int(height), int(width)):
+            raise ValueError(
+                f"support 分辨率 {tuple(mask.shape[1:])} 与请求的 "
+                f"{(int(height), int(width))} 不一致")
+        if self.weight is not None:
+            soft = self.weight[idx].astype(np.float32) / 255.0
+            head = torch.from_numpy(soft).unsqueeze(1).to(dtype)
+            torso = 1.0 - head
+            w = RegionWeights(head=head, collar=torch.zeros_like(head),
+                              torso=torso)
+        else:
+            w = weights_from_support(
+                torch.from_numpy(mask).unsqueeze(1).to(dtype))
+        return w.to(device) if device is not None else w
+
+    def alpha_weights(self, indices, height: int, width: int, *,
+                      device=None, dtype=torch.float32) -> RegionWeights:
+        """alpha 目标专用：羽化 support（`weight`）。与 `weights()` 的区别只在带内。
+
+        分层训练里 `alpha_target = mask × 本层 alpha 权重`：区域归属用二值
+        `weights()` 的 head 掩码，alpha 用这张带过渡的权重。
+        """
+        if self.weight is None:
+            return self.weights(indices, height, width, device=device, dtype=dtype)
+        idx = np.asarray(indices, dtype=np.int64)
+        soft = self.weight[idx].astype(np.float32) / 255.0
+        if tuple(soft.shape[1:]) != (int(height), int(width)):
+            raise ValueError(
+                f"weight 分辨率 {tuple(soft.shape[1:])} 与请求的 "
+                f"{(int(height), int(width))} 不一致")
+        head = torch.from_numpy(soft).unsqueeze(1).to(dtype)
+        w = RegionWeights(head=head, collar=torch.zeros_like(head),
+                          torso=1.0 - head)
+        return w.to(device) if device is not None else w
+
     def subset(self, indices) -> "RegionMasks":
         idx = np.asarray(indices, dtype=np.int64)
-        return RegionMasks(rows=self.rows[idx].copy(), valid=self.valid[idx].copy(),
-                           band_px=self.band_px, outside=self.outside,
-                           meta=dict(self.meta))
+        return RegionMasks(
+            rows=self.rows[idx].copy(), valid=self.valid[idx].copy(),
+            band_px=self.band_px, outside=self.outside, meta=dict(self.meta),
+            support=None if self.support is None else self.support[idx].copy(),
+            weight=None if self.weight is None else self.weight[idx].copy())
 
     # ----------------------------------------------------------- 构造/存取 --
+    @classmethod
+    def from_support(cls, support, rows, *, valid=None,
+                     band_px: float = DEFAULT_BAND_PX, outside: str = "top",
+                     meta: dict | None = None) -> "RegionMasks":
+        """几何 support + （仅诊断用的）接缝行号。"""
+        out = cls.from_rows(rows, valid=valid, band_px=band_px,
+                            outside=outside, meta=meta)
+        out.support = np.asarray(support, dtype=bool)
+        return cls(rows=out.rows, valid=out.valid, band_px=out.band_px,
+                   outside=out.outside, meta=out.meta, support=out.support)
+
     @classmethod
     def from_rows(cls, rows, *, valid=None, band_px: float = DEFAULT_BAND_PX,
                   outside: str = "top", meta: dict | None = None) -> "RegionMasks":
@@ -261,14 +358,19 @@ class RegionMasks:
     def save(self, path: Path | str) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(
-            path,
+        payload = dict(
             rows=self.rows.astype(np.float32),
             valid=self.valid.astype(bool),
             band_px=np.float32(self.band_px),
             outside=np.array(self.outside),
             meta=np.array(json.dumps(self.meta)),
         )
+        if self.support is not None:
+            # bool 逐帧压缩约 2.6 KB；3333 帧 ≈ 9 MB
+            payload["support"] = self.support.astype(bool)
+        if self.weight is not None:
+            payload["weight"] = self.weight.astype(np.uint8)
+        np.savez_compressed(path, **payload)
         return path
 
     @classmethod
@@ -288,4 +390,6 @@ class RegionMasks:
                        band_px=float(d["band_px"]) if "band_px" in d.files
                        else DEFAULT_BAND_PX,
                        outside=str(d["outside"]) if "outside" in d.files else "top",
-                       meta=meta)
+                       meta=meta,
+                       support=d["support"] if "support" in d.files else None,
+                       weight=d["weight"] if "weight" in d.files else None)

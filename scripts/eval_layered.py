@@ -39,7 +39,7 @@ def parse_args(argv=None):
     p.add_argument("--test-ratio", type=float, default=0.3)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--out", type=Path, default=None,
-                   help="产物目录（默认 output/layered/<对象>/<头>+<躯干>）")
+                   help="产物目录（默认 output/render_test/<对象>/<头>+<躯干>）")
     p.add_argument("--yaws", default="0,20,40",
                    help="showcase 的头转角度（逗号分隔）；空字符串则跳过")
     p.add_argument("--no-lpips", action="store_true")
@@ -78,7 +78,7 @@ def main(argv=None) -> int:
     import torch
     from PIL import Image
 
-    from live3dgsavatar.config import load_config, resolve_data_dir
+    from live3dgsavatar.config import load_config, output_dir_for, resolve_data_dir
     from live3dgsavatar.core.render import SimpleRasterizer
     from live3dgsavatar.core.render.composite import (composite_layers,
                                                       over_background)
@@ -94,8 +94,8 @@ def main(argv=None) -> int:
     data_dir = Path(resolve_data_dir(cfg))
     models = Path(str(cfg.get("paths.models_dir")))
     out = (Path(args.out) if args.out else
-           Path("output") / "layered" / args.subject
-           / f"{args.head_work}+{args.torso_work}")
+           output_dir_for(cfg, "render_test", args.subject,
+                          f"{args.head_work}+{args.torso_work}"))
     out.mkdir(parents=True, exist_ok=True)
     bg = torch.tensor(args.background if args.background else (0.0, 0.0, 0.0),
                       dtype=torch.float32, device="cuda")
@@ -225,7 +225,7 @@ def main(argv=None) -> int:
     print(f"产物：{out}")
 
     if args.yaws.strip():
-        _showcase(args, scene, head, torso, torso_mesh, masks, rasterizer,
+        _showcase(args, cfg, scene, head, torso, torso_mesh, masks, rasterizer,
                   out, held_ids, bg)
     return 0
 
@@ -269,7 +269,7 @@ def _write_compare(path: Path, gt, head_only, torso_only, fused, frames):
     canvas.save(path)
 
 
-def _showcase(args, scene, head, torso, torso_mesh, masks, rasterizer, out,
+def _showcase(args, cfg, scene, head, torso, torso_mesh, masks, rasterizer, out,
               held_ids, bg):
     """头转 showcase：相机不动、头转，躯干静止（看颈部衔接）。"""
     import torch
@@ -282,9 +282,7 @@ def _showcase(args, scene, head, torso, torso_mesh, masks, rasterizer, out,
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.tracking.pose_drive import PoseDriver
 
-    from live3dgsavatar.config import load_config, resolve_data_dir
-    cfg = load_config()
-    cfg.set("subject", args.subject)
+    from live3dgsavatar.config import resolve_data_dir
     driver = PoseDriver(Path(resolve_data_dir(cfg)), device="cpu")
     base = int(held_ids[len(held_ids) // 2])
     cam = Camera.from_intrinsics_extrinsics(

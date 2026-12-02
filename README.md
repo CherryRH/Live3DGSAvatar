@@ -144,7 +144,7 @@ bash run_gui.sh --subject <对象> --work-name base
 | `train_rgb.sh` | RGBAvatar 风格参照（各向同性球、L1+SSIM 0.1、黑底、无 spill/alpha/修复图） | `models/<对象>/rgb/` |
 | `make_region_masks.py` | 从人像解析估领口、写 `region_masks.npz`（只加掩码） | `datasets/<对象>/region_masks.npz` |
 | `prepare_torso_asset.py` | 躯干模板 → 训练资产（三角化 + 柱面 UV） | `datasets/<对象>/torso_asset.npz` |
-| `eval_layered.py` | 头/躯干两个模型分层合成评测（分区指标 + showcase） | `output/layered/<对象>/<头>+<躯干>/` |
+| `eval_layered.py` | 头/躯干两个模型分层合成评测（分区指标 + showcase） | `output/render_test/<对象>/<头>+<躯干>/` |
 | `merge_avatar_layers.py` | 头层 + 躯干层合并成**一个**模型 work（复合拓扑，一次渲染） | `models/<对象>/layered/` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
 | `run_gui.sh` | 浏览器预览与实时驱动 | 本地 Web 页面 |
@@ -174,12 +174,13 @@ bash eval.sh --subject <对象> --work-name <版本> --base-work <基线版本>
 ```text
 output/
   train/<对象>/<版本>/          训练 checkpoint、报告、结构快照
-  render_test/<对象>/<版本>/      评测报告/对比视频/展示图
+  render_test/<对象>/<版本>/      评测报告/对比视频/展示图（分层合成用 <头>+<躯干>）
   compare_defects/<对象>/<版本>/  与基线的缺陷对比
   analyze/<对象>/<版本>/          解剖与统计
   repair/<对象>/                  修复图生成的中间产物（views/syncfix/matte/final，可删）
   cache/                          可重建缓存（FLAME 拓扑等）
 models/<对象>/<版本>/            最终 model.ply + config.yaml + report.json
+                                 （分层的合并模型：+ static_mesh.npz）
 ```
 
 评测其它数据集时，上述路径末尾追加 `/<数据集>`，避免不同数据集覆盖；多版本

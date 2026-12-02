@@ -56,7 +56,12 @@ def resolve_structure_config(models_dir: Path, subject: str, work: str,
     if direct.is_file():
         return direct
 
+    # ⚠️ 跳过**合并模型的 work**（目录里有 `static_mesh.npz`）：它的结构是为
+    # "复合拓扑 + 两层高斯"算出来的（tex 会很大），拿它当新模型的结构会得到
+    # 一个小了三倍的 UV 间距、完全不同的初始化（真实踩过：tex 456 的头模型）。
     for candidate in sorted((Path(models_dir) / subject).glob("*/config.yaml")):
+        if (candidate.parent / "static_mesh.npz").is_file():
+            continue
         return candidate
 
     if repo_default is not None and Path(repo_default).is_file():

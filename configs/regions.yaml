@@ -15,7 +15,9 @@ regions:
   # 数据集里的区域文件（由 scripts/make_region_masks.py 生成）
   file: region_masks.npz
 
-  # 接缝：一条投影到屏幕的折线（躯干空间固定）。
+  # 接缝行号（`rows`）。**只在没有几何 support 时生效**：
+  # 生成器默认写 `support`（= 头网格投影轮廓 ∪ 头发，∩ 接缝上方，∩ ¬衣服），
+  # 有 support 时 head/torso 是逐像素二值互补，没有过渡带。
   # band_px = 过渡带总宽（像素）；0 = 硬边界。
   band_px: 20.0
   # 接缝折线 x 范围之外的列：top=退回折线最高行（排除两侧肩部，保留头发）

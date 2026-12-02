@@ -14,13 +14,20 @@
 用法::
 
     python scripts/make_region_masks.py --subject user1
-    python scripts/make_region_masks.py --subject user1 --force --band-px 24
+    python scripts/make_region_masks.py --subject user1 --force
     # 已有标签图时跳过分割模型（可复现/离线）
     python scripts/make_region_masks.py --subject user1 --labels-dir tmp/user1_labels
+    # 只要老的"每列接缝行号"（不带几何 support）
+    python scripts/make_region_masks.py --subject user1 --no-geometric
 
 产物::
 
-    datasets/<对象>/region_masks.npz   rows[N,W] valid[N] band_px outside meta
+    datasets/<对象>/region_masks.npz
+        support[N,H,W] bool   几何依托的头区掩码（**优先使用**）
+        rows[N,W] valid[N]    接缝行号（诊断 / 回退）
+        band_px outside meta
+
+support = 接缝上方 ∩ ¬衣服 ∩ (头网格投影轮廓 ∪ 头发)，逐帧二值。
 
 之后训练加 `--regions`（或 configs/regions.yaml 里 `regions.enabled: true`）。
 """
@@ -64,6 +71,14 @@ def parse_args(argv=None):
                    help="一帧衣服像素少于该值判为无躯干")
     p.add_argument("--limit", type=int, default=0,
                    help="只处理前 N 帧（调试用；0=全部）")
+    p.add_argument("--no-geometric", dest="geometric", action="store_false",
+                   default=True,
+                   help="不生成几何 support，只写每列接缝行号（旧行为）")
+    p.add_argument("--dilate-px", type=int, default=None,
+                   help="头网格轮廓外扩半径（默认见 region_support）")
+    p.add_argument("--alpha-feather", action="store_true",
+                   help="额外写一份羽化的 alpha 权重（默认不写：二值目标在"
+                        "单次渲染下更稳，羽化会让 2D 合成的覆盖率塌到 ~0.5）")
     p.add_argument("--force", action="store_true", help="覆盖已存在的输出")
     p.add_argument("--dry-run", action="store_true", help="不推理，只校验路径与帧数")
     return p.parse_args(argv)
@@ -89,8 +104,10 @@ def _load_labels(path: Path) -> np.ndarray:
 def main(argv=None) -> int:
     args = parse_args(argv)
     from live3dgsavatar.config import load_config, resolve_data_dir
-    from live3dgsavatar.data.garment import GarmentSegmenter, clothes_mask
+    from live3dgsavatar.data.garment import (GarmentSegmenter, clothes_mask,
+                                             hair_mask)
     from live3dgsavatar.data.region_masks import RegionMasks, rows_from_tops
+    from live3dgsavatar.data.region_support import head_support
 
     cfg = load_config()
     rcfg = cfg.get("regions", {}) or {}
@@ -104,6 +121,8 @@ def main(argv=None) -> int:
     else:
         raise SystemExit("[error] 需要 --subject 或 --data-dir")
 
+    # 掩码生成只关心 FLAME 网格；别让"合并模型"的复合拓扑混进来
+    cfg.set("work_name", "")
     band_px = (float(rcfg.get("band_px", 20.0))
                if args.band_px is None else float(args.band_px))
     outside = (str(rcfg.get("outside", "top"))
@@ -142,22 +161,39 @@ def main(argv=None) -> int:
     if missing:
         raise SystemExit(f"[error] 缺少图像（前 3 个）：{missing[:3]}")
 
+    scene = None
+    if args.geometric:
+        from live3dgsavatar.data.scene import load_scene
+        scene = load_scene(cfg, frames=-1, device="cpu")
+        print(f"  几何    : FLAME {scene.frames[0]['mesh'].shape[0]} 顶点 / "
+              f"{scene.faces.shape[0]} 面（逐帧投影轮廓）")
+    dilate_px = (int(args.dilate_px) if args.dilate_px is not None
+                 else int(__import__("live3dgsavatar.data.region_support",
+                                     fromlist=["SUPPORT_DILATE_PX"])
+                          .SUPPORT_DILATE_PX))
+
     t0 = time.time()
     tops = None
     counts = np.zeros(n, dtype=np.int64)
     height = width = -1
+    support = None
     for i, path in enumerate(paths):
         if args.labels_dir is not None:
             lab = _load_labels(Path(args.labels_dir) / f"{names[i]}.npy")
             mask = clothes_mask(lab)
+            hair = hair_mask(lab)
         else:
             from PIL import Image
-            mask = segmenter.clothes(Image.open(path))
+            lab = segmenter.predict(Image.open(path))
+            mask = clothes_mask(lab)
+            hair = hair_mask(lab)
         if mask.ndim != 2:
             raise SystemExit(f"[error] {path} 的衣服掩码应为二维")
         if tops is None:
             height, width = int(mask.shape[0]), int(mask.shape[1])
             tops = np.full((n, width), -1, dtype=np.int16)
+            if scene is not None:
+                support = np.zeros((n, height, width), dtype=bool)
             print(f"  分辨率  : {width}×{height}")
         elif (mask.shape[0], mask.shape[1]) != (height, width):
             raise SystemExit(
@@ -167,6 +203,19 @@ def main(argv=None) -> int:
         if bool(has.any()):
             tops[i] = np.where(has, mask.argmax(axis=0), -1).astype(np.int16)
         counts[i] = int(mask.sum())
+        if support is not None:
+            # 该帧自己的接缝行（与整批 rows_from_tops 逐帧同解，无跨帧耦合）
+            rows_i, ok_i = rows_from_tops(
+                tops[i:i + 1], counts[i:i + 1], height=height,
+                smooth_px=smooth_px, max_dev_frac=max_dev_frac,
+                min_cloth_px=min_cloth_px)
+            verts = scene.frames[i]["mesh"].detach().cpu().numpy()
+            support[i] = head_support(
+                verts, scene.faces.detach().cpu().numpy(),
+                scene.K.detach().cpu().numpy(), scene.R.detach().cpu().numpy(),
+                scene.T.detach().cpu().numpy(), width, height,
+                rows=rows_i[0] if bool(ok_i[0]) else None,
+                cloth=mask, hair=hair, dilate_px=dilate_px)
         if (i + 1) % 200 == 0 or i + 1 == n:
             print(f"  {i + 1}/{n}  ({time.time() - t0:.1f}s)", flush=True)
 
@@ -174,19 +223,35 @@ def main(argv=None) -> int:
                                  smooth_px=smooth_px,
                                  max_dev_frac=max_dev_frac,
                                  min_cloth_px=min_cloth_px)
-    masks = RegionMasks.from_rows(
-        rows, valid=valid, band_px=band_px, outside=outside,
-        meta={
-            "version": "region_masks_v1",
-            "source": "labels_dir" if args.labels_dir else "clothes_seg",
-            "data_dir": str(data_dir),
-            "model": str(args.model) if args.labels_dir is None else None,
-            "smooth_px": int(smooth_px),
-            "max_dev_frac": float(max_dev_frac),
-            "min_cloth_px": int(min_cloth_px),
-            "seam_height_px": float(np.median(rows[valid])) if valid.any() else None,
-            "frames": int(n),
-        })
+    meta = {
+        "version": "region_masks_v2" if support is not None else "region_masks_v1",
+        "source": "labels_dir" if args.labels_dir else "clothes_seg",
+        "data_dir": str(data_dir),
+        "model": str(args.model) if args.labels_dir is None else None,
+        "smooth_px": int(smooth_px),
+        "max_dev_frac": float(max_dev_frac),
+        "min_cloth_px": int(min_cloth_px),
+        "seam_height_px": float(np.median(rows[valid])) if valid.any() else None,
+        "frames": int(n),
+        "geometric": bool(support is not None),
+        "dilate_px": int(dilate_px) if support is not None else None,
+        "support_ratio": float(support.mean()) if support is not None else None,
+    }
+    if support is not None:
+        masks = RegionMasks.from_support(
+            support, rows, valid=valid, band_px=band_px, outside=outside,
+            meta=meta)
+        if args.alpha_feather:
+            from live3dgsavatar.data.region_support import feather_support
+            weight = np.stack([feather_support(s, band_px) for s in support])
+            masks = RegionMasks(
+                rows=masks.rows, valid=masks.valid, band_px=masks.band_px,
+                outside=masks.outside, meta={**masks.meta, "alpha_feather": True},
+                support=masks.support,
+                weight=np.round(weight * 255).astype(np.uint8))
+    else:
+        masks = RegionMasks.from_rows(
+            rows, valid=valid, band_px=band_px, outside=outside, meta=meta)
     masks.save(out)
     med = masks.seam_row_median()
     print(f"完成：{out}")

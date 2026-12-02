@@ -230,7 +230,9 @@ def make_render_fn(
             if regions is not None:
                 # 分层：本层只对"自己的区域"负责。否则头层会因为躯干区
                 # alpha=0 而被 alpha 项处罚，被鼓励向下 splat 去解释衣服。
-                w = getattr(regions, setup.alpha_region, None)
+                # alpha 用**羽化**权重（交界处淡出）；区域归属仍用二值 support。
+                alpha = getattr(batch, "alpha_regions", None) or regions
+                w = getattr(alpha, setup.alpha_region, None)
                 if w is not None:
                     out.alpha_target = batch.mask.to(out.alpha.dtype) * w
         if (setup.stage == "hard_surface" and setup.surface_spill > 0

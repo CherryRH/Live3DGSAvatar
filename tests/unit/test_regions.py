@@ -14,6 +14,8 @@ from live3dgsavatar.core.regions import (
 )
 from live3dgsavatar.core.render.composite import composite_layers
 from live3dgsavatar.core.types import RenderOutput
+from live3dgsavatar.data.region_masks import RegionMasks, weights_from_support
+from live3dgsavatar.data.region_support import head_support
 
 
 def _weights_sum_to_one(w: RegionWeights) -> torch.Tensor:
@@ -225,3 +227,97 @@ def test_head_coverage_override_wins_where_head_is_opaque() -> None:
     # 不开启时仍由躯干覆盖
     out2 = composite_layers(head, torso, weights, background=None)
     assert float(out2.color[0, :, 5, :].min()) > 0.99
+
+
+# ------------------------------------------------- 几何 support（头区掩码） --
+
+def _quad_and_camera():
+    """相机前方 1 m 处一块 0.4×0.4 的方片，投到图像中间约 200×200 像素。"""
+    import numpy as np
+
+    verts = np.array([[-0.2, -0.2, 1.0], [0.2, -0.2, 1.0],
+                      [0.2, 0.2, 1.0], [-0.2, 0.2, 1.0]], np.float64)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], np.int64)
+    K = np.array([[500.0, 0.0, 256.0], [0.0, 500.0, 256.0],
+                  [0.0, 0.0, 1.0]])
+    R = np.eye(3)
+    T = np.zeros(3)
+    return verts, faces, K, R, T
+
+
+def test_head_support_is_mesh_silhouette() -> None:
+    import numpy as np
+
+    verts, faces, K, R, T = _quad_and_camera()
+    sup = head_support(verts, faces, K, R, T, 512, 512, dilate_px=0)
+    assert sup.dtype == bool and sup.shape == (512, 512)
+    # 方片中心在内、远处在外
+    assert bool(sup[256, 256])
+    assert not bool(sup[10, 10])
+    # 方片投影约 200×200：面积对得上（±10%）
+    assert 0.8 * 200 * 200 < int(sup.sum()) < 1.2 * 200 * 200
+    # 外扩 2 像素后面积变大
+    bigger = head_support(verts, faces, K, R, T, 512, 512, dilate_px=2)
+    assert int(bigger.sum()) > int(sup.sum())
+
+
+def test_head_support_respects_seam_cloth_and_hair() -> None:
+    import numpy as np
+
+    verts, faces, K, R, T = _quad_and_camera()
+    # 接缝在 256 行：只有上半归头
+    rows = np.full(512, 256.0, np.float32)
+    sup = head_support(verts, faces, K, R, T, 512, 512, rows=rows, dilate_px=0)
+    assert not bool(sup[400, 256])       # 接缝下方 → 不是头
+    assert bool(sup[200, 256])
+    # 衣服：方片右下 1/4 判给衣服 → 排除
+    cloth = np.zeros((512, 512), bool)
+    cloth[256:, 256:] = True
+    sup2 = head_support(verts, faces, K, R, T, 512, 512, rows=rows,
+                        cloth=cloth, dilate_px=0)
+    assert not bool(sup2[300, 300])
+    # 头发：网格之外的区域也能进（发型画不出来）
+    hair = np.zeros((512, 512), bool)
+    hair[100:140, 100:140] = True          # 网格之外、接缝上方
+    sup3 = head_support(verts, faces, K, R, T, 512, 512, rows=rows,
+                        hair=hair, dilate_px=0)
+    assert bool(sup3[120, 120])
+
+
+def test_support_weights_are_binary_and_complementary() -> None:
+    import torch
+
+    sup = torch.zeros(2, 1, 4, 4)
+    sup[0, 0, :2] = 1.0
+    sup[1, 0, :, :2] = 1.0
+    w = weights_from_support(sup)
+    assert torch.allclose(w.head + w.torso, torch.ones_like(w.head))
+    assert float(w.collar.abs().sum()) == 0.0
+    assert set(w.head.unique().tolist()) <= {0.0, 1.0}
+
+
+def test_region_masks_roundtrip_with_support(tmp_path) -> None:
+    import numpy as np
+
+    support = np.zeros((2, 8, 6), bool)
+    support[0, :4] = True
+    rows = np.full((2, 6), 4.0, np.float32)
+    m = RegionMasks.from_support(support, rows, valid=np.array([True, True]),
+                                 meta={"geometric": True})
+    path = m.save(tmp_path / "rm.npz")
+    back = RegionMasks.load(path)
+    assert back.support is not None and np.array_equal(back.support, support)
+    w = back.weights([0], 8, 6)
+    assert float(w.head.sum()) == 24.0          # 4 行 × 6 列
+    assert float(w.torso.sum()) == 24.0
+    # subset 也带着 support
+    assert np.array_equal(back.subset([1]).support, support[1:2])
+
+
+def test_region_masks_without_support_still_uses_rows(tmp_path) -> None:
+    import numpy as np
+
+    rows = np.full((1, 4), 3.0, np.float32)
+    m = RegionMasks.from_rows(rows, valid=np.array([True]), band_px=2.0)
+    w = m.weights([0], 6, 4)
+    assert float(w.collar.sum()) > 0.0          # 旧路径有过渡带
