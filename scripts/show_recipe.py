@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="导出训练配方参数")
     p.add_argument("--name", required=True,
-                   choices=("rgb", "base", "avatar"))
+                   choices=("rgb", "base", "avatar", "unified"))
     p.add_argument("--shell", action="store_true")
     args = p.parse_args(argv)
     import yaml
@@ -35,6 +35,12 @@ def main(argv=None) -> int:
             # DENSIFY_*，否则会把修复图参数误当成加密参数。
             for sub, sub_value in value.items():
                 flat[f"REPAIR_{sub.upper()}"] = sub_value
+        elif isinstance(value, bool):
+            flat[key.upper()] = "true" if value else "false"
+        elif isinstance(value, (list, tuple)):
+            # 列表（如 densify_shares: [0.35, 0.65]）按空格拼接，方便直接展开成
+            # 命令行参数：`--densify-shares $RECIPE_DENSIFY_SHARES`
+            flat[key.upper()] = " ".join(str(v) for v in value)
         else:
             flat[key.upper()] = value
     for key, value in flat.items():

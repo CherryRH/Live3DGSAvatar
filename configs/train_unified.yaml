@@ -1,0 +1,25 @@
+# 统一模型配方（`train_unified.sh`）：一个高斯集画头 + 上半身。
+#
+# 流水线三步，脚本一次做完：
+#   1. 合并「纯头模型 + 独立躯干层」→ `models/<对象>/<work>_init`（复合拓扑）
+#   2. 在复合拓扑上续训（逐像素归属 / 区域配额加密 / alpha 监督）
+#   3. 装入 `models/<对象>/<work>`
+#
+# 为什么用 base 当头层：它是仓库的**基准纯头配方**（各向同性初始化 + 高 lr +
+# nv_spill + alpha 0.2），也是修复图与 `avatar` 的来源。头区的上限由它决定
+# （实测 100 帧留出集头区 31.7，比 rgb 系的高），躯干由合并进来的管子负责。
+recipe: unified
+# 头层：仓库基准纯头模型（`bash train_base.sh --subject <对象>` 的产物）
+head_work: base
+# 躯干层：独立训练的静态躯干（历史产物，配方见 docs/REGIONS.md §3.6）
+torso_work: torso_regions
+# 初始 work 的命名后缀：合并产物落在 models/<对象>/<work>_init/
+init_suffix: _init
+# 续训步数（从已收敛的合并模型出发，不需要 20k）
+iterations: 5500
+# 验证/早停节奏沿用 configs/train.yaml（脚本不覆盖）
+# 区域配额加密：UV 已满，只能腾挪 —— 目标容量占比（头, 躯干）
+densify: true
+densify_every: 500
+densify_count: 4000
+densify_shares: [0.35, 0.65]

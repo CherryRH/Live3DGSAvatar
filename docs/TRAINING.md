@@ -9,7 +9,7 @@
 | `train_rgb.sh` | RGBAvatar 风格参照（各向同性球、L1+SSIM、无 spill/alpha/修复图） |
 | `train_base.sh` / `scripts/train.py` | 基础训练（单段，从 FLAME 初始化） |
 | `train_avatar.sh` | 单阶段头像重建（UV 初始化 → 统一集合），可选挂加密 |
-| `scripts/train_unified.py` | 统一模型（一个高斯集：头 + 上半身），见 `docs/UNIFIED.md` |
+| `train_unified.sh` | 统一模型（一个高斯集：头 + 上半身）：合并纯头 + 躯干层 → 续训，见 `docs/UNIFIED.md` |
 
 数值默认值只在 `configs/train.yaml`（与 `configs/model.yaml`）里，本文件不重复
 列数字；`python scripts/show_config.py --shell-avatar` 会打印训练脚本实际用的值。
@@ -34,7 +34,7 @@
 | `promote.py` | 摘要打印、`report.json` 字段、装入 `models/` |
 
 `scripts/train.py` 现在只负责把上下文备齐、跑 `Trainer`、落盘与装入模型目录。
-统一模型（`scripts/train_unified.py`）走同一批库，编排放在
+统一模型（`train_unified.sh` → `scripts/train_unified.py`）走同一批库，编排放在
 `src/live3dgsavatar/unified/`；共享层（`core/data/training/pipeline`）**不得**
 反向依赖它。
 

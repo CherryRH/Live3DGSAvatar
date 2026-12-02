@@ -20,18 +20,16 @@
 训练一个统一模型：
 
 ```bash
-# 1) 两个分层模型合并成一个 work（复合拓扑 + static_mesh.npz）
-bash scripts/merge_avatar_layers.py --subject <对象> --target unified
-# 2) 在复合拓扑上接着训（躯干段冻结几何，只学颜色/不透明度）
-python scripts/train_unified.py --subject <对象> --work-name unified \
-    --init-ply models/<对象>/unified/model.ply
-# 3) 按区域配额腾挪容量（可选；头/躯干目标占比）
-python scripts/train_unified.py --subject <对象> --work-name unified \
-    --init-ply models/<对象>/unified/model.ply \
-    --densify --densify-shares 0.35 0.65
-# 4) 用与分层同一把尺子评测
-python scripts/eval_work.py --subject <对象> --work unified
+# 一条命令：合并「纯头模型 + 独立躯干层」→ 复合拓扑续训 → 装入
+bash train_unified.sh --subject <对象>                  # 默认 work-name unified
+bash train_unified.sh --subject <对象> --head-work rgb_a # 换头层（默认 base）
+bash train_unified.sh --subject <对象> -- --no-densify   # 关掉配额加密
 ```
+
+头层默认用 **`base`**：它是仓库的基准纯头配方（各向同性初始化 + 高 lr +
+`nv_spill` + alpha 0.2），也是修复图与 `avatar` 的来源。合并产物落在
+`models/<对象>/<work>_init/`（保留初始权重，A/B 时能回看"未训"那一档），
+续训结果装入 `models/<对象>/<work>/`。配方在 `configs/train_unified.yaml`。
 
 **入口分两套，库只有一套**。`scripts/train.py` 是**纯头层**（`--layer all|head`，
 也是统一模型的对照基线），统一模型走 `scripts/train_unified.py`：
