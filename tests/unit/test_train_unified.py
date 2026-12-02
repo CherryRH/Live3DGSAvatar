@@ -145,12 +145,32 @@ def test_rejects_geometry_init_stage(tmp_path) -> None:
         unified_pipeline._reject(_parse(), s)
 
 
-def test_rejects_repair_dir_and_densify(tmp_path) -> None:
+def test_rejects_repair_dir(tmp_path) -> None:
     s = _settings(tmp_path)
     with pytest.raises(SystemExit, match="repair-dir"):
         unified_pipeline._reject(_parse(repair_dir=tmp_path), s)
-    with pytest.raises(SystemExit, match="--densify"):
-        unified_pipeline._reject(_parse(densify=True), s)
+
+
+def test_densify_flags_reach_settings(tmp_path) -> None:
+    """配额加密的开关与参数都来自命令行/配置，不写在代码里。"""
+    _touch_static_mesh(tmp_path)
+    s = build_unified_settings(
+        _parse(["--densify", "--densify-every", "200",
+                "--densify-count", "500", "--densify-shares", "0.3", "0.7",
+                "--densify-prune-opacity", "0.02"]), _cfg(tmp_path))
+    d = s.policy.densify
+    assert d.enabled and d.every == 200 and d.budget == 500
+    assert d.shares == (0.3, 0.7)
+    assert d.prune_opacity == pytest.approx(0.02)
+
+
+def test_densify_off_by_default_and_can_be_disabled(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    assert not build_unified_settings(_parse(), _cfg(tmp_path)).policy.densify.enabled
+    on = build_unified_settings(_parse(["--densify"]), _cfg(tmp_path))
+    off = build_unified_settings(_parse(["--densify", "--no-densify"]),
+                                 _cfg(tmp_path))
+    assert on.policy.densify.enabled and not off.policy.densify.enabled
 
 
 def test_accepts_plain_unified_run(tmp_path) -> None:

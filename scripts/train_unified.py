@@ -43,6 +43,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="静态子网格 npz；默认取 work 目录里的 static_mesh.npz")
     g.add_argument("--no-freeze-static", action="store_true",
                    help="不冻结躯干段几何与形变基（A/B 基线，默认冻结）")
+    g.add_argument("--no-ownership", action="store_true",
+                   help="不用渲染导出的逐像素归属（退回读区域掩码的 Stage 0 口径）")
+    g.add_argument("--ownership-scale", type=float, default=None,
+                   help="归属图分辨率比例（默认 0.5；1=全分辨率）")
+    g.add_argument("--region-coefs", type=float, nargs=3, default=None,
+                   metavar=("HEAD", "COLLAR", "TORSO"),
+                   help="区域损失系数（默认取配置：1 0 1；collar 恒 0）")
+    g.add_argument("--no-densify", action="store_true",
+                   help="关掉配额加密（默认取配置，当前关）")
+    g.add_argument("--densify-shares", type=float, nargs=2, default=None,
+                   metavar=("HEAD", "TORSO"),
+                   help="目标容量占比；缺省按两块归一化损失自动定")
+    g.add_argument("--densify-alpha", type=float, default=None,
+                   help="自动配额的指数（share ∝ loss^alpha，默认 1）")
     return p.parse_args(argv)
 
 

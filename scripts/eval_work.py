@@ -1,0 +1,141 @@
+#!/usr/bin/env python
+"""用**官方指标**评一个 work（单次渲染，不需要第二个模型）。
+
+`scripts/eval_layered.py` 评的是"两个模型 + 2D 合成"，指标走
+`evaluation.protocol`（uint8 量化 + 每帧 PSNR 取中位数）。统一模型只有一个
+模型，但必须用**同一把尺子**才能和分层路线比 —— 这个脚本就是那把尺子。
+
+用法::
+
+    python scripts/eval_work.py --subject user1 --work stage1b
+    python scripts/eval_work.py --subject user1 --work unified --frames 200
+
+⚠️ 不要拿 `float + 均值` 的临时脚本去和 `uint8 + 中位数` 的数字比：同一批帧
+同一模型，两种口径能差 1 dB 以上（头区尤其明显）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="用一个模型评留出集（官方指标）")
+    p.add_argument("--subject", required=True)
+    p.add_argument("--work", required=True, help="模型版本名（models/<对象>/<work>）")
+    p.add_argument("--frames", type=int, default=100,
+                   help="评测帧数（留出集里等间隔取；0=全部）")
+    p.add_argument("--test-ratio", type=float, default=0.3)
+    p.add_argument("--batch-size", type=int, default=4)
+    p.add_argument("--region-masks", type=Path, default=None)
+    p.add_argument("--json", type=Path, default=None, help="把报告写到这个文件")
+    return p.parse_args(argv)
+
+
+def _to_uint8(rgb) -> np.ndarray:
+    return (rgb.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte().cpu().numpy()
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    import torch
+
+    from live3dgsavatar.config import load_config, resolve_data_dir
+    from live3dgsavatar.core.io import load_ply
+    from live3dgsavatar.core.io.ply import read_embedded_config
+    from live3dgsavatar.core.render import SimpleRasterizer, render_gaussians
+    from live3dgsavatar.core.types import Camera, Mesh
+    from live3dgsavatar.data.region_masks import RegionMasks
+    from live3dgsavatar.data.rgba import composite_rgba
+    from live3dgsavatar.data.scene import load_scene
+    from live3dgsavatar.data.static_layer import resolve_static_mesh
+    from live3dgsavatar.evaluation.protocol import (summarize_quality,
+                                                    summarize_regions)
+    from PIL import Image
+
+    cfg = load_config()
+    cfg.set("subject", args.subject)
+    cfg.set("work_name", args.work)
+    data_dir = resolve_data_dir(cfg)
+    models_dir = Path(str(cfg.get("paths.model_dir", "models")))
+    model_dir = models_dir / args.subject / args.work
+    ply = model_dir / "model.ply"
+    if not ply.is_file():
+        raise SystemExit(f"[error] 找不到模型：{ply}")
+
+    # 合并模型（带 static_mesh.npz）要载入复合拓扑，否则 face_id 越界
+    static = resolve_static_mesh(model_dir)
+    scene = load_scene(cfg, frames=-1, device="cuda", static_mesh=static)
+    avatar = load_ply(ply, config=read_embedded_config(ply), device="cuda")
+    cam = Camera.from_intrinsics_extrinsics(
+        K=scene.K, R=scene.R, T=scene.T, width=scene.width,
+        height=scene.height).to("cuda")
+    rasterizer = SimpleRasterizer()
+    zeros = torch.zeros(1, 3, 1, 1, device="cuda")
+
+    with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as d:
+        names = ([str(n) for n in d["names"]] if "names" in d.files
+                 else [f"{i:05d}" for i in range(int(d["mesh"].shape[0]))])
+    n_all = int(scene.dataset_frames or scene.num_frames)
+    held = max(1, int(round(n_all * args.test_ratio)))
+    ids = list(range(n_all - held, n_all))
+    if args.frames > 0 and args.frames < len(ids):
+        step = max(1, len(ids) // args.frames)
+        ids = ids[::step][: args.frames]
+
+    masks = RegionMasks.load(args.region_masks
+                             or (data_dir / "region_masks.npz"))
+    images: dict[int, np.ndarray] = {}
+    gt: dict[int, tuple] = {}
+    for start in range(0, len(ids), args.batch_size):
+        chunk = ids[start:start + args.batch_size]
+        idx = torch.tensor(chunk, dtype=torch.long)
+        verts = scene.frames_tensor(idx, device="cuda")
+        weights = scene.weights_tensor(idx, device="cuda")
+        mesh = Mesh(verts=verts, faces=scene.faces.to("cuda"),
+                    uvs=scene.uvs.to("cuda"), uv_faces=scene.uv_faces.to("cuda"))
+        with torch.no_grad():
+            out = render_gaussians(avatar.deform(mesh, weights), rasterizer,
+                                   cam, zeros.expand(len(chunk), 3, 1, 1))
+        imgs = _to_uint8(out.color)
+        for j, i in enumerate(chunk):
+            images[int(i)] = imgs[j]
+            path = data_dir / "images" / f"{names[int(i)]}.png"
+            arr = np.asarray(Image.open(path).convert("RGBA"))
+            rgb, mask = composite_rgba(arr, np.zeros(3, np.float32))
+            gt[int(i)] = (np.round(rgb * 255.0).clip(0, 255).astype(np.uint8),
+                          mask)
+
+    quality = summarize_quality(images, gt)
+    quality["regions"] = summarize_regions(images, gt, masks)
+
+    def median(block):
+        return (block or {}).get("psnr_masked", {}).get("median")
+
+    regions = {k: median(v) for k, v in quality["regions"].items()}
+    print(f"{args.work}: 整体 {median(quality):6.2f} dB"
+          f"（{len(ids)} 帧，留出集，片中位数）  "
+          + "  ".join(f"{k} {v:6.2f}" for k, v in regions.items()
+                      if v is not None))
+    report = {"subject": args.subject, "work": args.work,
+              "frames": len(ids), "overall": median(quality),
+              "regions": regions,
+              "ssim": quality.get("ssim", {}).get("median"),
+              "lpips": (quality.get("lpips") or {}).get("median")}
+    if args.json is not None:
+        args.json.write_text(json.dumps(report, indent=2, ensure_ascii=False),
+                             encoding="utf-8")
+        print(f"  报告：{args.json}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

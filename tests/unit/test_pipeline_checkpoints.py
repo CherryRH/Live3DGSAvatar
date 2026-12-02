@@ -201,6 +201,23 @@ def test_promote_run_prefers_best_and_removes_duplicates(tmp_path) -> None:
     assert report_path.is_file()
 
 
+def test_promote_run_copies_extra_files(tmp_path) -> None:
+    """复合拓扑的模型目录要带 static_mesh.npz，否则载入时面表对不上。"""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "model.ply").write_text("final", encoding="utf-8")
+    structure = tmp_path / "config.yaml"
+    structure.write_text("num_basis_blend: 20\n", encoding="utf-8")
+    mesh = tmp_path / "static_mesh.npz"
+    mesh.write_bytes(b"stub")
+    with redirect_stdout(io.StringIO()):
+        target = promote_run(out_dir=out_dir, report_path=tmp_path / "none.json",
+                             target=tmp_path / "models" / "user1" / "w",
+                             subject="user1", name="w",
+                             structure_config=structure, extra_files=[mesh])
+    assert (target / "static_mesh.npz").read_bytes() == b"stub"
+
+
 def test_promote_run_falls_back_to_final_model(tmp_path) -> None:
     out_dir = tmp_path / "out"
     out_dir.mkdir()

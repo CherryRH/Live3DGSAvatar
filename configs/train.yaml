@@ -70,3 +70,28 @@ train:
       min_px: 16
       frames: 80
       yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
+
+    # 统一模型（`scripts/train_unified.py`）：一个高斯集同时画头和上半身。
+    # 与上面纯头层的参数**共用**（步数/早停/损失权重都读同一份），这里只放
+    # 统一模型特有的策略。语义见 docs/UNIFIED.md。
+    unified:
+      # 归属由渲染导出（逐像素，不读区域掩码）；关掉退回 Stage 0 口径
+      ownership: true
+      # 归属图分辨率比例：它只做损失归一化的分母，半分辨率足够
+      ownership_scale: 0.5
+      # 区域损失系数（头/颈带/躯干）。颈带恒 0：交界处靠归属概率自己淡出
+      region_coefs: [1.0, 0.0, 1.0]
+      # 区域配额的加密：UV 已满，所以是"剪掉没在画的名额 → 分给残差大的区"
+      densify:
+        enabled: false
+        every: 500
+        # 每轮最多挪动多少名额（默认 3000）
+        budget: 3000
+        # 目标容量占比（头, 躯干）；null = 按两块归一化损失自动定
+        shares: null
+        alpha: 1.0
+        # 不透明度低于它的、或窗口内贡献低于区域内中位数该比例的，进剪枝候选
+        prune_opacity: 0.01
+        prune_usage_frac: 0.05
+        mode: copy
+        jitter: 0.8

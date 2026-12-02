@@ -233,7 +233,11 @@ class Trainer:
             alpha=getattr(out, "alpha", None),
             target_alpha=getattr(out, "alpha_target",
                                  loss_mask).to(out.color.dtype),
-            regions=getattr(batch, "regions", None),
+            # 归属优先取**渲染导出**的那份（`render_fn` 挂在 out 上）；
+            # 没有才退回数据侧的掩码。两者语义相同：都是逐像素的区域权重。
+            regions=(getattr(out, "regions", None)
+                     if getattr(out, "regions", None) is not None
+                     else getattr(batch, "regions", None)),
             iteration=iteration,
             extras=self._extras(out),
         )

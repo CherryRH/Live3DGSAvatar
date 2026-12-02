@@ -67,6 +67,10 @@ class RenderSetup:
     #: 分层训练时本层负责的区域名（`head`/`torso`）：alpha 目标只在区域内有效。
     #: 不分层时为 None（alpha 目标就是整张前景 mask）。
     alpha_region: str | None = None
+    #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
+    #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
+    #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
+    ownership: object | None = None
 
 
 @dataclass(frozen=True)
@@ -225,6 +229,12 @@ def make_render_fn(
                 out, mesh_verts, weight, batch, avatar, rasterizer, device,
                 make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
                 supported_face, setup, fwd.base_train)
+        if setup.ownership is not None and setup.stage != "hard_surface":
+            # 归属由**这一帧的渲染**导出：谁在画这块像素，就由谁承担它的损失。
+            # 它不改图像、不禁止任何高斯画任何位置，只决定区域归一化的分母。
+            out.regions = setup.ownership(
+                avatar, rasterizer, mesh,
+                None if weight is None else weight.to(device), cam)
         if setup.alpha_region is not None and setup.stage != "hard_surface":
             regions = getattr(batch, "regions", None)
             if regions is not None:

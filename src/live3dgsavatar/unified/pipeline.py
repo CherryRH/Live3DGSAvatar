@@ -15,8 +15,9 @@
 | 修复图混采 | 可选 | **不做** —— 同上 |
 | 存档/报告/装入 | `pipeline.checkpoints` / `pipeline.promote` | 同 |
 
-加密封裂也**没接**：Stage 1 的配额加密还没实现（见 `docs/UNIFIED.md`），
-所以 `--densify` 在这里直接报错，而不是静默忽略。
+加密走**区域配额**（`unified/densify.py`），不是整套残差加密：UV 图已满，
+所以是"剪掉窗口期内没在画的高斯 → 把名额分给残差大的区域"。整套加密会把
+躯干段也推得发毛（肩上的白色拉丝），这里刻意不做。
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from live3dgsavatar.unified.policy import FaceSplit, StaticPolicy
+from live3dgsavatar.unified.policy import (FaceSplit, StaticPolicy,
+                                                make_ownership)
 from live3dgsavatar.unified.settings import UnifiedSettings, build_unified_settings
 
 
@@ -43,10 +45,6 @@ def _reject(args, settings: UnifiedSettings) -> None:
             "几何初始化与硬表面约束是为纯头层准备的")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
-    if getattr(args, "densify", False):
-        raise SystemExit(
-            "[error] 统一模型暂不支持 --densify：配额加密还没实现，"
-            "整套集合的残差加密会把躯干段也推得发毛（见 docs/UNIFIED.md）")
 
 
 def run(args, cfg) -> int:
@@ -64,8 +62,11 @@ def run(args, cfg) -> int:
     from live3dgsavatar.data.static_layer import StaticLayer
 
     # ---------------------------------------------------------- 数据 --
+    ownership_on = bool(settings.policy.ownership)
     region_masks = None
-    if train.regions.enabled:
+    if train.regions.enabled and ownership_on:
+        print("  区域   : 忽略 --regions（归属由渲染导出，训练不读掩码）")
+    elif train.regions.enabled:
         try:
             region_masks = RegionMasks.load(train.regions.path)
         except FileNotFoundError as exc:
@@ -184,6 +185,18 @@ def run(args, cfg) -> int:
     print(f"  拓扑   : FLAME {split.flame} 面 + 静态 {split.static} 面 "
           f"= {split.total} 面")
     print(f"  高斯数 : {avatar.num_gaussians}   基 K={avatar.num_basis}")
+
+    # ------------------------------------------------ 归属 → 梯度分配 --
+    policy = StaticPolicy(avatar, split, enabled=settings.policy.freeze_static)
+    print(f"  策略   : {policy.describe()}")
+    owner_fn = None
+    if ownership_on:
+        owner_fn = make_ownership(
+            policy, scale=float(settings.policy.ownership_scale))
+        print(f"  归属   : 渲染导出（{settings.policy.ownership_scale:g}× 分辨率，"
+              "不读掩码）")
+    else:
+        print("  归属   : 数据侧区域掩码（Stage 0 口径）")
     if int(avatar.num_gaussians) and int(avatar.binding_face_id.max()) >= split.total:
         raise SystemExit(
             f"[error] 初始模型的 face_id 最大 {int(avatar.binding_face_id.max())}"
@@ -208,12 +221,19 @@ def run(args, cfg) -> int:
     objective.lpips = train.lpips_weight
     objective.lpips_from = train.lpips_from
     objective.alpha = train.alpha_weight
-    if region_masks is not None:
-        # 统一模型里没有"本层负责哪个区域"的概念，三块都学（Stage 0 亦然）
+    if ownership_on:
+        # 只有头和躯干两块：归属概率在交界处自己淡出，没有独立颈带
+        objective.region_l1 = settings.policy.region_coefs
+        # SSIM 留在整幅图上：区域 SSIM 需要二值 mask，与"连续归属"不是一回事
+        objective.region_ssim = "image"
+    elif region_masks is not None:
         objective.region_l1 = train.regions.loss
         objective.region_ssim = train.regions.ssim
     terms = [f"L1（背景权重 {train.mask_weight:.2f}）"]
-    if region_masks is not None:
+    if ownership_on:
+        coefs = settings.policy.region_coefs
+        terms.append(f"regions(头/躯干 {coefs[0]:g}/{coefs[2]:g}，归属由渲染导出)")
+    elif region_masks is not None:
         terms.append(f"regions(头/颈带/躯干 {train.regions.loss[0]:g}/"
                      f"{train.regions.loss[1]:g}/{train.regions.loss[2]:g}，"
                      f"带 {region_masks.band_px:g}px)")
@@ -226,7 +246,8 @@ def run(args, cfg) -> int:
     print("  新视角 : 关闭（统一模型：spill/hole 按 FLAME 表面判定，"
           "会把躯干当溢出）")
 
-    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=False)
+    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=False,
+                        ownership=owner_fn)
     forwards = ForwardBundle.from_setup(setup)
 
     last_eval: dict[str, float] = {}
@@ -267,9 +288,29 @@ def run(args, cfg) -> int:
                                       depth=max(2, train.workers * 2))
     print(f"  取数   : 预取 {train.workers} 线程（批 {train.batch_size}）")
 
-    # ------------------------------------------------ 归属 → 梯度分配 --
-    policy = StaticPolicy(avatar, split, enabled=settings.policy.freeze_static)
-    print(f"  策略   : {policy.describe()}")
+    # ---- 每步之后：先冻结（梯度分配），再按配额腾挪名额（容量分配） ----
+    static_hook = policy.post_step()
+    quota = None
+    dens = settings.policy.densify
+    if dens.enabled:
+        from live3dgsavatar.unified.densify import QuotaDensify
+
+        quota = QuotaDensify(
+            avatar, split, scene=scene, camera=camera, glctx=glctx,
+            every=dens.every, budget=dens.budget, shares=dens.shares,
+            alpha=dens.alpha, prune_opacity=dens.prune_opacity,
+            prune_usage_frac=dens.prune_usage_frac, scale=0.7,
+            jitter=dens.jitter, mode=dens.mode, capacity=dens.capacity)
+        whose = ("自动" if dens.shares is None
+                 else f"{dens.shares[0]:.0%}/{dens.shares[1]:.0%}")
+        print(f"  加密   : 每 {dens.every} 步按区域配额腾挪（预算 {dens.budget}，"
+              f"配额 {whose}，容量 {quota.capacity}）")
+
+    def _post_step():
+        if static_hook is not None:
+            static_hook()
+        if quota is not None:
+            quota(trainer)
 
     data_w2c = torch.eye(4, dtype=torch.float32)
     data_w2c[:3, :3] = scene.R.detach().cpu()
@@ -285,7 +326,7 @@ def run(args, cfg) -> int:
                       iterations=train.iterations,
                       batch_size=train.batch_size,
                       blend_start=train.blend_start, hooks=ckpt.hooks,
-                      device=device, post_step=policy.post_step())
+                      device=device, post_step=_post_step)
     ckpt.start()
     report = trainer.run()
 
@@ -303,7 +344,8 @@ def run(args, cfg) -> int:
         promote_run(out_dir=train.out_dir, report_path=report_path,
                     target=train.models_dir / train.subject / name,
                     subject=train.subject, name=name,
-                    structure_config=model_cfg, force=args.force)
+                    structure_config=model_cfg, force=args.force,
+                    extra_files=(static_path,))
     except (FileExistsError, FileNotFoundError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

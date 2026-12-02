@@ -114,13 +114,11 @@ bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes  # 
 bash train_base.sh --subject <对象>                    # 修复图的来源（work-name 默认 base）
 python scripts/make_region_masks.py --subject user1    # 带肩数据：先生成区域掩码（不动原数据）
 bash train_base.sh --subject user1 --regions           # 按头/颈带/躯干分区训练（见 docs/REGIONS.md）
-# 分层：头 + 躯干两个模型（躯干用现有参数网格）
-python scripts/build_torso.py --subject user1 && python scripts/prepare_torso_asset.py --subject user1
+# 统一模型：头 + 上半身一个高斯集（从合并模型接着训）
 python scripts/train.py --subject user1 --work-name head_regions --layer head --regions
-python scripts/train.py --subject user1 --work-name torso_regions --layer torso --regions
-python scripts/eval_layered.py --subject user1 --head-work head_regions --torso-work torso_regions
 python scripts/merge_avatar_layers.py --subject user1 --head-work head_regions --torso-work torso_regions
-# → models/user1/layered：一个模型一次渲染两层，GUI 直接选 layered 就能看
+python scripts/train_unified.py --subject user1 --work-name unified --init-ply models/user1/unified/model.ply
+# → models/user1/unified：一次渲染两层，GUI 直接选 unified 就能看
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
 # 修复图（缺省时 train_avatar.sh 会用 base 自动生成；SyncFix 路径见 configs/local.yaml）
 bash train_avatar.sh --subject <对象>                    # 盘状 + 修复图 + 退火，默认不加密
@@ -145,6 +143,7 @@ bash run_gui.sh --subject <对象> --work-name base
 | `make_region_masks.py` | 从人像解析估领口、写 `region_masks.npz`（只加掩码） | `datasets/<对象>/region_masks.npz` |
 | `prepare_torso_asset.py` | 躯干模板 → 训练资产（三角化 + 柱面 UV） | `datasets/<对象>/torso_asset.npz` |
 | `eval_layered.py` | 头/躯干两个模型分层合成评测（分区指标 + showcase） | `output/render_test/<对象>/<头>+<躯干>/` |
+| `eval_work.py` | 单个 work 的留出集评测（uint8 + 中位数，与分层同一把尺子） | 终端打印 / `--json` |
 | `merge_avatar_layers.py` | 头层 + 躯干层合并成**一个**模型 work（复合拓扑，一次渲染） | `models/<对象>/layered/` |
 | `train_unified.py` | 统一模型：在合并 work 上接着训一个高斯集（躯干段只学外观，见 `docs/UNIFIED.md`） | `models/<对象>/<版本>/` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
