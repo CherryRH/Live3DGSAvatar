@@ -724,37 +724,80 @@ class Session:
                       torso: str = "trans") -> bytes:
         """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
 
-        头转时网格跟着 PoseDriver 走；躯干来自 `datasets/<subject>/torso.obj`，
-        保持静止（世界坐标）。
+        旋转语义与渲染**同源**（`tracking/view_turn.py`），这里不允许再判一次：
+
+        - **纯头模型**：转头（`PoseDriver.turn`）。躯干是
+          `datasets/<对象>/torso.obj` 覆盖层，整块跟着**转完之后**的颈根环绕，
+          拖 yaw 时领口和脖子一起走，不会撕裂。
+        - **复合拓扑（带静态躯干）**：整体旋转 —— 相机绕模型中心转，顶点不动。
+          躯干直接画模型自己的静态段（`scene.static`），**不再叠** `torso.obj`：
+          两份几何不是同一份（三角化与口径都不同），叠上去就是两圈对不上的领口，
+          看起来像"躯干没跟着转"。
+
+        两种模式下 `yaw/pitch` 的含义与同一次渲染完全一致 —— 网格视图里断在
+        哪里，画面上就断在哪里。
         """
         if not self.ready:
             raise RuntimeError("会话尚未加载模型")
         from PIL import Image, ImageDraw
         import numpy as np
 
-        driver0 = self._turn_driver()
+        from ..tracking import view_turn
+
+        scene = self.scene
+        body = view_turn.is_body_rotation(scene)
         fidx = (int(frame) if frame is not None
                 else int(self.timeline.index if self.timeline is not None else 0))
-        if frame is not None and driver0 is not None:
-            mesh = driver0.mesh[fidx].unsqueeze(0).to(self.device)
-        else:
-            mesh, _ = self._frame_inputs()
         vy = float(self.params.yaw if yaw is None else yaw)
         vp = float(self.params.pitch if pitch is None else pitch)
-        if abs(vy) > 1e-6 or abs(vp) > 1e-6 or self._view_shifted:
+        shifted = abs(vy) > 1e-6 or abs(vp) > 1e-6
+
+        # ---- 顶点：静态段一定接回去（复合面表要索引到它）----
+        if frame is not None:
+            driver0 = self._turn_driver()
+            if driver0 is not None:
+                mesh = self._append_static(
+                    driver0.mesh[fidx].unsqueeze(0)).to(self.device)
+            else:
+                mesh = scene.frames_tensor([fidx], device=self.device)
+        else:
+            mesh, _ = self._frame_inputs()
+
+        # ---- 头转只发生在纯头模型上；复合拓扑一律走相机绕转 ----
+        turned_mesh = None
+        if shifted and not body:
             driver = self._turn_driver()
             if driver is not None and self.timeline is not None:
                 try:
                     turned = driver.turn(fidx, vy, vp)
-                    mesh = turned.mesh.unsqueeze(0).to(self.device)
+                    turned_mesh = turned.mesh.to(self.device)
+                    mesh = self._append_static(
+                        turned.mesh.unsqueeze(0)).to(self.device)
                 except Exception:
-                    pass
-        V = mesh[0].detach().cpu().numpy().astype(np.float64)
-        faces = self.scene.faces.detach().cpu().numpy()
+                    turned_mesh = None
 
-        K = self.scene.K.detach().cpu().numpy().astype(np.float64)
-        R = self.scene.R.detach().cpu().numpy().astype(np.float64)
-        T = self.scene.T.detach().cpu().numpy().astype(np.float64)
+        # live 源只给 FLAME 顶点：复合面表要索引静态段，缺了就补回去
+        full_v = (int(scene.frames[0]["mesh"].shape[0])
+                  if len(scene.frames) else int(mesh.shape[1]))
+        if scene.static is not None and int(mesh.shape[1]) != full_v:
+            mesh = self._append_static(mesh)
+
+        V = mesh[0].detach().cpu().numpy().astype(np.float64)
+        faces = scene.faces.detach().cpu().numpy()
+
+        # ---- 相机：整体旋转时与 `_view_camera` 同一套（绕整模型中心）----
+        w2c = np.eye(4)
+        if body and shifted and self._w2c_cpu is not None:
+            w2c = view_turn.orbit_camera(
+                scene, mesh[0], self._w2c_cpu, vy, vp,
+                device=str(self.device)).w2c[0].detach().cpu().numpy()
+            w2c = w2c.astype(np.float64)
+        else:
+            w2c[:3, :3] = scene.R.detach().cpu().numpy()
+            w2c[:3, 3] = scene.T.detach().cpu().numpy()
+        K = scene.K.detach().cpu().numpy().astype(np.float64)
+        R = w2c[:3, :3]
+        T = w2c[:3, 3]
         cam_center = -R.T @ T
 
         W, H = int(self.scene.width), int(self.scene.height)
@@ -784,32 +827,43 @@ class Session:
                     b = uv[face[(i + 1) % len(face)]]
                     draw.line([a[0], a[1], b[0], b[1]], fill=color, width=width)
 
-        body_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
-        draw_mesh(V[:5023], body_faces, (110, 150, 190))
-        # 躯干（可选）：base 帧构建，整块跟随颈根环的刚体变换（含少量旋转）。
-        # 不屏蔽颈根旋转：领口与脖子始终同姿态，不会出现几度的撕裂。
-        torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
-        if torso_path.is_file() and torso != "off":
-            tv, tf = _load_obj_arrays(torso_path)
-            if torso != "static":
-                meta_path = torso_path.with_name("torso_meta.json")
-                driver = self._turn_driver()
-                if meta_path.is_file() and driver is not None:
-                    try:
-                        import json as _json
-                        from live3dgsavatar.tracking.pose_drive import _kabsch
-                        _m = _json.loads(meta_path.read_text())
-                        ring_idx = _m["neck_ring_indices"]
-                        base = int(_m["frame"])
-                        base_ring = driver.mesh[base][ring_idx].double()
-                        cur_ring = driver.mesh[fidx][ring_idx].double()
-                        Rb, tb = _kabsch(base_ring, cur_ring)
-                        Rn = Rb.numpy(); tn = tb.numpy()
-                        tv = tv @ Rn.T + tn
-                    except Exception:
-                        pass
-            draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
-        draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}",
+        head_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
+        draw_mesh(V[:5023], head_faces, (110, 150, 190))
+        # 躯干：复合模型直接画自己的静态段（与渲染同一个管子、同一套顶点）；
+        # 纯头模型才退回 `torso.obj` 覆盖层，并跟着颈根环走。
+        n_static = 0 if scene.static is None else int(scene.static.num_verts)
+        n_flame = int(V.shape[0]) - n_static
+        tube_faces = (faces[(faces >= n_flame).all(axis=1)]
+                      if n_static > 0 and faces.ndim == 2 else None)
+        if tube_faces is not None and tube_faces.size and torso != "off":
+            draw_mesh(V, tube_faces, (255, 170, 90), width=1, cull=False)
+        elif n_static == 0 and torso != "off":
+            torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
+            if torso_path.is_file():
+                tv, tf = _load_obj_arrays(torso_path)
+                if torso != "static":
+                    meta_path = torso_path.with_name("torso_meta.json")
+                    driver = self._turn_driver()
+                    cur = turned_mesh if turned_mesh is not None else (
+                        None if driver is None
+                        else driver.mesh[fidx].to(self.device))
+                    if meta_path.is_file() and driver is not None and cur is not None:
+                        try:
+                            import json as _json
+                            from live3dgsavatar.tracking.pose_drive import _kabsch
+                            _m = _json.loads(meta_path.read_text())
+                            ring_idx = _m["neck_ring_indices"]
+                            base = int(_m["frame"])
+                            base_ring = driver.mesh[base][ring_idx].double()
+                            cur_ring = cur[ring_idx].double().cpu()
+                            Rb, tb = _kabsch(base_ring, cur_ring)
+                            tv = tv @ Rb.numpy().T + tb.numpy()
+                        except Exception:
+                            pass
+                draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
+        # PIL 默认字体没有中文字形，这里用 ASCII 标出旋转语义（body/head）
+        scope = "body" if body else "head"
+        draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}  [{scope}]",
                   fill=(220, 220, 220))
         import io
         buf = io.BytesIO()
