@@ -43,6 +43,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="静态子网格 npz；默认取 work 目录里的 static_mesh.npz")
     g.add_argument("--no-freeze-static", action="store_true",
                    help="不冻结躯干段几何与形变基（A/B 基线，默认冻结）")
+    g.add_argument("--free-static-geometry", action="store_true",
+                   help="躯干段的几何（xyz/scaling/rotation）可继续学；"
+                        "形变基仍冻结（静态几何不能跟头动）")
     g.add_argument("--no-ownership", action="store_true",
                    help="不用渲染导出的逐像素归属（退回读区域掩码的 Stage 0 口径）")
     g.add_argument("--ownership-scale", type=float, default=None,

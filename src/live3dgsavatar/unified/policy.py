@@ -24,7 +24,8 @@ from dataclasses import dataclass
 
 import torch
 
-from live3dgsavatar.training.param_mask import RowFreezer, static_rows
+from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ROW_PARAMS,
+                                                RowFreezer, static_rows)
 
 
 @dataclass(frozen=True)
@@ -61,21 +62,30 @@ class StaticPolicy:
         avatar: 高斯模型
         split: 复合拓扑的面表切分
         enabled: `False` 时什么都不做（A/B 基线）
+        freeze_geometry: 是否冻结躯干的 `xyz/scaling/rotation`。
+            关掉（`--free-static-geometry`）时躯干形状可以继续学 —— 用来看
+            "管子能不能被训练成更立体的形状"，配合低 xyz lr 用。
         print_fn: 打印函数（测试里可注入）
+
+    形变基（`xyz_b/rotation_b/color_b`）在 `enabled` 时**始终**冻结：躯干是
+    静态几何，跟着头姿动就穿帮了。这和"几何能不能动"是两件事，分开控制。
     """
 
     def __init__(self, avatar, split: FaceSplit, *, enabled: bool = True,
-                 print_fn=print) -> None:
+                 freeze_geometry: bool = True, print_fn=print) -> None:
         self.avatar = avatar
         self.split = split
         self.enabled = bool(enabled)
+        self.freeze_geometry = bool(freeze_geometry)
         self._freezer = None
         self._print = print_fn
         if not self.enabled:
             self._print("  静态段 : 不冻结（--no-freeze-static，A/B 基线）")
             return
         # 构造即建一次掩码并打印统计（之后按 num_gaussians 变化重建）
+        row_names = ROW_PARAMS if self.freeze_geometry else ()
         self._freezer = RowFreezer(avatar, self._mask_fn,
+                                   row_names=row_names,
                                    on_rebuild=self._report)
         self.mask  # noqa: B018  —— 触发首次统计打印
 
@@ -103,8 +113,8 @@ class StaticPolicy:
                 "初始 PLY 与 static_mesh 不匹配？躯干段这次学不到东西")
             return
         ratio = k / max(n, 1)
-        self._print(f"  静态段 : {k}/{n} 个高斯绑在躯干上"
-                    f"（{ratio:.0%}，只学颜色/不透明度）")
+        what = "只学颜色/不透明度" if self.freeze_geometry else "几何可动（低 lr）"
+        self._print(f"  静态段 : {k}/{n} 个高斯绑在躯干上（{ratio:.0%}，{what}）")
 
     # ------------------------------------------------------ 梯度分配 --
     def post_step(self):
@@ -115,7 +125,7 @@ class StaticPolicy:
         return (f"归属=静态附着（FLAME {self.split.flame} 面 / "
                 f"躯干 {self.split.static} 面，高斯 {self.n_static}"
                 f"/{int(self.avatar.num_gaussians)} 在躯干上，"
-                f"{'冻结几何' if self.enabled else '不冻结'})")
+                f"{'冻结几何' if not self.enabled or self.freeze_geometry else '几何可动'})")
 
 
 def make_ownership(policy: StaticPolicy, *, scale: float = 0.5):

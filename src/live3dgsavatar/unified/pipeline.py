@@ -188,7 +188,9 @@ def run(args, cfg) -> int:
     print(f"  高斯数 : {avatar.num_gaussians}   基 K={avatar.num_basis}")
 
     # ------------------------------------------------ 归属 → 梯度分配 --
-    policy = StaticPolicy(avatar, split, enabled=settings.policy.freeze_static)
+    policy = StaticPolicy(avatar, split,
+                          enabled=settings.policy.freeze_static,
+                          freeze_geometry=not settings.policy.free_static_geometry)
     print(f"  策略   : {policy.describe()}")
     owner_fn = None
     if ownership_on:
@@ -213,6 +215,14 @@ def run(args, cfg) -> int:
                     if k not in ("xyz", "xyz_b")},
             scene_extent=plan.scene_extent)
         print("  位移   : 冻结 xyz / xyz_b（只训外观与形变基）")
+    if getattr(args, "hard_xyz_lr", None) is not None:
+        # avatar 配方用 2e-4：几何慢慢移动，靠外观项把形状"雕"出来
+        from live3dgsavatar.training.plans import GroupPlan
+
+        xyz_lr = float(args.hard_xyz_lr)
+        plan.groups["xyz"] = GroupPlan(lr=xyz_lr, final_lr=xyz_lr * 0.1,
+                                       max_steps=30000)
+        print(f"  位移 lr : {xyz_lr:g}（低 lr，几何慢速细化）")
     if train.lr_scale != 1.0:
         plan = plan.scaled(train.lr_scale)
 

@@ -60,6 +60,9 @@ class UnifiedPolicy:
     """
 
     freeze_static: bool = True
+    #: 允许躯干的几何（xyz/scaling/rotation）继续学。形变基仍然冻结 ——
+    #: 躯干是静态几何，跟着头姿动就穿帮。用于对比"管子能不能长成更立体的形状"。
+    free_static_geometry: bool = False
     ownership: bool = True
     ownership_scale: float = 0.5
     region_coefs: tuple[float, float, float] = (1.0, 0.0, 1.0)
@@ -156,6 +159,7 @@ def build_unified_settings(args, cfg) -> UnifiedSettings:
         ownership = False
     policy = UnifiedPolicy(
         freeze_static=not bool(getattr(args, "no_freeze_static", False)),
+        free_static_geometry=bool(getattr(args, "free_static_geometry", False)),
         ownership=ownership,
         ownership_scale=float(getattr(args, "ownership_scale", None)
                               or block.get("ownership_scale", 0.5)),

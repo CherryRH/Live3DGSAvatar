@@ -176,6 +176,14 @@ def test_alpha_weight_defaults_for_unified(tmp_path) -> None:
         .policy.alpha_weight == pytest.approx(0.2)
 
 
+def test_free_geometry_flag_reaches_policy(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    s = build_unified_settings(_parse(["--free-static-geometry"]),
+                               _cfg(tmp_path))
+    assert s.policy.free_static_geometry is True
+    assert build_unified_settings(_parse(), _cfg(tmp_path)).policy.free_static_geometry is False
+
+
 def test_offset_cap_defaults_to_off_and_takes_cli(tmp_path) -> None:
     _touch_static_mesh(tmp_path)
     assert build_unified_settings(_parse(), _cfg(tmp_path)).policy.offset_cap_mm == 0.0
@@ -247,6 +255,25 @@ def test_static_policy_freezes_torso_rows_only() -> None:
     # 颜色/不透明度照学
     assert float(avatar.color.grad.abs().sum()) > 0.0
     assert float(avatar.opacity.grad.abs().sum()) > 0.0
+
+
+def test_free_static_geometry_keeps_basis_frozen() -> None:
+    """躯干几何可以放开，但形变基必须始终冻结（静态几何不能跟头动）。"""
+    avatar = _avatar([0, 0, 1, 1])
+    for name in ("xyz", "scaling", "rotation", "xyz_b", "rotation_b", "color_b"):
+        param = getattr(avatar, name)
+        param.grad = torch.ones_like(param)
+    lines: list[str] = []
+    policy = StaticPolicy(avatar, FaceSplit(flame=1, static=1), enabled=True,
+                          freeze_geometry=False, print_fn=lines.append)
+    policy.post_step()()
+    for name in ("xyz", "scaling", "rotation"):
+        assert float(getattr(avatar, name).grad[[2, 3]].abs().sum()) > 0.0
+    for name in ("xyz_b", "rotation_b", "color_b"):
+        grad = getattr(avatar, name).grad
+        assert float(grad[:, [2, 3]].abs().sum()) == 0.0     # 基仍然冻结
+        assert float(grad[:, [0, 1]].abs().sum()) > 0.0
+    assert any("几何可动" in line for line in lines)
 
 
 def test_static_policy_disabled_is_a_no_op() -> None:

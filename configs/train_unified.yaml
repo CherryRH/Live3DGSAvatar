@@ -17,6 +17,14 @@ torso_work: torso_regions
 init_suffix: _init
 # 续训步数（从已收敛的合并模型出发，不需要 20k）
 iterations: 5500
+# 几何优先：躯干段几何允许继续学（形变基仍冻结），整体学习率 ×0.25。
+# 实测（user1，100 帧留出集 + ±45° 整体旋转）：
+#   冻结几何 / lr 1.0       22.75  LPIPS 0.054  +45 轮廓外 0.183
+#   几何可动 / lr×0.25      22.59  LPIPS 0.047  +45 轮廓外 0.154  ← 默认
+#   几何可动 / lr 1.0       22.72  LPIPS 0.054  +45 轮廓外 0.170
+# 正面 PSNR 换角度稳定性，符合"感知与几何合理性优先"的取舍。
+free_static_geometry: true
+lr_scale: 0.25
 # 验证/早停节奏沿用 configs/train.yaml（脚本不覆盖）
 # 区域配额加密：UV 已满，只能腾挪 —— 目标容量占比（头, 躯干）
 densify: true

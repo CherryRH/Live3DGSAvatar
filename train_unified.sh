@@ -80,6 +80,11 @@ else
 fi
 
 # ---- 2) 在复合拓扑上续训 ----
+GEOM_ARGS=()
+if [[ "${RECIPE_FREE_STATIC_GEOMETRY:-false}" == "true" ]]; then
+  GEOM_ARGS+=(--free-static-geometry)
+fi
+
 DENSIFY_ARGS=()
 if [[ "$RECIPE_DENSIFY" == "true" ]]; then
   DENSIFY_ARGS=(--densify --densify-every "$RECIPE_DENSIFY_EVERY"
@@ -92,10 +97,11 @@ TRAIN_ARGS=(--subject "$SUBJECT" --work-name "$INIT_WORK"
             --init-ply "$INIT_DIR/model.ply"
             --model-config "$INIT_DIR/config.yaml"
             --promote-name "$WORK"
-            --iterations "$RECIPE_ITERATIONS")
+            --iterations "$RECIPE_ITERATIONS"
+            --lr-scale "${RECIPE_LR_SCALE:-1.0}")
 (( FORCE )) && TRAIN_ARGS+=(--force)
 "${PY_RUN[@]}" scripts/train_unified.py "${TRAIN_ARGS[@]}" \
-    "${DENSIFY_ARGS[@]}" "${PASSTHRU[@]}"
+    "${GEOM_ARGS[@]}" "${DENSIFY_ARGS[@]}" "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"
 info "评测：python scripts/eval_work.py --subject $SUBJECT --work $WORK"

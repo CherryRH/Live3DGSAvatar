@@ -35,6 +35,9 @@ def test_recipe_defaults_to_base_head_and_torso_layer() -> None:
     assert data["iterations"] > 0
     assert data["densify"] is True
     assert len(data["densify_shares"]) == 2
+    # 几何优先的默认：躯干几何可动 + 低学习率（正面 PSNR 换角度稳定性）
+    assert data["free_static_geometry"] is True
+    assert 0.0 < data["lr_scale"] < 1.0
 
 
 def test_script_help_lists_the_three_steps() -> None:
@@ -65,6 +68,8 @@ def test_script_does_not_hardcode_recipe_values() -> None:
     assert "RECIPE_DENSIFY" in body
     assert "5500" not in body
     assert "--densify-shares 0.35" not in body
+    assert "RECIPE_LR_SCALE" in body
+    assert "RECIPE_FREE_STATIC_GEOMETRY" in body
 
 
 def test_script_merges_into_dedicated_init_work() -> None:
