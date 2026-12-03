@@ -162,6 +162,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="关闭分区域指标")
     p.add_argument("--region-masks", type=Path, default=None,
                    help="区域掩码路径（默认 <数据集>/region_masks.npz）")
+    p.add_argument("--mask", choices=("full", "surface"), default=None,
+                   help="指标 mask 口径；缺省读模型的 mask.json（训练时写下"
+                        "的那套），再缺省为 surface。surface = FLAME 支撑面外扩")
+    p.add_argument("--mask-dilate", type=int, default=None,
+                   help="surface mask 外扩像素（缺省用模型记录里的）")
     p.add_argument("--background", type=float, nargs=3, default=None,
                    metavar=("R", "G", "B"), help="背景色")
     p.add_argument("--tex-size", type=int, default=None)
@@ -296,7 +301,7 @@ METRIC_VERSION = "2026-11-20.pose-headturn.mask-ssim"
 
 
 def _provenance(models: list[dict], *, background=(0, 0, 0),
-                region: str = "full") -> dict:
+                region: str = "full", mask_note: str | None = None) -> dict:
     """报告溯源：commit / 模型哈希 / 口径版本 / mask 与阈值定义。"""
     import hashlib
     import subprocess
@@ -344,7 +349,8 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "git_dirty": bool(_git("status", "--porcelain")),
         "model_files": files,
         "metric_version": METRIC_VERSION,
-        "mask": "数据集人像 alpha>0.5（masked PSNR/SSIM）",
+        "mask": (f"人像 alpha>0.5 ∩ {mask_note}（masked PSNR/SSIM/LPIPS）"
+                 if mask_note else "数据集人像 alpha>0.5（masked PSNR/SSIM）"),
         "region": region,
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation",
@@ -859,6 +865,47 @@ def load_gt(args, frames: list[int], offset: int = 0):
     return out or None
 
 
+def _metric_mask_spec(args, models, cfg):
+    """指标的 mask 口径：命令行 > 模型记录 > 默认 surface。"""
+    from live3dgsavatar.data.masks import MaskSpec, read_mask_record
+
+    if getattr(args, "mask", None) is not None:
+        return MaskSpec(kind=args.mask,
+                        dilate=int(args.mask_dilate or 12))
+    models_dir = Path(str(cfg.get("paths.models_dir", "models")))
+    for m in models:
+        work = m.get("work_name")
+        if work:
+            record = read_mask_record(models_dir / str(cfg.get("subject", ""))
+                                      / work)
+            if record is not None:
+                dilate = (int(args.mask_dilate) if getattr(args, "mask_dilate", None)
+                          else record.dilate)
+                return MaskSpec(kind=record.kind, dilate=dilate)
+    return MaskSpec()
+
+
+def _apply_metric_mask(gt, args, models, indices, cfg):
+    """把指标 mask（训练同源）∩ 到 GT 前景上；返回 `(gt, 说明)`。"""
+    from live3dgsavatar.data.masks import FrameMasks, SURFACE_MASKS_FILE
+
+    spec = _metric_mask_spec(args, models, cfg)
+    if not spec.enabled:
+        return gt, "全图前景"
+    data_dir = Path(getattr(args, "data", "") or "")
+    masker = FrameMasks.open(data_dir, spec)
+    if masker is None:
+        print(f"      [warn] 缺 {data_dir / SURFACE_MASKS_FILE}，指标退回全图前景；"
+              f"先跑 python scripts/make_masks.py --data-dir {data_dir}", flush=True)
+        return gt, "全图前景"
+    out = {}
+    for index, (rgb, mask) in gt.items():
+        if 0 <= int(index) < len(masker):
+            mask = mask & masker.mask(int(index))[0, 0].numpy()
+        out[int(index)] = (rgb, mask)
+    return out, spec.describe()
+
+
 def _evaluate_images(images: dict[int, np.ndarray], gt, args,
                      region_masks=None):
     """单个模型：汇总质量 + 逐帧指标（视频标签用）。
@@ -1023,6 +1070,9 @@ def main() -> int:
         except Exception as exc:                      # noqa: BLE001
             print(f"      [warn] 区域掩码不可用，跳过分区指标："
                   f"{type(exc).__name__}: {exc}", flush=True)
+    # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）
+    _metric_spec = _metric_mask_spec(args, models, cfg)
+    mask_note = _metric_spec.describe() if _metric_spec.enabled else None
     params = {
         "command": shlex.join(sys.argv),
         "model_path": primary["model_path"],
@@ -1037,7 +1087,8 @@ def main() -> int:
         # 溯源：报告必须能落回具体 commit / 文件 / 口径版本（评审 A3/A4/C）
         "provenance": _provenance(
             models, background=args.background,
-            region=("regions" if region_masks is not None else "full image")),
+            region=("regions" if region_masks is not None else "full image"),
+            mask_note=mask_note),
         # 评测口径：留出集同时用于选模型和报数，必须写明（评审 A1）
         "evaluation": {
             "test_split": f"last {args.test_ratio:.0%} (heldout)",
@@ -1095,10 +1146,11 @@ def main() -> int:
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
           flush=True)
     gt = load_gt(args, indices)
-    if gt is None:
-        print("      [warn] 找不到数据集原图，改做无真值统计", flush=True)
-    else:
-        print(f"  原图就绪：{len(gt)} 张", flush=True)
+    mask_note = None
+    if gt is not None:
+        gt, mask_note = _apply_metric_mask(gt, args, models, indices, cfg)
+        print(f"  原图就绪：{len(gt)} 张  mask: {mask_note or '全图前景'}",
+              flush=True)
 
     for m in models:
         quality, per_frame = _evaluate_images(m["images"], gt, args,

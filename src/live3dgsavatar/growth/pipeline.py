@@ -41,9 +41,11 @@ def _reject(args) -> None:
         raise SystemExit("[error] 生长路线只做 --stage base")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
-    if str(getattr(args, "territory", "off") or "off") != "off":
+    mask_arg = (getattr(args, "mask", None)
+                or getattr(args, "territory", None))
+    if mask_arg not in (None, "off", "full"):
         raise SystemExit(
-            "[error] 生长路线不接受 --territory：它的躯干本来就在 FLAME 网格外，"
+            "[error] 生长路线不接受 --mask surface：它的躯干本来就在 FLAME 网格外，"
             "把网格外的损失关掉等于不让躯干学东西")
 
 

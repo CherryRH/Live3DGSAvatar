@@ -141,7 +141,7 @@ def frame_metrics(image: np.ndarray, ref_rgb: np.ndarray,
         "ssim": (lambda v: round(float(v), 4) if v is not None else None)(
             ssim(image, ref_rgb, ref_mask)),
         "lpips": ((lambda v: round(float(v), 4) if v is not None else None)(
-            lpips_score(image, ref_rgb)) if with_lpips else None),
+            lpips_score(image, ref_rgb, ref_mask)) if with_lpips else None),
     }
 
 
@@ -149,11 +149,16 @@ _LPIPS_MODEL = None
 _LPIPS_FAILED = False
 
 
-def lpips_score(image: np.ndarray, ref_rgb: np.ndarray) -> float | None:
+def lpips_score(image: np.ndarray, ref_rgb: np.ndarray,
+                mask: np.ndarray | None = None) -> float | None:
     """LPIPS（AlexNet backbone），越低越像；不可用时返回 ``None``。
 
     依赖 `lpips` 包与首次运行时的权重下载。失败只降级，不影响其他指标。
     输入按 0–255 的 NHWC uint8 处理（与其他指标同口径）。
+
+    Args:
+        mask: 给出时先把 mask 外置 0 再比。感知指标对大面积非监督区域
+            特别敏感 —— 衣服不被训练时，全图 LPIPS 量的是"没画"，不是"画得差"。
     """
     global _LPIPS_MODEL, _LPIPS_FAILED
     if _LPIPS_FAILED:
@@ -170,8 +175,14 @@ def lpips_score(image: np.ndarray, ref_rgb: np.ndarray) -> float | None:
             _LPIPS_MODEL.eval()
             if torch.cuda.is_available():
                 _LPIPS_MODEL = _LPIPS_MODEL.cuda()
-        a = torch.from_numpy(np.asarray(image, np.float32) / 127.5 - 1.0)
-        b = torch.from_numpy(np.asarray(ref_rgb, np.float32) / 127.5 - 1.0)
+        src = np.asarray(image, np.float32)
+        ref = np.asarray(ref_rgb, np.float32)
+        if mask is not None:
+            keep = np.asarray(mask, bool)[..., None]
+            src = src * keep
+            ref = ref * keep
+        a = torch.from_numpy(src / 127.5 - 1.0)
+        b = torch.from_numpy(ref / 127.5 - 1.0)
         a = a.permute(2, 0, 1).unsqueeze(0)
         b = b.permute(2, 0, 1).unsqueeze(0)
         device = next(_LPIPS_MODEL.parameters()).device

@@ -36,6 +36,11 @@ def parse_args(argv=None):
     p.add_argument("--test-ratio", type=float, default=0.3)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--region-masks", type=Path, default=None)
+    p.add_argument("--mask", choices=("full", "surface"), default=None,
+                   help="指标 mask 口径；缺省读模型目录的 mask.json"
+                        "（训练时写下的那套），再缺省为 surface")
+    p.add_argument("--mask-dilate", type=int, default=None,
+                   help="surface mask 外扩像素（缺省用模型记录里的）")
     p.add_argument("--lpips-frames", type=int, default=30,
                    help="用多少帧算 LPIPS（0=不算；LPIPS 贵，默认抽 30 帧）")
     p.add_argument("--ply", type=Path, default=None,
@@ -61,6 +66,8 @@ def main(argv=None) -> int:
     from live3dgsavatar.data.rgba import composite_rgba
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.data.static_layer import resolve_static_mesh
+    from live3dgsavatar.data.masks import (MaskSpec, FrameMasks,
+                                           read_mask_record)
     from live3dgsavatar.evaluation.protocol import (lpips_score,
                                                     summarize_quality,
                                                     summarize_regions)
@@ -101,6 +108,19 @@ def main(argv=None) -> int:
         step = max(1, len(ids) // args.frames)
         ids = ids[::step][: args.frames]
 
+    # mask 口径：模型记录 > 命令行 > 默认 surface。和训练/验证同一把尺子。
+    spec = read_mask_record(model_dir) or MaskSpec()
+    if args.mask is not None:
+        spec = MaskSpec(kind=args.mask, dilate=spec.dilate)
+    if args.mask_dilate is not None:
+        spec = MaskSpec(kind=spec.kind, dilate=int(args.mask_dilate))
+    masker = FrameMasks.open(data_dir, spec)
+    if spec.enabled and masker is None:
+        raise SystemExit(
+            f"[error] mask=surface 但缺少 {data_dir / 'surface_masks.npz'}；"
+            f"先跑 python scripts/make_masks.py --data-dir {data_dir}")
+    print(f"  mask    : {spec.describe()}")
+
     masks = RegionMasks.load(args.region_masks
                              or (data_dir / "region_masks.npz"))
     images: dict[int, np.ndarray] = {}
@@ -121,6 +141,8 @@ def main(argv=None) -> int:
             path = data_dir / "images" / f"{names[int(i)]}.png"
             arr = np.asarray(Image.open(path).convert("RGBA"))
             rgb, mask = composite_rgba(arr, np.zeros(3, np.float32))
+            if masker is not None:
+                mask = mask & masker.mask(int(i))[0, 0].numpy()
             gt[int(i)] = (np.round(rgb * 255.0).clip(0, 255).astype(np.uint8),
                           mask)
 
@@ -128,7 +150,8 @@ def main(argv=None) -> int:
     quality["regions"] = summarize_regions(images, gt, masks)
     if args.lpips_frames > 0:
         picked = sorted(images)[:: max(1, len(images) // args.lpips_frames)]
-        scores = [lpips_score(images[i], gt[i][0]) for i in picked[:args.lpips_frames]]
+        scores = [lpips_score(images[i], gt[i][0], gt[i][1])
+                  for i in picked[:args.lpips_frames]]
         scores = [v for v in scores if v is not None]
         if scores:
             quality["lpips"] = {"median": float(np.median(scores)),

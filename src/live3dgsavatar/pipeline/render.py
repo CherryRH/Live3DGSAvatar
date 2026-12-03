@@ -71,6 +71,8 @@ class RenderSetup:
     #: 网格外（衣服/背景）既不惩罚也不奖励 —— 头层不会再去解释躯干。
     territory: bool = False
     territory_dilate: int = 12
+    #: mask 外 alpha 压到 0 的权重（0 = 不压；见 `Objective.mask_out`）
+    mask_out: float = 0.0
     #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
     #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
     #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
@@ -237,6 +239,8 @@ def make_render_fn(
                     surf = (torch.nn.functional.max_pool2d(
                         surf.to(torch.float32), pad, stride=1, padding=k) > 0.5)
                 out.loss_mask = surf & batch.mask.to(device).bool()
+            if (setup.mask_out > 0 and getattr(out, "loss_mask", None) is not None):
+                out.mask_out_loss = outside_alpha_loss(out.alpha, out.loss_mask)
 
         if nv_enabled and (int(iteration) + 1) % int(setup.nv_every) == 0:
             _add_novel_view(

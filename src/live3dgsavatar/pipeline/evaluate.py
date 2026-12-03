@@ -33,7 +33,7 @@ def make_evaluator(
     sel_ssim: float, sel_lpips: float, sel_frames: int,
     surfaces: SurfaceMaskCache, forwards: ForwardBundle,
     geom_ref: dict | None = None, last_eval: dict | None = None,
-    mask_region: str | None = None,
+    mask_region: str | None = None, masker=None,
 ) -> Callable:
     """构造 `ValidationHook` 用的 `evaluate(source) -> dict[str, float]`。
 
@@ -47,6 +47,9 @@ def make_evaluator(
         mask_region: 只在该区域（`head`/`collar`/`torso`）内统计 PSNR。
             分层训练时必须给：躯干层在头部像素上本来就是"没画"，
             全前景 PSNR 会把选模带偏。
+        masker: 训练用的 `data.masks.FrameMasks`。给出时验证的 mask 与损失**同源**
+            （支撑面外扩 ∩ 前景），否则网格外不参与训练却被计入 PSNR，
+            会把指标压到 11 dB 这种量级、把选模带偏。
     """
     state = geom_ref if geom_ref is not None else {}
     options = forwards.hard_eval if stage == "hard_surface" else forwards.base_eval
@@ -77,6 +80,8 @@ def make_evaluator(
             pred = out.color
             tgt = batch.image.to(device)
             mask = batch.mask.to(device)
+            if masker is not None and getattr(batch, "indices", None) is not None:
+                mask = mask & masker.stack(batch.indices, device=device)
             regions = getattr(batch, "regions", None)
             if mask_region is not None and regions is not None:
                 weight = getattr(regions, mask_region, None)

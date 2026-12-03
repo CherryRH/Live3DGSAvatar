@@ -28,7 +28,7 @@ tex 分辨率变化，默认几万级）。每帧由 129 维驱动参数生成�
 | xyz 学习率 | 8e-4 | 8e-4 | 2e-4 |
 | 损失 | L1 + SSIM 0.1 | L1 + SSIM 0.1 | L1 + SSIM 0.1 |
 | 额外监督 | — | `nv_spill` 0.05 + `alpha` 0.2 | `nv_spill` 0.05 + `alpha` 0.2 |
-| 损失地盘 | 全图（`--territory off`，保留参照口径） | **FLAME 网格内**（+12 px，默认） | 同左 |
+| mask 口径 | 全图（`--mask full`，保留参照口径） | **FLAME 网格内**（+12 px，默认） | 同左 |
 | 训练数据 | 真实帧 | 真实帧 | 真实帧 + **修复图 2 张/批**（默认退火：前 50% 步 2 张，之后 1 张） |
 | 背景 | 黑底 | 黑底 | 黑底 |
 | 加密 | — | — | 可选（默认关） |
@@ -114,6 +114,7 @@ python scripts/make_repairs.py --subject <对象> --work-name base --auto \
 bash build_dataset.sh <图像目录> --name <对象>
 bash build_dataset.sh --video videos/<对象> --name <对象>   # 从视频直接构建
 bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes  # 只去背景，保留衣服
+python scripts/make_masks.py --data-dir datasets/<对象>   # 逐帧 mask（训练默认要用，见 docs/TRAINING.md §8.7）
 bash train_base.sh --subject <对象>                    # 修复图的来源（work-name 默认 base）
 python scripts/make_region_masks.py --subject user1    # 带肩数据：先生成区域掩码（不动原数据）
 bash train_base.sh --subject user1 --regions           # 按头/颈带/躯干分区训练（见 docs/REGIONS.md）

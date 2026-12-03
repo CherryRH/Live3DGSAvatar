@@ -94,6 +94,9 @@ class Objective:
     region_ssim: str = "head"
     # 加密阶段：FLAME 表面内 alpha 要接近实心（防"半透明、透出背面"）
     mask_weight: float = 0.0
+    # mask 外 alpha 压到 0：mask 只决定"哪里要和 GT 比"，不决定"哪里可以画"。
+    # 不压的话，网格外没人管，高斯会飘出去（训练完看起来像一圈雾）。
+    mask_out: float = 0.0
     lpips_from: int = 20_000
     _lpips_model: object | None = field(default=None, repr=False)
 
@@ -169,7 +172,8 @@ class Objective:
         for key in ("nv_hole", "nv_spill", "surface_spill",
                     "surface_point", "surface_normal", "surface_scale",
                     "surface_size", "surface_iso", "surface_outside",
-                    "surface_bg", "domain_head", "domain_torso", "neck_spill"):
+                    "surface_bg", "domain_head", "domain_torso", "neck_spill",
+                    "mask_out"):
             if extras and key in extras:
                 weight = float(getattr(self, key, 0.0))
                 if weight > 0:
@@ -187,7 +191,7 @@ class Objective:
             if name in ("nv_hole", "nv_spill", "surface_spill",
                         "surface_point", "surface_normal", "surface_scale",
                     "surface_size", "surface_iso", "surface_outside",
-                    "surface_bg"):
+                    "surface_bg", "mask_out"):
                 continue  # 已在上面按字段处理，避免重复计入
             weight = getattr(self, name, 0.0)
             if weight > 0:

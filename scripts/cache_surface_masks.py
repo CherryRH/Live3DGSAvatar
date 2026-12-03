@@ -1,16 +1,18 @@
 #!/usr/bin/env python
 """预计算每帧 FLAME 可见表面 mask，供训练/修复图判定直接加载。
 
-训练时每步用 nvdiffrast 重算 surface mask 会逐步占用显存并 OOM；
-这个脚本把 mask 一次性算好存到 `datasets/<name>/surface_masks.npz`。
+薄封装：真正的实现在 `live3dgsavatar.data.masks.build_surface_masks`
+（统一入口见 `scripts/make_masks.py`）。训练时每步用 nvdiffrast 重算会逐步
+占用显存并 OOM，所以一次性算好存到 `datasets/<name>/surface_masks.npz`。
 """
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-import numpy as np
-import torch
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
 
 
 def parse_args(argv=None):
@@ -24,42 +26,16 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    from live3dgsavatar.config import load_config
-    from live3dgsavatar.data.scene import load_scene
-    from live3dgsavatar.core.types import Camera
-    from live3dgsavatar.core.render.faceid import face_id_map
-    import nvdiffrast.torch as dr
+    from live3dgsavatar.data.masks import build_surface_masks
 
-    if not (args.data_dir / "render_inputs.npz").is_file():
-        raise SystemExit(f"[error] 不是数据集：{args.data_dir}")
-    out = args.out or (args.data_dir / "surface_masks.npz")
-    if out.exists() and not args.force:
-        raise SystemExit(f"[error] 已存在：{out}（加 --force）")
-
-    cfg = load_config()
-    scene = load_scene(cfg, frames=-1, data_dir=args.data_dir, device="cuda")
-    k = scene.K.clone()
-    k[:2] *= float(args.size) / float(scene.width)
-    # w2c 必须用数据相机，不能是单位阵
-    w2c = torch.eye(4, device="cuda")
-    w2c[:3, :3] = scene.R
-    w2c[:3, 3] = scene.T
-    cam = Camera(K=k, w2c=w2c.unsqueeze(0), width=args.size,
-                 height=args.size).to("cuda")
-    glctx = dr.RasterizeCudaContext()
-    masks = {}
-    n = scene.num_frames
-    for i in range(n):
-        verts = scene.frames[i]["mesh"].unsqueeze(0).to("cuda")
-        ids = face_id_map(verts, scene.faces.to("cuda"), cam, glctx, flip_y=False)
-        s = (ids >= 0).float()[None, None]
-        s = torch.nn.functional.interpolate(
-            s, size=(scene.height, scene.width), mode="nearest")
-        masks[f"{i:05d}"] = (s[0, 0] > 0.5).cpu().numpy()
-        if (i + 1) % 500 == 0 or i + 1 == n:
-            print(f"  {i + 1}/{n}", flush=True)
-    np.savez_compressed(out, **masks)
-    print(f"写出：{out}（{n} 帧）")
+    if args.out is not None:
+        # 老接口支持自定义输出路径：先生成到标准位置再改名
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+    out = build_surface_masks(args.data_dir, size=args.size, force=args.force)
+    if args.out is not None and Path(args.out) != out:
+        Path(args.out).write_bytes(out.read_bytes())
+        print(f"  已另存：{args.out}")
+    print(f"  {out}")
     return 0
 
 

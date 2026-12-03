@@ -402,17 +402,25 @@ def main(argv: list[str] | None = None) -> int:
                     avatar.xyz.data.mul_(f)
             print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
-    # 损失地盘默认开：只在 FLAME 支撑面内算损失，网格外（衣服/背景）不看。
-    # 这样纯头/单阶段模型的几何与纹理只被"网格内有对应"的像素约束，不会被
-    # 衣服和背景拉着往轮廓外漂 —— 它也是后面接躯干的稳定 init。
-    territory = str(getattr(args, "territory", None) or "surface") == "surface"
-    territory_dilate = int(getattr(args, "territory_dilate", None)
-                           if getattr(args, "territory_dilate", None) is not None
-                           else 12)
+    # mask 口径：默认 surface（只在 FLAME 支撑面内算），网格外（衣服/背景）不看。
+    # 解析结果会写进模型目录（mask.json），验证/评测脚本读同一份，不再各写一套。
+    from live3dgsavatar.data.masks import FrameMasks, MaskSpec, write_mask_record
+
+    mask_spec = MaskSpec.resolve(args, cfg)
+    territory = mask_spec.enabled
+    territory_dilate = int(mask_spec.dilate)
+    mask_cfg = cfg.get("train.pipeline.mask", {}) or {}
+    mask_out = float(args.mask_out if getattr(args, "mask_out", None) is not None
+                     else mask_cfg.get("outside_alpha", 0.0))
+    masker = FrameMasks.ensure(data_dir, mask_spec) if territory else None
+    if masker is not None:
+        print(f"  mask    : {mask_spec.describe()}（{len(masker)} 帧，"
+              f"mask 外 alpha 权重 {mask_out:g}）")
     # 地盘开着时，mask 外（= 网格外）的像素必须**完全**不进 L1：mask_weight 是
     # "mask 外的权重"，只有 0 才是真的不看。
     objective.mask_weight = (0.0 if (stage == "hard_surface" or territory)
                              else mask_weight)
+    objective.mask_out = (float(mask_out) if territory else 0.0)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
     objective.surface_spill = surface_spill
@@ -508,7 +516,8 @@ def main(argv: list[str] | None = None) -> int:
         nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
-        territory=territory, territory_dilate=territory_dilate)
+        territory=territory, territory_dilate=territory_dilate,
+        mask_out=(mask_out if territory else 0.0))
     forwards = ForwardBundle.from_setup(setup)
 
     surfaces = None
@@ -531,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
         surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
         last_eval=last_eval,
-        mask_region=(layer if layer == "head" else None))
+        mask_region=(layer if layer == "head" else None), masker=masker)
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -794,7 +803,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         promote_run(out_dir=out_dir, report_path=report_path,
                     target=models_dir / subject / name, subject=subject,
-                    name=name, structure_config=model_cfg, force=args.force)
+                    name=name, structure_config=model_cfg, force=args.force,
+                    extra_files=(write_mask_record(out_dir, mask_spec,
+                                                   dataset=subject),))
     except (FileExistsError, FileNotFoundError) as e:
         print(f"[error] {e}", file=sys.stderr)
         return 1

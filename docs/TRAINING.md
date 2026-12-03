@@ -217,19 +217,55 @@ python scripts/merge_avatar_layers.py --subject <对象> \
 
 合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5–3.6。
 
-## 8.7 损失地盘（默认开）
+## 8.7 mask 规范（损失 / 验证 / 评测同一把尺子）
 
-单阶段/纯头训练的损失**默认只在 FLAME 网格投影范围内**算：每帧的支撑面
-（`surface_masks.npz`，外扩 `--territory-dilate`，默认 12 px）与前景相交后
-当作 mask，并把 `mask_weight` 归零 —— 网格外的像素（衣服、背景）
-**既不奖励也不惩罚**（`--territory off` 关掉）。
+单阶段与纯头训练**默认只对 FLAME 网格投影范围内**负责：每帧的支撑面
+（`surface_masks.npz`，外扩 `--mask-dilate`，默认 12 px）与前景相交后当作
+损失 mask，`mask_weight` 归零 —— 网格外的像素（衣服、背景）不参与光度损失。
+外扩 12 px 的实测（user1）：覆盖头区前景 99.9%，只覆盖全部前景 64.5%，
+头发留住、衣服排除。
 
-外扩 12 px 的实测（user1）：覆盖头区前景 99.9%，只覆盖全部前景 64.5% ——
-头发留住，衣服排除。头于是只对"网格内看得见的那部分"负责，几何与纹理不会被
-衣服/背景拉着往轮廓外漂；这也是它后面接躯干（统一/生长路线）当 init 的原因。
+### 数据侧：生成一次
 
-复合拓扑（统一模型、生长路线）不接受 `surface`：它们的躯干本来就在网格外，
-必须继续吃衣服的监督。
+```bash
+python scripts/make_masks.py --data-dir datasets/user1        # surface + 清单
+python scripts/make_masks.py --data-dir datasets/user1 --regions --force
+```
+
+| 文件 | 内容 | 谁用 |
+|---|---|---|
+| `surface_masks.npz` | 每帧 FLAME 可见表面（`%05d`，**未外扩**） | `kind=surface` 的底 |
+| `region_masks.npz` | 头 / 颈带 / 躯干行权重 | 分区损失、分区指标（`docs/REGIONS.md`） |
+| `repair/masks/*.png` | 修复图 alpha | 修复图监督（`scripts/make_repairs.py`） |
+
+外扩半径是**模型侧策略**（不是数据），所以底图只存一份；训练缺文件时会自动补齐。
+
+### 模型侧：解析一次、随模型走
+
+`configs/train.yaml` 的 `train.pipeline.mask` 定义默认口径（`kind: surface`、
+`dilate: 12`、`outside_alpha: 0.1`），命令行 `--mask full|surface` /
+`--mask-dilate` / `--mask-out` 可临时覆盖（旧名 `--territory` 同义）。
+解析出的 `MaskSpec` 写进 `models/<对象>/<版本>/mask.json`，**验证、
+`eval_work.py`、`render_test.py` 都读这一份**，不再各写一套默认值。
+
+`outside_alpha` 是配套项：mask 决定"哪里和 GT 比"，不决定"哪里可以画"。
+网格外没人管时高斯会飘出去，训练完是一圈雾；`outside_alpha` 把 mask 外的
+alpha 压到 0，几何只能留在网格附近。
+
+```bash
+# 换口径只是实验参数，不用改代码
+bash train_base.sh --subject user1 -- --mask full
+python scripts/eval_work.py --subject user1 --work base --mask full
+```
+
+### 指标口径
+
+验证、`eval_work.py`、`render_test.py` 的 PSNR / SSIM / LPIPS 都在
+`mask.json` 那套 mask 内算（LPIPS 先把 mask 外置 0）。同一份 base，全图
+口径 11.5 dB、mask 内 25.6 dB —— 差的不是模型，是"没画的地方也算分了"。
+
+复合拓扑（统一模型、生长路线）不接受 `surface` 并继续吃衣服监督：
+它们的躯干本来就在网格外，裁掉就学不到东西。
 
 ## 9. 视角语义：按拓扑决定（头转 / 整体旋转）
 
