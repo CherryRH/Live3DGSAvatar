@@ -18,6 +18,7 @@ from live3dgsavatar.core.io import load_ply, save_ply
 from live3dgsavatar.core.io.ply import read_embedded_config
 from live3dgsavatar.core.types import GaussianSet, Mesh
 from live3dgsavatar.growth.pipeline import PositionAnchor
+from live3dgsavatar.training.param_mask import ParamSnapshot, ScaleCap
 from live3dgsavatar.growth.ring import (boundary_loops, build_surface,
                                         neck_ring)
 
@@ -196,3 +197,50 @@ def test_append_free_and_detach_roundtrip(tmp_path) -> None:
     assert back.num_gaussians == av.num_gaussians
     assert int(back.num_detached) == 3
     assert torch.allclose(back.xyz.data[2:], xyz)
+
+
+# ------------------------------------------------------------- 尺度上限 --
+def test_scale_cap_clamps_tangent_and_normal() -> None:
+    avatar = type("A", (), {})()
+    avatar.scaling = torch.nn.Parameter(
+        torch.log(torch.tensor([[0.010, 0.010, 0.002],     # 10 mm / 2 mm
+                                [0.001, 0.001, 0.0005]])))  # 已在限内
+    cap = ScaleCap(0.003, 0.0008)
+    cap(avatar)
+    s = avatar.scaling.data.exp()
+    assert torch.allclose(s[0], torch.tensor([0.003, 0.003, 0.0008]), atol=1e-9)
+    assert torch.allclose(s[1], torch.tensor([0.001, 0.001, 0.0005]), atol=1e-9)
+    assert cap.clipped == 1
+
+
+def test_scale_cap_respects_mask() -> None:
+    avatar = type("A", (), {})()
+    avatar.scaling = torch.nn.Parameter(
+        torch.log(torch.tensor([[0.010, 0.010, 0.002], [0.010, 0.010, 0.002]])))
+    cap = ScaleCap(0.003, 0.0008, torch.tensor([False, True]))
+    cap(avatar)
+    s = avatar.scaling.data.exp()
+    assert abs(float(s[0, 0]) - 0.010) < 1e-9          # 掩码外的行不动
+    assert abs(float(s[1, 0]) - 0.003) < 1e-9
+
+
+# ------------------------------------------------- 硬冻结（含 Adam 动量） --
+def test_param_snapshot_survives_adam_momentum() -> None:
+    """只清梯度不够：动量会把参数继续推。快照必须把它按回去。"""
+    avatar = type("A", (), {})()
+    avatar.scaling = torch.nn.Parameter(torch.tensor([[1.0, 2.0, 3.0],
+                                                      [4.0, 5.0, 6.0]]))
+    freeze = torch.tensor([True, False])
+    snap = ParamSnapshot(avatar, freeze, ("scaling",))
+    opt = torch.optim.Adam([avatar.scaling], lr=0.1)
+    # 第一步有梯度（动量残余的来处）
+    avatar.scaling.grad = torch.ones_like(avatar.scaling)
+    opt.step()
+    before = avatar.scaling.data.clone()
+    # 之后梯度清零，但动量仍在推
+    for _ in range(5):
+        avatar.scaling.grad = torch.zeros_like(avatar.scaling)
+        opt.step()
+        snap()
+    assert torch.allclose(avatar.scaling.data[0], torch.tensor([1.0, 2.0, 3.0]))
+    assert not torch.allclose(avatar.scaling.data[1], before[1])

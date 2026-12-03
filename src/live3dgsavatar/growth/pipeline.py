@@ -30,8 +30,8 @@ import torch
 
 from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
-from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, RowFreezer,
-                                                chain)
+from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
+                                                ScaleCap, chain)
 
 
 def _reject(args) -> None:
@@ -204,6 +204,11 @@ def run(args, cfg) -> int:
         spacing=settings.ring_spacing_mm / 1000.0,
         margin=settings.ring_margin_mm / 1000.0,
         max_rings=settings.max_rings)
+    # 出生尺度先压到上限之内，否则第一步就会渲染出一堆大盘片
+    if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
+        t = settings.cap_tangent_mm / 1000.0 if settings.cap_tangent_mm > 0 else np.inf
+        n = settings.cap_normal_mm / 1000.0 if settings.cap_normal_mm > 0 else np.inf
+        surf.scaling = np.minimum(surf.scaling, np.array([t, t, n]))
     print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
     print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样 = "
           f"{surf.count} 个自由高斯，高度 {surf.height_m * 100:.0f} cm")
@@ -224,24 +229,44 @@ def run(args, cfg) -> int:
         return 0
 
     # ------------------------------------------------- 冻结与锚（约束） --
-    freezers = []
+    pins = []
     if settings.freeze_head:
-        # 头已经收敛：整块冻（几何 + 颜色 + 不透明度）。
-        # 只冻几何、放着颜色不管，实测头区掉 0.30 dB（L1/alpha 会把脸颜色带跑）。
-        # 几何不冻还有另一个后果：头会继续往躯干上长"拉丝"（统一模型的教训）。
-        freezers.append(RowFreezer(
-            avatar, lambda a: ~a.detached_rows,
-            row_names=("xyz", "scaling", "rotation", "opacity", "color"),
-            column_names=()))
-        print("  冻结   : 头部整块冻结（只训生出来的行）")
-    # 形变基：全部冻结。躯干是静态几何，头也已经收敛。
-    freezers.append(RowFreezer(
-        avatar, lambda a: torch.ones(int(a.num_gaussians), dtype=torch.bool,
-                                     device=a.xyz.device),
-        row_names=(), column_names=COLUMN_PARAMS))
-    static_hook = chain(*freezers)
+        # 头已经收敛：整块钉死（几何 + 颜色 + 不透明度）。
+        # ⚠️ 只清梯度不够 —— Adam 的动量会把第一步的残留继续推几百步
+        #    （实测头部尺度 36 mm → 120 mm），冻结要的是"一格都不动"。
+        pins.append(ParamSnapshot(
+            avatar, ~avatar.detached_rows,
+            ("xyz", "scaling", "rotation", "opacity", "color")))
+        print("  冻结   : 头部整块钉死（只训生出来的行）")
+    # 形变基：生出来的行必须是零且永不为零（否则躯干会跟着头动）。
+    pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
+                              axis=1))
+    static_hook = chain(*pins)
     anchor = PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
                             origin)
+
+    # 尺度上限：作用范围按"谁"选（头层颈部 / 生出来的行 / 全部）
+    scale_cap = None
+    if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
+        with torch.no_grad():
+            ref_verts = scene.frames_tensor([ref], device=device)
+            ref_w = scene.weights_tensor([ref], device=device)
+            world = avatar.deform(make_mesh(ref_verts), ref_w).xyz[0]
+        ring_y = float(verts_mid[ring_idx][:, 1].mean())
+        band = ((world[:, 1] > ring_y - 0.03) & (world[:, 1] < ring_y + 0.02))
+        scope = settings.cap_scope
+        if scope == "all":
+            cap_mask = torch.ones(int(avatar.num_gaussians), dtype=torch.bool,
+                                  device=device)
+        elif scope == "born":
+            cap_mask = avatar.detached_rows.clone()
+        else:
+            cap_mask = avatar.detached_rows | (~avatar.detached_rows & band)
+        scale_cap = ScaleCap(settings.cap_tangent_mm / 1000.0,
+                             settings.cap_normal_mm / 1000.0, cap_mask)
+        print(f"  尺度上限: 切向 {settings.cap_tangent_mm:g} mm / 法向 "
+              f"{settings.cap_normal_mm:g} mm（范围 {scope}，命中 "
+              f"{int(cap_mask.sum())} 行）")
     if anchor.enabled:
         print(f"  锚     : 生出来的行漂移半径 ≤ {settings.anchor_mm:g} mm")
 
@@ -296,9 +321,13 @@ def run(args, cfg) -> int:
     print(f"  取数   : 预取 {train.workers} 线程（批 {train.batch_size}）")
 
     def _post_step():
-        anchor(avatar)
+        # 顺序有讲究：先写回被钉死的参数，再让锚/尺度上限在**写回之后**生效，
+        # 否则冻结行会被快照还原、卡尺度的效果当场丢失。
         if static_hook is not None:
             static_hook()
+        anchor(avatar)
+        if scale_cap is not None:
+            scale_cap(avatar)
 
     data_w2c = torch.eye(4, dtype=torch.float32)
     data_w2c[:3, :3] = scene.R.detach().cpu()

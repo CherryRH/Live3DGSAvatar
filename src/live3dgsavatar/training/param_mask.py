@@ -139,6 +139,101 @@ def chain(*steps: Callable[[], None] | None) -> Callable[[], None] | None:
     return post_step
 
 
+class ParamSnapshot:
+    """把一批参数**钉死**：构造时拍快照，之后每步写回。
+
+    为什么不是"只清梯度"（`RowFreezer`）：Adam 的动量会把**第一步**的梯度残留
+    继续推几百步 —— 实测头部尺度的 log 值能漂 0.5（3 mm 变 5 mm、36 mm 变 60 mm），
+    于是"头部冻结"名不副实，卡尺度这类实验会被污染。冻结要的是"一格都不动"。
+
+    Args:
+        avatar: 高斯模型
+        mask: `[N]` bool（行）或同长布尔（列）
+        names: 参数名；`[N,C]` 按行、`[K,N,C]` 按列
+        axis: 0 = 行（`[N,C]`），1 = 列（`[K,N,C]`）
+    """
+
+    def __init__(self, avatar, mask: torch.Tensor, names: Sequence[str],
+                 *, axis: int = 0) -> None:
+        self.avatar = avatar
+        self.mask = mask.to(torch.bool).clone()
+        self.names = tuple(names)
+        self.axis = int(axis)
+        self.values: dict[str, torch.Tensor] = {}
+        for name in self.names:
+            param = getattr(avatar, name, None)
+            if param is None:
+                continue
+            data = param.data
+            if self.axis == 0:
+                self.values[name] = data[self.mask].clone()
+            else:
+                self.values[name] = data[:, self.mask].clone()
+
+    @property
+    def count(self) -> int:
+        return int(self.mask.sum())
+
+    def __call__(self, avatar=None) -> None:
+        avatar = self.avatar if avatar is None else avatar
+        with torch.no_grad():
+            for name, value in self.values.items():
+                data = getattr(avatar, name).data
+                if self.axis == 0:
+                    data[self.mask] = value
+                else:
+                    data[:, self.mask] = value
+
+
+class ScaleCap:
+    """把高斯的**线性尺度**投影回上限；`0` 表示该轴不限制。
+
+    为什么值得卡尺度：大高斯是"用少量参数盖住一片"的偷懒手段 —— 一个 3 cm 的
+    盘片能盖住整条领口，代价是在侧视角糊成一团、也学不到纹理。卡住规模之后，
+    模型只能靠**更多小高斯**去覆盖，那才是"生长"该有的样子（`docs/GROWTH.md`）。
+
+    作用在**激活后**的尺度上（`exp(scaling)`）；高斯的局部三维是
+    （切向 x, 切向 y, 法向 z），所以切向与法向分开给上限。
+
+    Args:
+        tangent: 切向（x/y 轴）上限（米）
+        normal: 法向上限（米）
+        mask: 可选 `[N]` 布尔，只约束这批行
+    """
+
+    def __init__(self, tangent: float, normal: float,
+                 mask: torch.Tensor | None = None) -> None:
+        self.tangent = float(tangent)
+        self.normal = float(normal)
+        self.mask = mask
+        self.clipped = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.tangent > 0 or self.normal > 0
+
+    def cap_tensor(self, like: torch.Tensor) -> torch.Tensor:
+        """`[3]` 的三轴上界（0 → 不限制，用 inf）。"""
+        t = self.tangent if self.tangent > 0 else float("inf")
+        n = self.normal if self.normal > 0 else float("inf")
+        return torch.tensor([t, t, n], dtype=like.dtype, device=like.device)
+
+    def __call__(self, avatar) -> None:
+        if not self.enabled:
+            return
+        with torch.no_grad():
+            scale = avatar.scaling.data.exp()
+            cap = self.cap_tensor(scale)
+            new = torch.minimum(scale, cap)
+            if self.mask is not None:
+                m = self.mask.to(device=scale.device).unsqueeze(-1)
+                self.clipped = int((m & (new < scale)).sum())
+                new = torch.where(m, new, scale)
+            else:
+                self.clipped = int((new < scale).any(dim=-1).sum())
+            avatar.scaling.data.copy_(new.log())
+
+
 class OffsetCap:
     """把切空间偏移投影回半径 `cap` 之内（每步一次）。
 

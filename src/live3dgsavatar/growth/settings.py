@@ -39,6 +39,11 @@ class GrowthSettings:
     anchor_mm: float = 10.0
     #: 计算"GT 轮廓/颜色"用多少帧取中位
     ref_frames: int = 8
+    #: 尺度上限（毫米，切向 / 法向；0 = 不限制）
+    cap_tangent_mm: float = 0.0
+    cap_normal_mm: float = 0.0
+    #: 尺度上限作用在谁身上：all / neck（头层颈部 + 生出来的行）/ born
+    cap_scope: str = "neck"
 
 
 def build_growth_settings(args, cfg) -> GrowthSettings:
@@ -62,6 +67,14 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                         if getattr(args, "anchor_mm", None) is not None
                         else block.get("anchor_mm", 10.0)),
         ref_frames=int(block.get("ref_frames", 8)),
+        cap_tangent_mm=float(getattr(args, "scale_cap_mm", None)
+                             if getattr(args, "scale_cap_mm", None) is not None
+                             else block.get("scale_cap_mm", 0.0)),
+        cap_normal_mm=float(getattr(args, "scale_cap_normal_mm", None)
+                            if getattr(args, "scale_cap_normal_mm", None) is not None
+                            else block.get("scale_cap_normal_mm", 0.0)),
+        cap_scope=str(getattr(args, "scale_cap_scope", None)
+                      or block.get("scale_cap_scope", "neck")),
     )
 
 

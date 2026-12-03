@@ -51,6 +51,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="允许头部继续学（默认整块冻结：头已收敛，再训会漂）")
     g.add_argument("--anchor-mm", type=float, default=None,
                    help="生出来的行允许漂移的半径（毫米，默认 10；0=不限）")
+    g.add_argument("--scale-cap-mm", type=float, default=None,
+                   help="切向尺度上限（毫米；0=不限）。卡住大高斯，逼出更多小高斯")
+    g.add_argument("--scale-cap-normal-mm", type=float, default=None,
+                   help="法向尺度上限（毫米；0=不限）")
+    g.add_argument("--scale-cap-scope", choices=("all", "neck", "born"),
+                   default=None,
+                   help="尺度上限作用范围：all=全部 / neck=头层颈部+生出来的行（默认）/ born=只生出来的行")
     return p.parse_args(argv)
 
 
