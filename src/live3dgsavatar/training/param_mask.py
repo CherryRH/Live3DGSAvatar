@@ -239,6 +239,45 @@ class ScaleCap:
             avatar.scaling.data.copy_(new.log())
 
 
+class NormalOffsetFreeze:
+    """把切空间偏移的**法向分量**钉在 0：只允许高斯沿表面滑动。
+
+    `xyz` 是绑在三角形切空间里的偏移 `(x, y, z)`，z 就是离开网格的方向。
+    不约束时，高斯会为了压暗轮廓外的背景一路往外漂（实测纯头 base 偏移中位数
+    20 mm、最大 271 mm）：正面还像样，视角一转就是一层"雾"，侧面还多出一张
+    重影脸。钉住法向之后，几何只能是贴在 FLAME 表面上的一层 —— 这正是"贴片"
+    的行为，而且与数据集无关（不依赖尺度上限，也不依赖头发怎么长）。
+
+    只钉 `xyz`；形变基 `xyz_b` 不动（表情变化时仍允许表面细节起伏）。
+
+    Args:
+        avatar: 高斯模型
+        mask: 可选 `[N]` 布尔，只钉这批行
+    """
+
+    def __init__(self, avatar=None, mask: torch.Tensor | None = None) -> None:
+        self.avatar = avatar
+        self.mask = mask
+        self.pinned = 0
+        self.max_before = 0.0
+
+    def __call__(self, avatar=None) -> None:
+        avatar = self.avatar if avatar is None else avatar
+        if avatar is None:
+            raise TypeError("NormalOffsetFreeze 需要 avatar（构造时给，或调用时传）")
+        with torch.no_grad():
+            z = avatar.xyz.data[..., 2]
+            if self.mask is not None:
+                m = self.mask.to(device=z.device)
+                self.pinned = int((m & (z != 0)).sum())
+                self.max_before = float(z[m].abs().max()) if bool(m.any()) else 0.0
+                z[m] = 0.0
+            else:
+                self.pinned = int((z != 0).sum())
+                self.max_before = float(z.abs().max()) if z.numel() else 0.0
+                z.zero_()
+
+
 class OffsetCap:
     """把切空间偏移投影回半径 `cap` 之内（每步一次）。
 

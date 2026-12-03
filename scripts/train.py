@@ -754,7 +754,14 @@ def main(argv: list[str] | None = None) -> int:
     if cap_t > 0 or cap_n > 0:
         scale_cap = ScaleCap(cap_t / 1000.0, cap_n / 1000.0, avatar=avatar)
         print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm（每步投影）")
-    post_step = chain(offset_guard, scale_cap, densify_hook)
+    # 贴片式几何：法向偏移钉在 0（只允许沿表面滑动）。比"卡尺度/卡偏移"更根本：
+    # 漂出网格的那部分自由度直接不存在，侧视角也就没有雾。
+    from live3dgsavatar.training.param_mask import NormalOffsetFreeze
+    normal_pin = None
+    if bool(getattr(args, "pin_normal", False)):
+        normal_pin = NormalOffsetFreeze(avatar)
+        print("  法向偏移: 钉在 0（高斯只沿表面滑动，贴片式几何）")
+    post_step = chain(normal_pin, offset_guard, scale_cap, densify_hook)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。

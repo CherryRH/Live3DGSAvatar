@@ -18,7 +18,8 @@ from live3dgsavatar.core.io import load_ply, save_ply
 from live3dgsavatar.core.io.ply import read_embedded_config
 from live3dgsavatar.core.types import GaussianSet, Mesh
 from live3dgsavatar.growth.pipeline import PositionAnchor
-from live3dgsavatar.training.param_mask import ParamSnapshot, ScaleCap
+from live3dgsavatar.training.param_mask import (NormalOffsetFreeze,
+                                                ParamSnapshot, ScaleCap)
 from live3dgsavatar.growth.ring import (boundary_loops, build_surface,
                                         neck_ring)
 
@@ -225,6 +226,31 @@ def test_scale_cap_respects_mask() -> None:
 
 
 # ------------------------------------------------- 硬冻结（含 Adam 动量） --
+def test_normal_offset_freeze_pins_z() -> None:
+    """法向偏移必须恒为 0：只剩沿表面滑动。"""
+    avatar = type("A", (), {})()
+    avatar.xyz = torch.nn.Parameter(torch.tensor([[0.001, 0.002, 0.020],
+                                                  [0.003, 0.004, 0.0]]))
+    pin = NormalOffsetFreeze(avatar)
+    pin(avatar)
+    assert float(avatar.xyz.data[:, 2].abs().max()) == 0.0
+    assert abs(float(avatar.xyz.data[0, 0]) - 0.001) < 1e-9   # 切向不动
+    assert pin.pinned == 1
+
+
+def test_normal_offset_freeze_survives_adam_momentum() -> None:
+    """Adam 每步都会把 z 推出去，投影必须每步都执行。"""
+    avatar = type("A", (), {})()
+    avatar.xyz = torch.nn.Parameter(torch.tensor([[0.001, 0.002, 0.0]]))
+    opt = torch.optim.Adam([avatar.xyz], lr=0.1)
+    pin = NormalOffsetFreeze(avatar)
+    for _ in range(3):
+        avatar.xyz.grad = torch.tensor([[0.0, 0.0, 1.0]])
+        opt.step()
+        pin()
+        assert float(avatar.xyz.data[0, 2]) == 0.0
+
+
 def test_param_snapshot_survives_adam_momentum() -> None:
     """只清梯度不够：动量会把参数继续推。快照必须把它按回去。"""
     avatar = type("A", (), {})()
