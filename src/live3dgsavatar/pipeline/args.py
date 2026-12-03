@@ -106,9 +106,6 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="切向尺度上限（毫米；0=不限）。卡住大高斯，逼出更多小高斯")
     p.add_argument("--scale-cap-normal-mm", type=float, default=None,
                    help="法向尺度上限（毫米；0=不限）")
-    p.add_argument("--pin-normal", action="store_true",
-                   help="把切空间偏移的法向分量钉在 0：高斯只能沿 FLAME 表面滑动"
-                        "（贴片式几何，侧视角不再有漂出网格的雾）")
     p.add_argument("--angle-weight", type=float, default=0.0,
                    help="训练帧按 |yaw| 加权的尺度：20 = 每 20° 权重翻倍；0=均匀")
     p.add_argument("--freeze-xyz", action="store_true",
