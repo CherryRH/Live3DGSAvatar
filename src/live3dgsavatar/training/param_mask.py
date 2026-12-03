@@ -202,7 +202,9 @@ class ScaleCap:
     """
 
     def __init__(self, tangent: float, normal: float,
-                 mask: torch.Tensor | None = None) -> None:
+                 mask: torch.Tensor | None = None,
+                 avatar: object | None = None) -> None:
+        self.avatar = avatar
         self.tangent = float(tangent)
         self.normal = float(normal)
         self.mask = mask
@@ -218,9 +220,12 @@ class ScaleCap:
         n = self.normal if self.normal > 0 else float("inf")
         return torch.tensor([t, t, n], dtype=like.dtype, device=like.device)
 
-    def __call__(self, avatar) -> None:
+    def __call__(self, avatar=None) -> None:
         if not self.enabled:
             return
+        avatar = self.avatar if avatar is None else avatar
+        if avatar is None:
+            raise TypeError("ScaleCap 需要 avatar（构造时给，或调用时传）")
         with torch.no_grad():
             scale = avatar.scaling.data.exp()
             cap = self.cap_tensor(scale)

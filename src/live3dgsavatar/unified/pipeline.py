@@ -45,6 +45,10 @@ def _reject(args, settings: UnifiedSettings) -> None:
             "几何初始化与硬表面约束是为纯头层准备的")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
+    if str(getattr(args, "territory", "off") or "off") != "off":
+        raise SystemExit(
+            "[error] 统一模型不接受 --territory：躯干是复合拓扑的一段，"
+            "按 FLAME 网格裁损失会把躯干整段排掉")
 
 
 def run(args, cfg) -> int:

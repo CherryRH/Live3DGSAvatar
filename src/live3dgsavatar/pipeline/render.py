@@ -67,6 +67,10 @@ class RenderSetup:
     #: 分层训练时本层负责的区域名（`head`/`torso`）：alpha 目标只在区域内有效。
     #: 不分层时为 None（alpha 目标就是整张前景 mask）。
     alpha_region: str | None = None
+    #: 损失的地盘：只在 FLAME 网格投影范围内（外扩 `territory_dilate` 像素）算损失。
+    #: 网格外（衣服/背景）既不惩罚也不奖励 —— 头层不会再去解释躯干。
+    territory: bool = False
+    territory_dilate: int = 12
     #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
     #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
     #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
@@ -223,6 +227,16 @@ def make_render_fn(
                 None if weight is None else weight.to(device), cam, bg,
                 options=fwd.base_train,
                 target_image=batch.image.to(device)).out
+            if setup.territory and surfaces is not None:
+                # 地盘：FLAME 支撑面外扩后 ∩ 前景。网格外不再进损失（含 alpha），
+                # 头层的容量只能花在头上；衣服交给统一/生长路线。
+                surf = surfaces.stack(batch)
+                k = int(setup.territory_dilate)
+                if k > 0:
+                    pad = 2 * k + 1
+                    surf = (torch.nn.functional.max_pool2d(
+                        surf.to(torch.float32), pad, stride=1, padding=k) > 0.5)
+                out.loss_mask = surf & batch.mask.to(device).bool()
 
         if nv_enabled and (int(iteration) + 1) % int(setup.nv_every) == 0:
             _add_novel_view(

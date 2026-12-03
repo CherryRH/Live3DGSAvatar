@@ -403,7 +403,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
     # 几何初始化只监督 FLAME mask 内部，背景/头发/衣服不进入 L1。
-    objective.mask_weight = 0.0 if stage == "hard_surface" else mask_weight
+    territory = str(getattr(args, "territory", "off") or "off") == "surface"
+    territory_dilate = int(getattr(args, "territory_dilate", None)
+                           if getattr(args, "territory_dilate", None) is not None
+                           else 12)
+    # 地盘开着时，mask 外（= 网格外）的像素必须**完全**不进 L1：mask_weight 是
+    # "mask 外的权重"，只有 0 才是真的不看。
+    objective.mask_weight = (0.0 if (stage == "hard_surface" or territory)
+                             else mask_weight)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
     objective.surface_spill = surface_spill
@@ -423,8 +430,11 @@ def main(argv: list[str] | None = None) -> int:
         objective.region_l1 = region_loss_cfg
         objective.region_ssim = region_ssim
     supported_face = None
-    effective_mask_weight = 0.0 if stage == "hard_surface" else mask_weight
+    effective_mask_weight = (0.0 if (stage == "hard_surface" or territory)
+                             else mask_weight)
     loss_terms = [f"L1（背景权重 {effective_mask_weight:.2f}）"]
+    if territory:
+        loss_terms.append(f"地盘=FLAME 支撑面+{territory_dilate}px（网格外不看）")
     if nv_spill > 0:
         loss_terms.append(f"nv_spill {nv_spill:g}")
     if nv_hole > 0:
@@ -495,11 +505,12 @@ def main(argv: list[str] | None = None) -> int:
         surface_max_scale=surface_max_scale,
         nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
-        nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws))
+        nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
+        territory=territory, territory_dilate=territory_dilate)
     forwards = ForwardBundle.from_setup(setup)
 
     surfaces = None
-    if stage == "hard_surface":
+    if stage == "hard_surface" or territory:
         surfaces, hit = SurfaceMaskCache.load(
             scene, camera, glctx, device, data_dir / "surface_masks.npz")
         if hit:
@@ -735,7 +746,15 @@ def main(argv: list[str] | None = None) -> int:
 
     # 复合拓扑上的"静态段只学颜色"属于统一模型路线，走 scripts/train_unified.py；
     # 这里（纯头层 / 独立躯干层）只有一个可选的后处理钩子。
-    post_step = (densify_hook if densify_hook is not None else offset_guard)
+    scale_cap = None
+    cap_t = float(getattr(args, "scale_cap_mm", None) or 0.0)
+    cap_n = float(getattr(args, "scale_cap_normal_mm", None) or 0.0)
+    from live3dgsavatar.training.param_mask import ScaleCap, chain
+
+    if cap_t > 0 or cap_n > 0:
+        scale_cap = ScaleCap(cap_t / 1000.0, cap_n / 1000.0, avatar=avatar)
+        print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm（每步投影）")
+    post_step = chain(offset_guard, scale_cap, densify_hook)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。

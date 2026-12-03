@@ -217,6 +217,21 @@ python scripts/merge_avatar_layers.py --subject <对象> \
 
 合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5–3.6。
 
+## 8.5 损失地盘（`--territory surface`）
+
+纯头路线可以让损失**只在 FLAME 网格投影范围内**算：`--territory surface`
+把每帧的支撑面（`surface_masks.npz`，外扩 `--territory-dilate`，默认 12 px）
+与前景相交后当作 mask，并把 `mask_weight` 归零 —— 网格外的像素（衣服、背景）
+**既不奖励也不惩罚**。
+
+外扩 12 px 的实测（user1）：覆盖头区前景 99.9%，只覆盖全部前景 64.5% ——
+也就是头发留住了，衣服被排除。适合"头层只对头负责"，躯干交给统一/生长路线。
+代价：网格外的无监督高斯会留一层薄雾（`haze` 上升），需要额外清。
+
+配套的"贴片"约束（同一入口）：`--scale-cap-mm` / `--scale-cap-normal-mm` 每步把
+尺度投影回上限，`--hard-xyz-lr` 压低位置学习率，`--hard-offset-cap` 限制偏移。
+四者一起 = 贴片的稳定几何；只开地盘而不加约束，头部 PSNR 不会变（头不是容量瓶颈）。
+
 ## 9. 视角语义：按拓扑决定（头转 / 整体旋转）
 
 yaw/pitch 在同一个渲染入口里有两种解释，判据只有**拓扑**，实现只有一处
