@@ -82,6 +82,9 @@ def main(argv=None) -> int:
         models_dir / args.subject / args.work)
     scene = load_scene(cfg, frames=-1, device="cuda", static_mesh=static)
     avatar = load_ply(ply, config=read_embedded_config(ply), device="cuda")
+    # 生长模型没有 static_mesh，靠"自由高斯"判定它有没有身体（视角要整体转）
+    from live3dgsavatar.tracking.view_turn import mark_body
+    mark_body(scene, avatar)
     cam = Camera.from_intrinsics_extrinsics(
         K=scene.K, R=scene.R, T=scene.T, width=scene.width,
         height=scene.height).to("cuda")

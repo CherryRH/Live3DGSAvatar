@@ -1,0 +1,198 @@
+"""生长路线：颈根环、逐环铺面、"自由高斯"（`detached`）的绑定与存档。
+
+三个不变量：
+
+1. 自由高斯的 `xyz` 是**世界坐标**，形变后逐帧不变（它不属于任何三角面）；
+2. 绑定高斯的形变结果**不受**自由行存在的影响（老模型逐位不变）；
+3. 出生/毕业都不破坏 PLY 往返（`face_id = -1` 就是"自由"哨兵）。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+from live3dgsavatar.core.avatar import AvatarConfig, GaussianAvatar, inverse_sigmoid, rgb2sh0
+from live3dgsavatar.core.deform.bind import Binding, MeshBinder
+from live3dgsavatar.core.io import load_ply, save_ply
+from live3dgsavatar.core.io.ply import read_embedded_config
+from live3dgsavatar.core.types import GaussianSet, Mesh
+from live3dgsavatar.growth.pipeline import PositionAnchor
+from live3dgsavatar.growth.ring import (boundary_loops, build_surface,
+                                        neck_ring)
+
+
+# --------------------------------------------------------------- 合成网格 --
+def _tube(rings: int = 4, n: int = 12, radius: float = 0.05,
+          z0: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """开口圆管（上下各一个边界环），高度 0.2 m，轴线沿 y。"""
+    ang = np.linspace(0.0, 2 * np.pi, n, endpoint=False)
+    ys = np.linspace(0.1, -0.1, rings)
+    verts = []
+    for y in ys:
+        verts += [[radius * np.sin(a) + 0.0, y, radius * np.cos(a) + z0]
+                  for a in ang]
+    faces = []
+    for r in range(rings - 1):
+        for k in range(n):
+            a = r * n + k
+            b = r * n + (k + 1) % n
+            faces += [[a, b, b + n], [a, b + n, a + n]]
+    return np.asarray(verts, dtype=np.float64), np.asarray(faces, dtype=np.int64)
+
+
+def _camera(w: int = 64, h: int = 64, f: float = 100.0):
+    """与数据集同约定：世界 y 向下（行号随 -y 增大），深度 = z。"""
+    K = np.array([[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]])
+    return K, np.diag([1.0, -1.0, 1.0]), np.zeros(3)
+
+
+# ------------------------------------------------------------------ 颈根环 --
+def test_boundary_loops_finds_both_ends() -> None:
+    v, f = _tube()
+    loops = boundary_loops(f)
+    assert len(loops) == 2, [len(lp) for lp in loops]
+    assert all(len(lp) == 12 for lp in loops)
+
+
+def test_neck_ring_is_lowest_loop_and_ordered() -> None:
+    v, f = _tube()
+    idx = neck_ring(v, f)
+    assert len(idx) == 12
+    assert float(v[idx, 1].mean()) < 0.0                     # 取的是下环
+    ang = np.arctan2(v[idx, 2] - v[idx, 2].mean(), v[idx, 0] - v[idx, 0].mean())
+    assert np.all(np.diff(ang) > 0), "环序必须按方位角单调（否则环之间会扭转）"
+
+
+# -------------------------------------------------------------------- 铺面 --
+def _mask(width_px: int = 20, rows=(42, 52), w: int = 64, h: int = 64):
+    m = np.zeros((h, w), dtype=bool)
+    c = w // 2
+    m[rows[0]:rows[1], c - width_px // 2:c + width_px // 2] = True
+    return m
+
+
+def test_build_surface_follows_image_and_stops() -> None:
+    v, f = _tube()
+    K, R, T = _camera()
+    ring = v[neck_ring(v, f)]
+    image = np.full((64, 64, 3), 0.5)
+    mask = _mask()
+    surf = build_surface(ring, K=K, R=R, T=T, mask=mask, image=image,
+                         step=0.006, spacing=0.02, margin=0.0, max_rings=40)
+    assert surf.count > 0 and surf.rings >= 2
+    assert np.isfinite(surf.xyz).all() and np.isfinite(surf.rotation).all()
+    # 每个采样都投在画面里，且**只往下走**（y 单调不增）
+    uv, z = _project_np(surf.xyz, K, R, T)
+    assert (z > 0).all()
+    assert (uv[:, 0] >= 0).all() and (uv[:, 0] < 64).all()
+    assert (uv[:, 1] >= 0).all() and (uv[:, 1] < 64).all()
+    assert surf.xyz[:, 1].max() <= ring[:, 1].min() + 1e-6
+    # 四元数归一 + 尺度为正
+    assert np.allclose(np.linalg.norm(surf.rotation, axis=1), 1.0, atol=1e-6)
+    assert (surf.scaling > 0).all()
+    # GT 前景到 row 52 就没了 → 生长必须在它之前停（不是靠 max_rings 兜住）
+    assert 2 <= surf.rings <= 20, surf.rings
+    assert surf.xyz[:, 1].min() > ring[:, 1].min() - 0.12
+
+
+def test_build_surface_needs_foreground() -> None:
+    v, f = _tube()
+    K, R, T = _camera()
+    ring = v[neck_ring(v, f)]
+    empty = np.zeros((64, 64), dtype=bool)
+    try:
+        build_surface(ring, K=K, R=R, T=T, mask=empty,
+                      image=np.zeros((64, 64, 3)), step=0.002)
+    except RuntimeError as exc:
+        assert "生长失败" in str(exc)
+    else:
+        raise AssertionError("全空掩码应当拒绝，而不是生出一堆没用的高斯")
+
+
+def _project_np(pts, K, R, T):
+    cam = pts @ R.T + T
+    z = cam[:, 2]
+    uv = cam @ K.T
+    return uv[:, :2] / z[:, None], z
+
+
+# ------------------------------------------------------------------- 锚 --
+def test_position_anchor_clamps_only_born_rows() -> None:
+    origin = torch.zeros(3, 3)
+    mask = torch.tensor([True, False, True])
+    anchor = PositionAnchor(0.01, mask, origin)
+    avatar = type("A", (), {})()
+    avatar.xyz = torch.nn.Parameter(
+        torch.tensor([[0.02, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0]]))
+    anchor(avatar)
+    assert abs(float(avatar.xyz.data[0, 0]) - 0.01) < 1e-6    # 被拉回
+    assert abs(float(avatar.xyz.data[1, 0]) - 0.5) < 1e-6     # 头不动
+    assert anchor.clipped == 1
+
+
+# ------------------------------------------------- 自由行的绑定与存档 --
+def _tiny_avatar(face_ids=(0, 0, -1)) -> GaussianAvatar:
+    cfg = AvatarConfig(tex_size=64, num_basis_in=4, num_basis_blend=2,
+                       mlp_hidden=(), use_weight_proj=False)
+    fid = torch.tensor(face_ids, dtype=torch.long)
+    bary = torch.zeros(len(face_ids), 3)
+    bary[:, 2] = 1.0
+    binding = Binding(face_id=fid, face_bary=bary,
+                      valid_mask=torch.ones(len(face_ids), dtype=torch.bool),
+                      detached=fid < 0)
+    return GaussianAvatar(cfg, binding)
+
+
+def _tri_mesh() -> Mesh:
+    verts = torch.tensor([[[0.0, 0.0, 1.0], [0.1, 0.0, 1.0], [0.0, 0.1, 1.0]]])
+    faces = torch.tensor([[0, 1, 2]])
+    uvs = torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    return Mesh(verts=verts, faces=faces, uvs=uvs, uv_faces=faces.clone())
+
+
+def test_detached_rows_are_frame_invariant() -> None:
+    av = _tiny_avatar()
+    with torch.no_grad():
+        av.xyz.copy_(torch.tensor([[0.001, 0.0, 0.0], [0.0, 0.002, 0.0],
+                                   [0.3, -0.4, 0.5]]))
+    mesh = _tri_mesh()
+    # 两帧：顶点整体平移 → 绑定行跟着动，自由行不动
+    out1 = av.deform(mesh, None)
+    mesh2 = Mesh(verts=mesh.verts + torch.tensor([0.0, 0.05, 0.0]),
+                 faces=mesh.faces, uvs=mesh.uvs, uv_faces=mesh.uv_faces)
+    out2 = av.deform(mesh2, None)
+    assert torch.allclose(out1.xyz[0, 2], out2.xyz[0, 2]), "自由行不该跟帧动"
+    assert torch.allclose(out1.xyz[0, 2], torch.tensor([0.3, -0.4, 0.5]))
+    assert not torch.allclose(out1.xyz[0, 0], out2.xyz[0, 0])
+
+
+def test_append_free_and_detach_roundtrip(tmp_path) -> None:
+    av = _tiny_avatar(face_ids=(0, 0))
+    before = av.deform(_tri_mesh(), None).xyz.clone()
+
+    m = 2
+    xyz = torch.tensor([[0.2, -0.3, 0.4], [0.25, -0.32, 0.42]])
+    av.append_free(xyz, rgb2sh0(torch.full((m, 1, 3), 0.5)),
+                   torch.full((m, 3), 0.002),
+                   torch.tensor([[1.0, 0.0, 0.0, 0.0]]).repeat(m, 1),
+                   torch.full((m, 1), inverse_sigmoid(0.5)))
+    assert av.num_detached == 2
+    assert set(av.binding_face_id.tolist()) == {0, -1}
+    out = av.deform(_tri_mesh(), None)
+    assert torch.allclose(out.xyz[0, :2], before)            # 老行逐位不变
+
+    # 毕业：把一行绑定高斯就地转成自由行
+    world = av.deform(_tri_mesh(), None).xyz.clone()
+    mask = torch.tensor([True, False, False, False])
+    assert av.detach_rows(mask, world[0]) == 1
+    assert int(av.binding_detached.sum()) == 3
+    assert int(av.binding_face_id[0]) == -1
+    assert float(av.xyz_b[:, 0].detach().abs().max()) == 0.0
+
+    path = tmp_path / "free.ply"
+    save_ply(av, path)
+    back = load_ply(path, config=read_embedded_config(path), device="cpu")
+    assert back.num_gaussians == av.num_gaussians
+    assert int(back.num_detached) == 3
+    assert torch.allclose(back.xyz.data[2:], xyz)

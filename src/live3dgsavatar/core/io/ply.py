@@ -238,11 +238,8 @@ def load_ply(
     # 因此**无法**从文件内容反推。但若配置的 tex_size 连现有高斯数都装不下，
     # 说明配置写错了 —— 这类错误必须显式报出，否则会静默带进后续保存/重建。
     capacity = config.tex_size * config.tex_size
-    if n > capacity:
-        raise ValueError(
-            f"tex_size 与文件不一致：tex_size={config.tex_size} 最多容纳 "
-            f"{capacity} 个高斯，而文件有 {n} 个。"
-            "请修正 configs/render.yaml 的 model.network.tex_size")
+    # 注意：容量只约束**绑定 texel** 的高斯。生长路线会追加"自由"行
+    # （`face_id < 0`），它们不占 texel，所以那些行不计入容量。
 
     xyz_b = np.stack([np.asarray(el[f"xyz_b_{i}"], dtype=np.float32)
                       for i in range(k_from_file * 3)], axis=1).reshape(n, k_from_file, 3)
@@ -265,8 +262,19 @@ def load_ply(
     face_bary = torch.from_numpy(
         np.stack([np.asarray(el[c], dtype=np.float32) for c in bary_names], axis=1))
 
+    # `face_id < 0` 是"未绑定"哨兵（生长路线的躯干段）：它的 xyz 是世界坐标。
+    detached = face_id < 0
+    n_bound = int(n) - int(detached.sum())
+    if n_bound > capacity:
+        raise ValueError(
+            f"tex_size 与文件不一致：tex_size={config.tex_size} 最多容纳 "
+            f"{capacity} 个高斯，而文件有 {n_bound} 个绑定高斯"
+            f"（另有 {int(detached.sum())} 个自由高斯不计入）。"
+            "请修正 configs/render.yaml 的 model.network.tex_size")
+
     binding = Binding(face_id=face_id, face_bary=face_bary,
-                      valid_mask=torch.ones(n, dtype=torch.bool))
+                      valid_mask=torch.ones(n, dtype=torch.bool),
+                      detached=detached if bool(detached.any()) else None)
     avatar = GaussianAvatar(config, binding)
     flat = np.asarray(el["f_rest_0"], dtype=np.float32) if "f_rest_0" in props else None
     if flat is not None and float(np.abs(flat).max()) > 0:

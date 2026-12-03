@@ -53,6 +53,10 @@ class Scene:
     #: 复合拓扑里的**静态段**（合并模型才有）：`StaticLayer` 或 None。
     #: 头转类渲染（showcase / GUI 视角）只拿到 FLAME 顶点，要把它接回去。
     static: object | None = None
+    #: 这个模型有没有**身体**（视角要整体旋转）。复合拓扑靠 `static` 判断；
+    #: 生长模型没有静态子网格，但躯干是"自由高斯"（`detached`），同样要整体转。
+    #: 由载入模型的一侧显式置位（见 `tracking.view_turn.mark_body`）。
+    body_rotation: bool = False
 
     @property
     def num_frames(self) -> int:

@@ -103,3 +103,23 @@ train:
         prune_usage_frac: 0.05
         mode: copy
         jitter: 0.8
+
+    # 生长路线（`scripts/train_growth.py`）：纯头 + 从颈根环铺出来的躯干。
+    # 语义见 docs/GROWTH.md；这里的值只影响"出生"，不影响训练步数/损失。
+    growth:
+      # 相邻两环的垂直间距（毫米）—— 决定躯干沿高度方向的采样密度
+      ring_step_mm: 8.0
+      # 环上采样间距（毫米）—— 每环的采样数按周长自适应
+      ring_spacing_mm: 10.0
+      # 相对 GT 轮廓内缩（毫米），避免出生在轮廓边缘上
+      ring_margin_mm: 4.0
+      # 最多铺多少环（到画面底或 GT 前景结束就提前停）
+      max_rings: 64
+      # 出生高斯的初始不透明度（概率）
+      birth_opacity: 0.7
+      # 生出来的行允许漂移的半径（毫米）；0 = 不限制
+      anchor_mm: 10.0
+      # 直接监督 alpha 的权重（向 GT 前景回归）
+      alpha_weight: 0.1
+      # 计算"GT 轮廓/颜色"时取多少帧的中位
+      ref_frames: 8

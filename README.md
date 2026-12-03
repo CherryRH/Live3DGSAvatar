@@ -120,6 +120,8 @@ bash train_base.sh --subject user1 --regions           # 按头/颈带/躯干分
 bash train_base.sh --subject user1        # 纯头基准（也是修复图的来源）
 bash train_unified.sh --subject user1     # 合并 base + torso_regions → 续训 → models/user1/unified
 # → 一次渲染两层；models/user1/unified_init 保留合并后的初始权重，便于 A/B
+bash train_growth.sh --subject user1      # 从 base 的颈根环"长出"躯干 → models/user1/growth
+# → 躯干是不参与形变的自由高斯；参数量约为统一模型的 1/3（见 docs/GROWTH.md）
 bash train_rgb.sh --subject <对象>                     # RGBAvatar 风格参照（work-name 默认 rgb）
 # 修复图（缺省时 train_avatar.sh 会用 base 自动生成；SyncFix 路径见 configs/local.yaml）
 bash train_avatar.sh --subject <对象>                    # 盘状 + 修复图 + 退火，默认不加密
@@ -148,6 +150,8 @@ bash run_gui.sh --subject <对象> --work-name base
 | `merge_avatar_layers.py` | 头层 + 躯干层合并成**一个**模型 work（复合拓扑，一次渲染） | `models/<对象>/layered/` |
 | `train_unified.sh` | 统一模型：合并「纯头(base) + 躯干层」→ 复合拓扑续训（归属/配额/alpha） | `models/<对象>/<版本>/`（+ `<版本>_init/`） |
 | `train_unified.py` | 上者的训练入口（在已有合并 work 上续训，见 `docs/UNIFIED.md`） | `models/<对象>/<版本>/` |
+| `train_growth.sh` | 生长模型：从纯头模型的颈根环按图像铺出躯干（自由高斯，不参与形变） | `models/<对象>/<版本>/` |
+| `train_growth.py` | 上者的训练入口（`docs/GROWTH.md`） | `models/<对象>/<版本>/` |
 | `eval.sh` | 留出集评测 + ±45° 大角度指标（默认只出报告/showcase，`--save-video` 才写视频） | `report.json`、`showcase.png`（2x5，±60°） |
 | `run_gui.sh` | 浏览器预览与实时驱动 | 本地 Web 页面 |
 | `run_tracking.sh` | 启动 RDF 实时追踪服务 | 追踪 sidecar |

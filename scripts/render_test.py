@@ -514,6 +514,8 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         print(f"  结构  : 来自 PLY 内嵌（tex {embedded.tex_size}, "
               f"D {embedded.num_basis_in}, K {embedded.num_basis_blend}）")
         avatar = load_ply(ply, config=embedded, device="cuda")
+        from live3dgsavatar.tracking.view_turn import mark_body
+        mark_body(scene, avatar)
     else:
         if not explicit:
             print("  结构  : 该 PLY 未内嵌结构，回退到配置/默认值")

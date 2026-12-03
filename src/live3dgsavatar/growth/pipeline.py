@@ -1,0 +1,336 @@
+"""生长路线的训练编排（需要 GPU）。
+
+一段话：**从纯头模型出发，把躯干"长"出来**。
+
+    base（纯头，已收敛） + 颈根环 → 逐环铺出躯干表面（自由高斯）
+        ↓ 冻结头部几何、只训外观与躯干
+    一个模型：头（绑定 FLAME、跟头动） + 躯干（自由高斯、世界坐标、不动）
+
+与统一模型（`unified/pipeline.py`）的区别：
+
+| 环节 | 统一模型 | 生长模型 |
+|---|---|---|
+| 躯干来源 | `torso_asset` 的 UV 初始化（参数化几何） | 颈根环往下按图像铺（见 `growth/ring.py`） |
+| 躯干归属 | `face_id ≥ n_flame`（绑在静态管子上） | `binding_detached`（不属于任何面） |
+| 归属判定 | 逐像素从渲染反推（循环依赖） | 不用判 —— 构造上就分开 |
+| 区域损失 | 归属概率当分母 | 数据侧区域掩码（图像行），与指标同一口径 |
+| 加密 | 区域配额腾挪 | 不做（出生时数量就定了） |
+| 头部溢出 | 会发生（实测 91% 前景归头） | 头部几何冻结，溢不出来 |
+"""
+
+from __future__ import annotations
+
+import random
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
+from live3dgsavatar.growth.ring import build_surface, neck_ring
+from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, RowFreezer,
+                                                chain)
+
+
+def _reject(args) -> None:
+    if getattr(args, "layer", None) not in (None, "all"):
+        raise SystemExit("[error] 生长模型只有一层（头 + 生出来的躯干），不接受 --layer")
+    if getattr(args, "stage", None) not in (None, "base"):
+        raise SystemExit("[error] 生长路线只做 --stage base")
+    if getattr(args, "repair_dir", None) is not None:
+        raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
+
+
+class PositionAnchor:
+    """把"生出来的行"钉在出生位置附近（每步一次）。
+
+    自由高斯没有绑定面兜底，位置项会把它们拉着走（和纯头层的漂移是同一个
+    机理）。这里每步把它们投影回以出生点为心、半径 ``cap`` 的球内。
+    """
+
+    def __init__(self, cap: float, mask: torch.Tensor,
+                 origin: torch.Tensor) -> None:
+        self.cap = float(cap)
+        self.mask = mask
+        self.origin = origin
+        self.clipped = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.cap > 0
+
+    def __call__(self, avatar) -> None:
+        if not self.enabled:
+            return
+        with torch.no_grad():
+            d = avatar.xyz.data - self.origin
+            n = d.norm(dim=-1, keepdim=True)
+            f = (self.cap / n.clamp_min(1e-8)).clamp(max=1.0)
+            f = torch.where(self.mask.unsqueeze(-1), f, torch.ones_like(f))
+            self.clipped = int((self.mask & (f < 1.0).squeeze(-1)).sum())
+            avatar.xyz.data.copy_(self.origin + d * f)
+
+
+def _reference_views(scene, data_dir: Path, ids: list[int], n_ref: int):
+    """取参考帧的中位前景掩码与中位原图（身体是静止的，取中位更稳）。"""
+    from PIL import Image
+
+    from live3dgsavatar.data.rgba import composite_rgba
+
+    with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as d:
+        names = [str(n) for n in d["names"]]
+    step = max(1, len(ids) // max(1, n_ref))
+    pick = ids[::step][:max(1, n_ref)]
+    masks, images = [], []
+    for i in pick:
+        path = data_dir / "images" / f"{names[i]}.png"
+        if not path.is_file():
+            continue
+        arr = np.asarray(Image.open(path).convert("RGBA"))
+        rgb, mask = composite_rgba(arr, np.zeros(3, np.float32))
+        masks.append(np.asarray(mask) > 0.5)
+        images.append(np.asarray(rgb, dtype=np.float64))
+    if not masks:
+        raise SystemExit(f"[error] 没有可用原图：{data_dir / 'images'}")
+    return (np.median(np.stack(masks).astype(np.float32), axis=0) > 0.5,
+            np.median(np.stack(images), axis=0), pick)
+
+
+def run(args, cfg) -> int:
+    settings: GrowthSettings = build_growth_settings(args, cfg)
+    _reject(args)
+    train = settings.train
+
+    from live3dgsavatar.core.avatar import (AvatarConfig, GaussianAvatar,
+                                            inverse_sigmoid, rgb2sh0)
+    from live3dgsavatar.core.io import load_ply
+    from live3dgsavatar.core.io.ply import save_ply
+    from live3dgsavatar.core.render import SimpleRasterizer, make_glctx
+    from live3dgsavatar.core.types import Camera, Mesh
+    from live3dgsavatar.data.region_masks import RegionMasks
+    from live3dgsavatar.data.scene import load_scene
+    from live3dgsavatar.data.sources import ManifestSource, PrefetchSource
+    from live3dgsavatar.pipeline.checkpoints import CheckpointManager
+    from live3dgsavatar.pipeline.evaluate import make_evaluator
+    from live3dgsavatar.pipeline.promote import (RunMeta, promote_run,
+                                                 summarise_run, write_report)
+    from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
+                                                make_render_fn)
+    from live3dgsavatar.pipeline.settings import snapshot_structure_config
+    from live3dgsavatar.tracking import view_turn
+    from live3dgsavatar.training.objectives import Objective
+    from live3dgsavatar.training.plans import ParameterPlan
+    from live3dgsavatar.training.trainer import Trainer
+
+    torch.manual_seed(train.seed)
+    random.seed(train.seed)
+    device = torch.device(str(cfg.get("runtime.device", "cuda")))
+    if not torch.cuda.is_available():
+        raise SystemExit("[error] 训练需要 GPU。")
+
+    target_dir = Path(train.models_dir) / train.subject / train.target_name
+    if not args.dry_run and target_dir.exists() and not args.force:
+        raise SystemExit(f"[error] 模型版本已存在：{target_dir}\n"
+                         "         覆盖请加 --force，或换个 --promote-name")
+    if not args.dry_run and train.out_dir.exists() and args.force:
+        shutil.rmtree(train.out_dir)
+
+    # ---------------------------------------------------------- 场景 --
+    region_masks = None
+    if train.regions.enabled:
+        try:
+            region_masks = RegionMasks.load(train.regions.path)
+        except FileNotFoundError as exc:
+            raise SystemExit(f"[error] {exc}") from None
+        region_masks.band_px = float(train.regions.band_px)
+    scene = load_scene(cfg, frames=-1, device=str(device))
+    if scene.static is not None:
+        raise SystemExit(
+            "[error] 生长路线不接受复合拓扑（带 static_mesh 的模型）。"
+            "它要的是纯头模型：--init-ply models/<对象>/base/model.ply")
+    scene.body_rotation = True          # 躯干是自由高斯：视角整体旋转
+
+    train_src = ManifestSource(
+        train.data_dir, split=train.train_split, test_ratio=train.test_ratio,
+        device="cpu", seed=train.seed, max_frames=train.max_frames,
+        random_bg=train.random_bg, region_masks=region_masks)
+    val_src = ManifestSource(train.data_dir, split="test",
+                             test_ratio=train.test_ratio, device="cpu",
+                             region_masks=region_masks)
+
+    if train.init_path is None:
+        raise SystemExit("[error] 生长路线必须从纯头模型出发：--init-ply <ply>")
+    avatar_cfg = AvatarConfig.from_yaml(
+        snapshot_structure_config(train.model_cfg, train.out_dir)
+        if not args.dry_run else train.model_cfg)
+    avatar = load_ply(train.init_path, config=avatar_cfg, device=str(device))
+    view_turn.mark_body(scene, avatar)
+
+    print(f"训练 {train.subject}/{train.work}（生长模型）")
+    print(f"  头层   : {train.init_path}（{avatar.num_gaussians} 个高斯）")
+    print(f"  数据   : {train.data_dir}")
+    print(f"  训练集 : {len(train_src)} 帧    验证集 : {len(val_src)} 帧")
+
+    rasterizer = SimpleRasterizer()
+    camera = Camera.from_intrinsics_extrinsics(
+        K=scene.K, R=scene.R, T=scene.T,
+        width=scene.width, height=scene.height).to(str(device))
+    glctx = make_glctx()
+    train_faces = scene.faces.to(device)
+    train_uvs = scene.uvs.to(device)
+    train_uv_faces = scene.uv_faces.to(device)
+
+    def make_mesh(verts: torch.Tensor) -> Mesh:
+        return Mesh(verts=verts.to(device), faces=train_faces, uvs=train_uvs,
+                    uv_faces=train_uv_faces)
+
+    # ---------------------------------------------------------- 生长 --
+    n_head = int(avatar.num_gaussians)
+    train_ids = list(range(0, len(scene.frames) - int(
+        round(len(scene.frames) * train.test_ratio))))
+    mask, image, pick = _reference_views(scene, Path(train.data_dir),
+                                         train_ids, settings.ref_frames)
+    ref = pick[len(pick) // 2]
+    verts_mid = scene.frames_tensor([ref], device="cpu")[0].numpy()
+    ring_idx = neck_ring(verts_mid, scene.faces.detach().cpu().numpy())
+    K_np = scene.K.detach().cpu().numpy().astype(np.float64)
+    R_np = scene.R.detach().cpu().numpy().astype(np.float64)
+    T_np = scene.T.detach().cpu().numpy().astype(np.float64)
+    surf = build_surface(
+        verts_mid[ring_idx], K=K_np, R=R_np, T=T_np, mask=mask, image=image,
+        step=settings.ring_step_mm / 1000.0,
+        spacing=settings.ring_spacing_mm / 1000.0,
+        margin=settings.ring_margin_mm / 1000.0,
+        max_rings=settings.max_rings)
+    print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
+    print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样 = "
+          f"{surf.count} 个自由高斯，高度 {surf.height_m * 100:.0f} cm")
+    if not args.dry_run:
+        avatar.append_free(
+            torch.from_numpy(surf.xyz).float(),
+            rgb2sh0(torch.from_numpy(surf.color).float()).unsqueeze(1),
+            torch.from_numpy(surf.scaling).float(),
+            torch.from_numpy(surf.rotation).float(),
+            torch.full((surf.count, 1), inverse_sigmoid(settings.birth_opacity)))
+        born = avatar.detached_rows.clone()
+        origin = avatar.xyz.detach().clone()
+        print(f"  总数   : {avatar.num_gaussians}（头 {n_head} + 躯干 "
+              f"{avatar.num_detached}）")
+
+    if args.dry_run:
+        print("  [dry-run] 未执行训练（需要 GPU）")
+        return 0
+
+    # ------------------------------------------------- 冻结与锚（约束） --
+    freezers = []
+    if settings.freeze_head:
+        # 头已经收敛：整块冻（几何 + 颜色 + 不透明度）。
+        # 只冻几何、放着颜色不管，实测头区掉 0.30 dB（L1/alpha 会把脸颜色带跑）。
+        # 几何不冻还有另一个后果：头会继续往躯干上长"拉丝"（统一模型的教训）。
+        freezers.append(RowFreezer(
+            avatar, lambda a: ~a.detached_rows,
+            row_names=("xyz", "scaling", "rotation", "opacity", "color"),
+            column_names=()))
+        print("  冻结   : 头部整块冻结（只训生出来的行）")
+    # 形变基：全部冻结。躯干是静态几何，头也已经收敛。
+    freezers.append(RowFreezer(
+        avatar, lambda a: torch.ones(int(a.num_gaussians), dtype=torch.bool,
+                                     device=a.xyz.device),
+        row_names=(), column_names=COLUMN_PARAMS))
+    static_hook = chain(*freezers)
+    anchor = PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
+                            origin)
+    if anchor.enabled:
+        print(f"  锚     : 生出来的行漂移半径 ≤ {settings.anchor_mm:g} mm")
+
+    # ------------------------------------------------------------ 优化 --
+    plan = ParameterPlan.rgba_avatar_defaults(
+        scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
+    if train.lr_scale != 1.0:
+        plan = plan.scaled(train.lr_scale)
+    objective = Objective.rgba_avatar_defaults()
+    objective.mask_weight = train.mask_weight
+    objective.ssim = train.ssim_weight
+    objective.lpips = train.lpips_weight
+    objective.lpips_from = train.lpips_from
+    objective.alpha = float(cfg.get("train.pipeline.growth.alpha_weight", 0.1))
+    if region_masks is not None:
+        objective.region_l1 = train.regions.loss
+        objective.region_ssim = train.regions.ssim
+    print(f"  损失   : L1（背景 {train.mask_weight:.2f}） + alpha "
+          f"{objective.alpha:g}"
+          + (f" + regions" if region_masks is not None else ""))
+
+    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=False,
+                        nv_every=train.nv_every, nv_spill=0.0, nv_hole=0.0,
+                        nv_margin=train.nv_margin, nv_alpha_min=train.nv_alpha_min,
+                        nv_alpha_max=train.nv_alpha_max,
+                        nv_yaws=tuple(float(v) for v in train.nv_yaws),
+                        ownership=None)
+    forwards = ForwardBundle.from_setup(setup)
+    print("  新视角 : 关闭（spill 的判据是 FLAME 表面，会把躯干判成溢出）")
+
+    last_eval: dict[str, float] = {}
+    evaluate = make_evaluator(
+        avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
+        make_mesh=make_mesh, camera=camera, stage="base",
+        batch_size=train.batch_size, eval_frames=train.eval_frames,
+        sel_ssim=train.sel_ssim, sel_lpips=train.sel_lpips,
+        sel_frames=train.sel_frames, surfaces=None, forwards=forwards,
+        geom_ref={}, last_eval=last_eval, mask_region=None)
+    train.out_dir.mkdir(parents=True, exist_ok=True)
+    ckpt = CheckpointManager(
+        avatar=avatar, out_dir=train.out_dir, stage="base", val_source=val_src,
+        evaluate=evaluate, eval_every=train.eval_every, patience=train.patience,
+        min_delta=train.min_delta, early_stop_after=train.early_stop_after,
+        save_every=train.save_every, early_metric=train.early_metric,
+        last_eval=last_eval)
+
+    train_source = train_src
+    if train.workers > 0:
+        train_source = PrefetchSource(train_source, train.batch_size,
+                                      workers=train.workers,
+                                      depth=max(2, train.workers * 2))
+    print(f"  取数   : 预取 {train.workers} 线程（批 {train.batch_size}）")
+
+    def _post_step():
+        anchor(avatar)
+        if static_hook is not None:
+            static_hook()
+
+    data_w2c = torch.eye(4, dtype=torch.float32)
+    data_w2c[:3, :3] = scene.R.detach().cpu()
+    data_w2c[:3, 3] = scene.T.detach().cpu()
+    render_fn = make_render_fn(
+        avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
+        make_mesh=make_mesh, camera=camera, data_w2c=data_w2c, glctx=glctx,
+        train_faces=train_faces, pose_driver=None, supported_face=None,
+        surfaces=None, setup=setup, forwards=forwards)
+    trainer = Trainer(source=train_source, plan=plan, objective=objective,
+                      render_fn=render_fn, params=avatar.parameter_groups,
+                      iterations=train.iterations, batch_size=train.batch_size,
+                      blend_start=train.blend_start, hooks=ckpt.hooks,
+                      device=device, post_step=_post_step)
+    ckpt.start()
+    report = trainer.run()
+
+    final_ply = train.out_dir / "model.ply"
+    save_ply(avatar, final_ply)
+    print(f"\n最终模型：{final_ply}（累计 {ckpt.elapsed():.1f}s）")
+    meta = RunMeta.of(train, metric_name=ckpt.metric_name)
+    summarise_run(meta, report, ckpt.timing)
+    report_path, _ = write_report(out_dir=train.out_dir, meta=meta,
+                                 report=report, val_hook=ckpt.val_hook,
+                                 timing=ckpt.timing)
+    name = args.promote_name or train.work
+    try:
+        promote_run(out_dir=train.out_dir, report_path=report_path,
+                    target=Path(train.models_dir) / train.subject / name,
+                    subject=train.subject, name=name,
+                    structure_config=train.model_cfg, force=args.force)
+    except (FileExistsError, FileNotFoundError) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
+    return 0

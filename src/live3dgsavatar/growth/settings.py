@@ -1,0 +1,69 @@
+"""生长路线的训练设置。
+
+和统一模型的分工：这里**不做**归属渲染、不做配额加密、不做区域配额 —— 那些
+都是"一个集合里混着两类高斯、要靠渲染反推谁是谁"带来的复杂度。生长模型的
+两类行从构造上就是分开的（`binding_detached`），所以策略只剩三个开关：
+
+1. 头部几何冻不冻（默认冻：头已经收敛，冻了它才不会再往躯干上长拉丝）；
+2. 生出来的躯干能不能动（能动，但有一根"锚"限制漂移半径）；
+3. 出生的几何参数（环间距、采样间距、轮廓内缩）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from live3dgsavatar.pipeline.settings import TrainSettings, build_settings
+
+#: 生长路线在配置里的位置
+GROWTH_KEY = "train.pipeline.growth"
+
+
+@dataclass(frozen=True)
+class GrowthSettings:
+    """一次生长训练的输入。"""
+
+    train: TrainSettings
+    #: 出生参数
+    ring_step_mm: float = 8.0
+    ring_spacing_mm: float = 10.0
+    ring_margin_mm: float = 4.0
+    max_rings: int = 64
+    #: 生出来的高斯的初始不透明度（logit 之前的概率）
+    birth_opacity: float = 0.7
+    #: 头部（绑定行）是否整块冻结（几何 + 颜色 + 不透明度）。
+    #: 头已经收敛，再训只会漂：实测「只冻几何」会掉 0.3 dB。
+    freeze_head: bool = True
+    #: 生出来的行允许漂移的半径（米）；0 = 不限制
+    anchor_mm: float = 10.0
+    #: 计算"GT 轮廓/颜色"用多少帧取中位
+    ref_frames: int = 8
+
+
+def build_growth_settings(args, cfg) -> GrowthSettings:
+    train = build_settings(args, cfg)
+    cfg.set("work_name", train.work)
+    block = cfg.get(GROWTH_KEY, {}) or {}
+    return GrowthSettings(
+        train=train,
+        ring_step_mm=float(getattr(args, "ring_step_mm", None)
+                           or block.get("ring_step_mm", 8.0)),
+        ring_spacing_mm=float(getattr(args, "ring_spacing_mm", None)
+                              or block.get("ring_spacing_mm", 10.0)),
+        ring_margin_mm=float(getattr(args, "ring_margin_mm", None)
+                             or block.get("ring_margin_mm", 4.0)),
+        max_rings=int(getattr(args, "max_rings", None)
+                      or block.get("max_rings", 64)),
+        birth_opacity=float(getattr(args, "birth_opacity", None)
+                            or block.get("birth_opacity", 0.7)),
+        freeze_head=not bool(getattr(args, "free_head", False)),
+        anchor_mm=float(getattr(args, "anchor_mm", None)
+                        if getattr(args, "anchor_mm", None) is not None
+                        else block.get("anchor_mm", 10.0)),
+        ref_frames=int(block.get("ref_frames", 8)),
+    )
+
+
+def model_dir(train: TrainSettings) -> Path:
+    return Path(train.models_dir) / train.subject / train.work

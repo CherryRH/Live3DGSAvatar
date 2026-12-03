@@ -19,15 +19,31 @@ from live3dgsavatar.core.camera import orbit_w2c
 from live3dgsavatar.core.types import Camera
 
 __all__ = ["BODY", "HEAD", "head_turn_enabled", "is_body_rotation",
-           "orbit_camera", "rotation_scope"]
+           "mark_body", "orbit_camera", "rotation_scope"]
 
 HEAD = "head"
 BODY = "body"
 
 
 def rotation_scope(scene) -> str:
-    """`"body"`（整体旋转）或 `"head"`（绕颈转头）。"""
-    return BODY if getattr(scene, "static", None) is not None else HEAD
+    """`"body"`（整体旋转）或 `"head"`（绕颈转头）。
+
+    判据有两种来源，都表示"这个模型有身体"：
+
+    - `scene.static is not None`：复合拓扑（合并模型，躯干是静态子网格）；
+    - `scene.body_rotation`：生长模型（没有静态子网格，躯干是自由高斯）。
+    """
+    if getattr(scene, "static", None) is not None:
+        return BODY
+    return BODY if bool(getattr(scene, "body_rotation", False)) else HEAD
+
+
+def mark_body(scene, avatar) -> None:
+    """载入模型后补一次"有身体"标记（生长模型没有静态子网格可判）。"""
+    if scene is None or avatar is None:
+        return
+    if int(getattr(avatar, "num_detached", 0)) > 0:
+        scene.body_rotation = True
 
 
 def is_body_rotation(scene) -> bool:

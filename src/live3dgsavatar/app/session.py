@@ -309,6 +309,9 @@ class Session:
         av_cfg = resolve_avatar_config(cfg, model_ply)
         try:
             avatar = load_ply(model_ply, config=av_cfg, device=self.device)
+            # 生长模型没有 static_mesh：靠"自由高斯"判定它有没有身体
+            from ..tracking.view_turn import mark_body
+            mark_body(scene, avatar)
         except ValueError as e:
             # 早期"双倍高斯"实验（capacity/v2）留下的模型无法用当前格式加载
             hint = ""
