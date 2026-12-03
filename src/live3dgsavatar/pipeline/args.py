@@ -97,9 +97,10 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="退火结束时的修复图样本权重（默认见配置）")
     p.add_argument("--repair-per-batch", type=int, default=None,
                    help="每个 batch 的修复图数量；缺省为 batch/2")
-    p.add_argument("--territory", choices=("off", "surface"), default="off",
-                   help="损失的地盘：surface = 只在 FLAME 网格投影范围内（外扩 "
-                        "--territory-dilate 像素）算损失；网格外（衣服/背景）一律不看")
+    p.add_argument("--territory", choices=("off", "surface"), default=None,
+                   help="损失的地盘：默认 surface = 只在 FLAME 网格投影范围内（外扩 "
+                        "--territory-dilate 像素）算损失，网格外（衣服/背景）一律不看；"
+                        "off 关闭。复合拓扑（统一模型/生长路线）不接受 surface")
     p.add_argument("--territory-dilate", type=int, default=None,
                    help="地盘外扩像素（默认取配置，12）")
     p.add_argument("--scale-cap-mm", type=float, default=None,

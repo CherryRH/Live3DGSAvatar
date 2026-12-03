@@ -50,6 +50,7 @@ info "RGBAvatar 基线：$SUBJECT/$WORK（各向同性球、L1+SSIM 0.1、黑底
   --model-config "$MODEL_CFG" \
   --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" --nv-hole-weight 0 \
+  --territory off \
   $( (( FORCE )) && echo "--force" ) "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"

@@ -217,20 +217,19 @@ python scripts/merge_avatar_layers.py --subject <对象> \
 
 合成评测见 `scripts/eval_layered.py`，细节见 `docs/REGIONS.md` §3.5–3.6。
 
-## 8.5 损失地盘（`--territory surface`）
+## 8.7 损失地盘（默认开）
 
-纯头路线可以让损失**只在 FLAME 网格投影范围内**算：`--territory surface`
-把每帧的支撑面（`surface_masks.npz`，外扩 `--territory-dilate`，默认 12 px）
-与前景相交后当作 mask，并把 `mask_weight` 归零 —— 网格外的像素（衣服、背景）
-**既不奖励也不惩罚**。
+单阶段/纯头训练的损失**默认只在 FLAME 网格投影范围内**算：每帧的支撑面
+（`surface_masks.npz`，外扩 `--territory-dilate`，默认 12 px）与前景相交后
+当作 mask，并把 `mask_weight` 归零 —— 网格外的像素（衣服、背景）
+**既不奖励也不惩罚**（`--territory off` 关掉）。
 
 外扩 12 px 的实测（user1）：覆盖头区前景 99.9%，只覆盖全部前景 64.5% ——
-也就是头发留住了，衣服被排除。适合"头层只对头负责"，躯干交给统一/生长路线。
-代价：网格外的无监督高斯会留一层薄雾（`haze` 上升），需要额外清。
+头发留住，衣服排除。头于是只对"网格内看得见的那部分"负责，几何与纹理不会被
+衣服/背景拉着往轮廓外漂；这也是它后面接躯干（统一/生长路线）当 init 的原因。
 
-配套的"贴片"约束（同一入口）：`--scale-cap-mm` / `--scale-cap-normal-mm` 每步把
-尺度投影回上限，`--hard-xyz-lr` 压低位置学习率，`--hard-offset-cap` 限制偏移。
-四者一起 = 贴片的稳定几何；只开地盘而不加约束，头部 PSNR 不会变（头不是容量瓶颈）。
+复合拓扑（统一模型、生长路线）不接受 `surface`：它们的躯干本来就在网格外，
+必须继续吃衣服的监督。
 
 ## 9. 视角语义：按拓扑决定（头转 / 整体旋转）
 

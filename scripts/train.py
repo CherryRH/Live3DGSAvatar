@@ -402,8 +402,10 @@ def main(argv: list[str] | None = None) -> int:
                     avatar.xyz.data.mul_(f)
             print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
-    # 几何初始化只监督 FLAME mask 内部，背景/头发/衣服不进入 L1。
-    territory = str(getattr(args, "territory", "off") or "off") == "surface"
+    # 损失地盘默认开：只在 FLAME 支撑面内算损失，网格外（衣服/背景）不看。
+    # 这样纯头/单阶段模型的几何与纹理只被"网格内有对应"的像素约束，不会被
+    # 衣服和背景拉着往轮廓外漂 —— 它也是后面接躯干的稳定 init。
+    territory = str(getattr(args, "territory", None) or "surface") == "surface"
     territory_dilate = int(getattr(args, "territory_dilate", None)
                            if getattr(args, "territory_dilate", None) is not None
                            else 12)
