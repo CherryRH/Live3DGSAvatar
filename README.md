@@ -193,8 +193,8 @@ models/<对象>/<版本>/            最终 model.ply + config.yaml + report.jso
 
 评测其它数据集时，上述路径末尾追加 `/<数据集>`，避免不同数据集覆盖；多版本
 评测默认落在 `render_test/<对象>/<主版本>_multi/`。最终模型只保留在 `models/`，
-`output/train/` 只留 checkpoint。同名目录/版本默认拒绝覆盖，确认重跑需显式
-`--force`。
+`output/train/` 只留 checkpoint。训练结果**直接写进** `models/<对象>/<work-name>`，
+同名版本直接覆盖（没有 promote/`--force` 流程；换名字就是换版本）。
 
 ## 配置
 

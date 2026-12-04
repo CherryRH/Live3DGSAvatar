@@ -34,7 +34,7 @@
 | 2026-11 | 评测报告无法证明取帧方式 | `report.json` 只有帧数，没有模式/帧号/种子 | 增加完整 `params` 与 `frame_range` | 已修复 |
 | 2026-11 | 许可证文件与项目元数据不一致 | LICENSE 为 MIT，pyproject/README 写学术用途 | 统一为 MIT | 已修复 |
 | 2026-11 | output 中同一模型/标签多份并存 | 训练把 best/final 留在 output 又复制到 models；后训练 cum 与 rN 各存一份标签/模型 | output 只留 checkpoint/报告/累计标签，最终模型只在 models；合并后清理本轮原始副本 | 已修复 |
-| 2026-11 | 同名 run 可能静默覆盖旧产物 | train/post 直接写回同名目录/版本 | 默认拒绝已存在目录/版本，需显式 `--force`；`--force` 时清理旧版本 | 已修复 |
+| 2026-11 | 同名 run 可能静默覆盖旧产物 | train/post 直接写回同名目录/版本 | 改为**总是**写回同名版本（版本名即标识），`--force`/`--promote-name` 退成兼容占位 | 已修复（简化） |
 | 2026-11 | 评测目录多一层同名 dataset | 默认 `subject/work/dataset` 在 dataset==subject 时重复 | 统一 `output_dir_for`：同名省略 dataset 层，不同名才追加 | 已修复 |
 | 2026-11 | refine 训练报 `does not require grad` | 统一后的 `render_frame` 默认 `no_grad`，训练态调用未传 `build_graph=True` | 训练/后训练/novel-view 显式保留计算图 | 已修复 |
 | 2026-11 | marcel showcase 首帧已是侧脸，随后继续转 40° | 基帧自身头姿较大，showcase 只在数据集相机上叠加 yaw/pitch，未抵消头姿 | 用 `R_target @ R_head.T`；默认基帧改选头姿最正的一帧 | 已修复 |

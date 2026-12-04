@@ -46,7 +46,7 @@ EXTRA=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)     SUBJECT="${2:-}"; shift 2 ;;
-    --work-name)   NAME="${2:-}"; shift 2 ;;
+    --work-name|--promote-name) NAME="${2:-}"; shift 2 ;;
     --densify)     DENSIFY=1; shift ;;
     --lpips)       USE_LPIPS=1; shift ;;
     --no-repairs)  NO_REPAIRS=1; shift ;;

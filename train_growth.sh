@@ -32,7 +32,7 @@ PASSTHRU=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)   SUBJECT="${2:-}"; shift 2 ;;
-    --work-name) WORK="${2:-}"; shift 2 ;;
+    --work-name|--promote-name) WORK="${2:-}"; shift 2 ;;
     --init-work) INIT_WORK="${2:-}"; shift 2 ;;
     --iterations) ITER="${2:-}"; shift 2 ;;
     --force)     FORCE=1; shift ;;

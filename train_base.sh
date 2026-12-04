@@ -30,7 +30,7 @@ EXTRA=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)   SUBJECT="${2:-}"; shift 2 ;;
-    --work-name) WORK="${2:-}"; shift 2 ;;
+    --work-name|--promote-name) WORK="${2:-}"; shift 2 ;;
     --force)     FORCE=1; shift ;;
     --no-eval)   RUN_EVAL=0; shift ;;
     -h|--help)   usage ;;

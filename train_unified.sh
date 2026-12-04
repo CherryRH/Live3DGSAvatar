@@ -37,7 +37,7 @@ PASSTHRU=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)    SUBJECT="${2:-}"; shift 2 ;;
-    --work-name)  WORK="${2:-}"; shift 2 ;;
+    --work-name|--promote-name) WORK="${2:-}"; shift 2 ;;
     --head-work)  HEAD_WORK="${2:-}"; shift 2 ;;
     --torso-work) TORSO_WORK="${2:-}"; shift 2 ;;
     --force)      FORCE=1; shift ;;
