@@ -343,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                 image=image.unsqueeze(0), mask=mask,
                 indices=torch.tensor([base_idx], dtype=torch.long),
                 K=K_data.unsqueeze(0), w2c=view.unsqueeze(0),
-                surface=surf, alpha_target=surf))
+                surface=surf))
         with _np.load(data_dir / "surface_masks.npz") as d:
             surface_masks = {int(k): torch.from_numpy(d[k].copy()).bool()
                               for k in d.files}

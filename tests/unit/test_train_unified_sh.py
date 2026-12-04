@@ -78,4 +78,5 @@ def test_script_merges_into_dedicated_init_work() -> None:
     assert "RECIPE_INIT_SUFFIX" in body
     # 续训结果直接落在 <work>（同名覆盖），init 单独保留；不再有 promote 名字
     assert '--work-name "$WORK"' in body
-    assert "--promote-name" not in body
+    # 不再把名字当 promote 参数传给训练器（CLI 里只作为 --work-name 的别名保留）
+    assert '--promote-name "$WORK"' not in body

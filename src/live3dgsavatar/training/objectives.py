@@ -112,6 +112,7 @@ class Objective:
                  alpha: torch.Tensor | None = None,
                  target_alpha: torch.Tensor | None = None,
                  regions: RegionWeights | None = None,
+                 alpha_sample_weight: torch.Tensor | None = None,
                  iteration: int = 0,
                  extras: dict[str, torch.Tensor] | None = None
                  ) -> tuple[torch.Tensor, dict[str, float]]:
@@ -186,7 +187,15 @@ class Objective:
 
         if self.alpha > 0 and alpha is not None and target_alpha is not None:
             ta = target_alpha.to(alpha.dtype)
-            if self.alpha_global:
+            if (alpha_sample_weight is not None
+                    and float(alpha_sample_weight.min()) < 0.5):
+                # 逐样本开关：修复图（抠图）不参与 alpha 监督，否则它切掉的
+                # 颈部会被学成透明（大角度空洞的来源）。
+                w = alpha_sample_weight.to(alpha.dtype).view(-1, 1, 1, 1)
+                gap = (alpha - ta).abs() * w
+                denom = (w.sum() * alpha[0].numel()).clamp_min(1.0)
+                v = gap.sum() / denom
+            elif self.alpha_global:
                 v = weighted_l1(alpha, ta, None, 0.0, sample_weight)
             else:
                 v = weighted_l1(alpha, ta, m, self.mask_weight, sample_weight)

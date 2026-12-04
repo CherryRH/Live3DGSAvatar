@@ -94,6 +94,8 @@ class MixedHardSource:
             vals = [getattr(rb, name)] + [getattr(r, name) for r in reps]
             return torch.cat(vals, 0)
 
+        alpha_weight = torch.cat([
+            torch.ones(n_real), torch.zeros(n_rep)])
         weight = None
         if n_rep > 0 and rep_w != 1.0:
             weight = torch.cat([
@@ -106,7 +108,7 @@ class MixedHardSource:
             indices=cat("indices"), K=cat("K"), w2c=cat("w2c"),
             surface=cat("surface"),
             alpha_target=(cat("alpha_target") if have_alpha else None),
-            weight=weight)
+            alpha_weight=alpha_weight, weight=weight)
 
     def __len__(self):
         return len(self.real)

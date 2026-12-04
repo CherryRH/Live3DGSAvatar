@@ -241,6 +241,7 @@ class Trainer:
             # 不是 loss_mask：mask 只该收窄光度项，把 alpha 也关进 mask 里，
             # 网格外的高斯就没有任何梯度，会一直飘在外面。
             target_alpha=alpha_target.to(out.color.dtype),
+            alpha_sample_weight=getattr(batch, "alpha_weight", None),
             # 归属优先取**渲染导出**的那份（`render_fn` 挂在 out 上）；
             # 没有才退回数据侧的掩码。两者语义相同：都是逐像素的区域权重。
             regions=(getattr(out, "regions", None)
