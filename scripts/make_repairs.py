@@ -46,7 +46,11 @@ def parse_args(argv=None):
     p.add_argument("--pitches", default="0",
                    help="逗号分隔的相对 pitch（度），如 -30,...,30；与 yaws 做叉积")
     p.add_argument("--base-frame", default="auto",
-                   help="基帧：auto=训练段里 |yaw|+|pitch| 最小的帧；或给帧号")
+                   help="基帧：auto=训练段里头姿正 + 表情中性最好的帧；first="
+                        "训练段第一帧；或直接给帧号")
+    p.add_argument("--base-expression-weight", type=float, default=None,
+                   help="auto 选帧时表情项的权重（0=只看头姿；默认取 "
+                        "train.pipeline.repair.base_expression_weight）")
     p.add_argument("--refs", type=Path, default=None,
                    help="参考图目录（真实帧）；缺省用 datasets/<obj>/repair/refs")
     p.add_argument("--out", type=Path, required=True,
@@ -338,8 +342,9 @@ def main(argv=None) -> int:
     from live3dgsavatar.core.render import SimpleRasterizer, render_frame
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.datasets import resolve_dataset_dir
-    from live3dgsavatar.data.pose import (frontal_index, head_pitch,
-                                          head_yaw, rot6d_to_matrix)
+    from live3dgsavatar.data.pose import (expression_strength, frontal_index,
+                                          head_pitch, head_yaw,
+                                          rot6d_to_matrix)
     from live3dgsavatar.data.scene import load_scene
 
     cfg = load_config()
@@ -366,15 +371,25 @@ def main(argv=None) -> int:
     pitch_all = head_pitch(weights.numpy())
     held = max(1, int(round(total * float(cfg.get("train.pipeline.test_ratio", 0.3)))))
     train_end = total - held
-    if str(args.base_frame).lower() == "auto":
-        # 不能只看 yaw：|yaw|≈0 的帧可能正仰头/低头 20°+，会把整批修复图带歪。
-        base_idx = frontal_index(weights.numpy(), train_end)
+    expr_w = (float(args.base_expression_weight)
+              if args.base_expression_weight is not None
+              else float((cfg.get("train.pipeline.repair", {}) or {}).get(
+                  "base_expression_weight", 1.0)))
+    mode = str(args.base_frame).lower()
+    if mode == "auto":
+        # 不能只看 yaw：正脸帧里眯眼/张嘴很常见，选到了就把表情带进修复图。
+        base_idx = frontal_index(weights.numpy(), train_end,
+                                 expression_weight=expr_w)
+    elif mode == "first":
+        base_idx = 0
     else:
         base_idx = int(args.base_frame)
+    expr = expression_strength(weights.numpy())[base_idx]
     print(f"  数据集 : {data_dir}（{total} 帧，训练段 {train_end}）")
     print(f"  模型   : {ply}")
     print(f"  基帧   : {base_idx:05d}"
-          f"（yaw {yaw_all[base_idx]:+.1f}°, pitch {pitch_all[base_idx]:+.1f}°）")
+          f"（yaw {yaw_all[base_idx]:+.1f}°, pitch {pitch_all[base_idx]:+.1f}°, "
+          f"表情强度 {expr:.2f}）")
     if args.auto:
         yaws, pitches = _auto_angles(
             data_dir, train_end, step=float(args.angle_step),

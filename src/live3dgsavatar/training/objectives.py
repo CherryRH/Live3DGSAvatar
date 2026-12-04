@@ -94,9 +94,12 @@ class Objective:
     region_ssim: str = "head"
     # 加密阶段：FLAME 表面内 alpha 要接近实心（防"半透明、透出背面"）
     mask_weight: float = 0.0
-    # mask 外 alpha 压到 0：mask 只决定"哪里要和 GT 比"，不决定"哪里可以画"。
-    # 不压的话，网格外没人管，高斯会飘出去（训练完看起来像一圈雾）。
+    # mask 外 alpha 压到 0（额外项）。一般不需要：alpha 项默认就是**全图**
+    # 对齐 GT 前景，已经能压住网格外的高斯；只有在特殊配方里才单独加。
     mask_out: float = 0.0
+    # alpha 项是否全图监督（不看 loss_mask）。mask 只该收窄光度项：
+    # 一旦 alpha 也被关进 mask，网格外的高斯就拿不到任何梯度、永远飘着。
+    alpha_global: bool = True
     lpips_from: int = 20_000
     _lpips_model: object | None = field(default=None, repr=False)
 
@@ -183,7 +186,10 @@ class Objective:
 
         if self.alpha > 0 and alpha is not None and target_alpha is not None:
             ta = target_alpha.to(alpha.dtype)
-            v = weighted_l1(alpha, ta, m, self.mask_weight, sample_weight)
+            if self.alpha_global:
+                v = weighted_l1(alpha, ta, None, 0.0, sample_weight)
+            else:
+                v = weighted_l1(alpha, ta, m, self.mask_weight, sample_weight)
             total = total + self.alpha * v
             parts["alpha"] = float(v.detach())
 

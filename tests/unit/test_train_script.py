@@ -137,8 +137,8 @@ def test_promote_copies_model_structure_and_report(tmp_path) -> None:
     assert (target / "report.json").is_file()
 
 
-def test_promote_refuses_to_overwrite_without_force(tmp_path) -> None:
-    """覆盖已有模型是破坏性操作，必须显式 --force。"""
+def test_promote_overwrites_existing_model(tmp_path) -> None:
+    """同名版本直接覆盖：训练产物就落在 models/<对象>/<版本>，没有 promote 流程。"""
     m = _load()
     src = tmp_path / "model.ply"
     src.write_bytes(b"x")
@@ -147,12 +147,9 @@ def test_promote_refuses_to_overwrite_without_force(tmp_path) -> None:
     target = tmp_path / "models" / "s" / "w"
     promote_model(source_ply=src, structure_config=cfg, report=None, target=target)
 
-    with pytest.raises(FileExistsError, match="force"):
-        promote_model(source_ply=src, structure_config=cfg, report=None,
-                        target=target)
-    # 加了 force 就可以
-    promote_model(source_ply=src, structure_config=cfg, report=None,
-                    target=target, force=True)
+    src.write_bytes(b"y")
+    promote_model(source_ply=src, structure_config=cfg, report=None, target=target)
+    assert (target / "model.ply").read_bytes() == b"y"
 
 
 def test_promote_reports_missing_source(tmp_path) -> None:

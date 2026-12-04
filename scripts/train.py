@@ -154,14 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  训练集 : {len(train_src)} 帧    验证集 : {len(val_src)} 帧"
           f"（末尾 {test_ratio:.0%}）")
     target_dir = models_dir / subject / target_name
-    if not args.dry_run and target_dir.exists() and not args.force:
-        raise SystemExit(
-            f"[error] 模型版本已存在：{target_dir}\n"
-            "         覆盖会替换旧模型；确认请加 --force，或换个 --promote-name")
-    if not args.dry_run and out_dir.exists() and args.force:
+    # 训练结果直接落在 models/<对象>/<版本>，同名版本直接覆盖（没有 promote 流程）
+    if not args.dry_run and out_dir.exists():
         if out_dir.resolve() in Path(model_cfg).resolve().parents:
             raise SystemExit(
-                f"[error] --force 会删除结构配置所在目录：{model_cfg}\n"
+                f"[error] 产物目录会删除结构配置：{model_cfg}\n"
                 "         请先把 config 移出产物目录")
         shutil.rmtree(out_dir)
 
@@ -346,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                 image=image.unsqueeze(0), mask=mask,
                 indices=torch.tensor([base_idx], dtype=torch.long),
                 K=K_data.unsqueeze(0), w2c=view.unsqueeze(0),
-                surface=surf))
+                surface=surf, alpha_target=surf))
         with _np.load(data_dir / "surface_masks.npz") as d:
             surface_masks = {int(k): torch.from_numpy(d[k].copy()).bool()
                               for k in d.files}
@@ -799,11 +796,11 @@ def main(argv: list[str] | None = None) -> int:
     report_path, _ = write_report(out_dir=out_dir, meta=meta, report=report,
                                   val_hook=val_hook, timing=timing)
 
-    name = args.promote_name or work
+    name = work
     try:
         promote_run(out_dir=out_dir, report_path=report_path,
                     target=models_dir / subject / name, subject=subject,
-                    name=name, structure_config=model_cfg, force=args.force,
+                    name=name, structure_config=model_cfg,
                     extra_files=(write_mask_record(out_dir, mask_spec,
                                                    dataset=subject),))
     except (FileExistsError, FileNotFoundError) as e:

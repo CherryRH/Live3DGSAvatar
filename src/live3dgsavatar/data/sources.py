@@ -75,6 +75,10 @@ class Batch:
     bg: torch.Tensor | None = None
     #: 逐帧 FLAME surface mask（修复帧混合训练用）
     surface: torch.Tensor | None = None
+    #: 逐帧 alpha 目标 `[B,1,H,W]`；None = 用 `mask`（GT 前景）。
+    #: 修复图是**抠图**，颈部常被切掉，直接拿它的 alpha 当目标会把
+    #: 表面上的颈/下巴学成透明 —— 大角度空洞就是这么来的。
+    alpha_target: torch.Tensor | None = None
     #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`（区域损失/指标）
     regions: object | None = None
     #: alpha 目标专用的羽化权重（交界处淡出）；None = 与 `regions` 相同

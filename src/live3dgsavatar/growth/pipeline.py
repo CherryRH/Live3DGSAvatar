@@ -137,10 +137,7 @@ def run(args, cfg) -> int:
         raise SystemExit("[error] 训练需要 GPU。")
 
     target_dir = Path(train.models_dir) / train.subject / train.target_name
-    if not args.dry_run and target_dir.exists() and not args.force:
-        raise SystemExit(f"[error] 模型版本已存在：{target_dir}\n"
-                         "         覆盖请加 --force，或换个 --promote-name")
-    if not args.dry_run and train.out_dir.exists() and args.force:
+    if not args.dry_run and train.out_dir.exists():
         shutil.rmtree(train.out_dir)
 
     # ---------------------------------------------------------- 场景 --
@@ -359,12 +356,12 @@ def run(args, cfg) -> int:
     report_path, _ = write_report(out_dir=train.out_dir, meta=meta,
                                  report=report, val_hook=ckpt.val_hook,
                                  timing=ckpt.timing)
-    name = args.promote_name or train.work
+    name = train.work
     try:
         promote_run(out_dir=train.out_dir, report_path=report_path,
                     target=Path(train.models_dir) / train.subject / name,
                     subject=train.subject, name=name,
-                    structure_config=train.model_cfg, force=args.force)
+                    structure_config=train.model_cfg)
     except (FileExistsError, FileNotFoundError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

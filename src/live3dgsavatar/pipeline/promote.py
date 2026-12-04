@@ -110,7 +110,7 @@ def write_report(*, out_dir: Path, meta: RunMeta, report, val_hook,
 
 def promote_run(*, out_dir: Path, report_path: Path, target: Path,
                 subject: str, name: str, structure_config: Path,
-                force: bool = False, extra_files=()) -> Path:
+                extra_files=()) -> Path:
     """把 best（没有就用 final）装进 `models/`，并清掉产物目录里的重复副本。
 
     最终模型只保留在 `models/`；`output/train` 只留 checkpoint 与报告。
@@ -126,7 +126,7 @@ def promote_run(*, out_dir: Path, report_path: Path, target: Path,
     src = best_ply if best_ply.is_file() else final_ply
     print(f"  装入来源：{src.name}")
     promote_model(source_ply=src, structure_config=structure_config,
-                  report=report_path, target=target, force=force)
+                  report=report_path, target=target)
     # 复合拓扑的模型目录必须带 `static_mesh.npz`，否则载入时面表对不上。
     # （`promote_model` 是三条路线共用的，只管 ply/config/report 三样。）
     for extra in extra_files:

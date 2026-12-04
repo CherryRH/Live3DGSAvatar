@@ -20,6 +20,9 @@ densify:
 
 # 修复图生成（scripts/make_repairs.py 读取）；只有 avatar 用得到
 repair:
+  # 基帧（--base-frame auto）：头姿正 **且表情中性**。只按 |yaw|+|pitch| 会选到
+  # 眯眼/张嘴的正脸帧，表情会被带进修复图和 showcase；0 = 退回只看头姿。
+  base_expression_weight: 1.0
   # 角度：从训练段各方向的 auto_quantile 起，步长 step，最多外推
   # auto_quantile+auto_extrapolate；yaw_only 只做 yaw 扇
   auto_quantile: 90

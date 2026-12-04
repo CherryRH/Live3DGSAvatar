@@ -106,15 +106,11 @@ def run(args, cfg) -> int:
         print(f"  区域   : {Path(train.regions.path).name}  过渡带 "
               f"{region_masks.band_px:g}px  有效帧 {region_masks.valid_ratio:.0%}")
 
-    target_dir = train.models_dir / train.subject / train.target_name
-    if not args.dry_run and target_dir.exists() and not args.force:
-        raise SystemExit(
-            f"[error] 模型版本已存在：{target_dir}\n"
-            "         覆盖会替换旧模型；确认请加 --force，或换个 --promote-name")
-    if not args.dry_run and train.out_dir.exists() and args.force:
+    # 训练结果直接落到 models/<对象>/<版本>（同名覆盖，没有 promote 流程）
+    if not args.dry_run and train.out_dir.exists():
         if train.out_dir.resolve() in Path(train.model_cfg).resolve().parents:
             raise SystemExit(
-                f"[error] --force 会删除结构配置所在目录：{train.model_cfg}\n"
+                f"[error] 产物目录会删除结构配置：{train.model_cfg}\n"
                 "         请先把 config 移出产物目录")
         shutil.rmtree(train.out_dir)
 
@@ -375,14 +371,14 @@ def run(args, cfg) -> int:
     report_path, _ = write_report(out_dir=train.out_dir, meta=meta,
                                  report=report, val_hook=ckpt.val_hook,
                                  timing=ckpt.timing)
-    name = args.promote_name or train.work
+    name = train.work
     try:
         promote_run(out_dir=train.out_dir, report_path=report_path,
                     target=train.models_dir / train.subject / name,
                     subject=train.subject, name=name,
-                    structure_config=model_cfg, force=args.force,
+                    structure_config=model_cfg,
                     extra_files=(static_path,))
-    except (FileExistsError, FileNotFoundError) as exc:
+    except FileNotFoundError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     return 0

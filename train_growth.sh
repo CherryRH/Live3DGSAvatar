@@ -60,7 +60,6 @@ info "生长：$INIT_DIR → models/$SUBJECT/$WORK（$ITER 步）"
 ARGS=(--subject "$SUBJECT" --work-name "$WORK"
       --init-ply "$INIT_DIR/model.ply"
       --model-config "$INIT_DIR/config.yaml"
-      --promote-name "$WORK"
       --iterations "$ITER"
       --regions)
 (( FORCE )) && ARGS+=(--force)

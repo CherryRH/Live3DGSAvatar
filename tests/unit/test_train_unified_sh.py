@@ -76,4 +76,6 @@ def test_script_merges_into_dedicated_init_work() -> None:
     """合并产物单独放 `<work>_init`，不被续训覆盖，A/B 时可回看。"""
     body = SCRIPT.read_text(encoding="utf-8")
     assert "RECIPE_INIT_SUFFIX" in body
-    assert "--promote-name" in body
+    # 续训结果直接落在 <work>（同名覆盖），init 单独保留；不再有 promote 名字
+    assert '--work-name "$WORK"' in body
+    assert "--promote-name" not in body

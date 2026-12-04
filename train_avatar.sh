@@ -142,11 +142,13 @@ from live3dgsavatar.data.pose import frontal_index
 data = sys.argv[1]
 cfg = yaml.safe_load(open("configs/train.yaml", encoding="utf-8"))
 ratio = float(cfg["train"]["pipeline"].get("test_ratio", 0.3))
+avatar_cfg = yaml.safe_load(open("configs/train_avatar.yaml", encoding="utf-8")) or {}
+expr_w = float((avatar_cfg.get("repair") or {}).get("base_expression_weight", 1.0))
 with np.load(f"{data}/render_inputs.npz", allow_pickle=True) as d:
     w = np.asarray(d["blend_weight"], np.float32)
 n = len(w)
 held = max(1, int(round(n * ratio)))
-print(frontal_index(w, n - held))
+print(frontal_index(w, n - held, expression_weight=expr_w))
 INNER
 )"
     manifest="$DATA/repair/manifest.json"

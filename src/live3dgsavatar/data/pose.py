@@ -50,20 +50,61 @@ def head_pitch(blend_weight) -> np.ndarray:
     return np.degrees(np.arcsin(np.clip(R[..., 2, 1], -1.0, 1.0)))
 
 
-def frontal_index(blend_weight, limit: int | None = None) -> int:
-    """返回头姿最接近正脸的帧下标（``|yaw| + |pitch|`` 最小）。
+#: 表情段（blendshape 系数）在 blend_weight 里的切片
+EXPR_SLICE = slice(0, 100)
+#: 下颌 rot6d
+JAW_SLICE = slice(106, 112)
 
-    只按 ``|yaw|`` 选会挑到"yaw=0 但仰头/低头 20°+"的帧；基帧会把这套
-    pitch 带进修复图、showcase 和大角度指标。这里把两个欧拉角等权相加，
-    保证选中的是同时接近 0 的帧。
+
+def expression_strength(blend_weight) -> np.ndarray:
+    """``[N]`` 每帧表情偏离"这段数据的中性"的程度（0 = 最接近中性）。
+
+    为什么不能只看头姿：正脸帧里眯眼、皱眉、张嘴都很常见，选到了就会把
+    这个表情带进修复图、showcase 和大角度指标（实测修复图基帧选到过眯眼帧）。
+    这里对表情系数做**逐维 z-score** 再取均方根：常开的表情维（这一段里一直
+    存在）权重被压掉，真正"这一帧才有的表情"才会放大；下颌 rot6d 相对单位阵
+    的偏离也计入（张嘴不会被表情系数完全覆盖）。
 
     Args:
-        blend_weight: ``[N, >=106]`` 驱动参数
+        blend_weight: ``[N, >=112]`` 驱动参数
+    """
+    w = np.asarray(blend_weight, dtype=np.float64)
+    if w.ndim != 2 or w.shape[1] < JAW_SLICE.stop:
+        raise ValueError(f"blend_weight 应为 [N,>=112]，实际 {w.shape}")
+    exp = w[:, EXPR_SLICE]
+    scale = exp.std(axis=0)
+    scale = np.where(scale > 1e-6, scale, 1.0)
+    z = np.sqrt(((exp / scale) ** 2).mean(axis=1))
+    # 下颌：rot6d 与单位阵（前两行 = [1,0,0],[0,1,0]）的距离
+    d6 = w[:, JAW_SLICE]
+    jaw = np.linalg.norm(d6 - np.array([1, 0, 0, 0, 1, 0]), axis=1)
+    jaw = jaw / max(float(np.median(jaw[jaw > 1e-6])) if np.any(jaw > 1e-6) else 1.0, 1e-6)
+    return np.sqrt(z ** 2 + jaw ** 2)
+
+
+def frontal_index(blend_weight, limit: int | None = None, *,
+                  expression_weight: float = 1.0) -> int:
+    """返回"最适合当基帧"的帧下标：头姿正 + 表情中性。
+
+    只按 ``|yaw|`` 选会挑到"yaw=0 但仰头/低头 20°+"的帧；只加 pitch 又会
+    挑到眯眼/张嘴的正脸帧。所以评分是
+
+        ``|yaw| + |pitch| + 10·w·expression_strength``
+
+    （`expression_weight` 以"1σ 表情 ≈ 10° 头姿"折算）；`expression_weight=0`
+    退回旧口径。
+
+    Args:
+        blend_weight: ``[N, >=112]`` 驱动参数
         limit: 只在前 ``limit`` 帧里找；``None`` 表示全部
+        expression_weight: 表情项的权重（0 = 只看头姿）
     """
     yaw = np.abs(head_yaw(blend_weight))
     pitch = np.abs(head_pitch(blend_weight))
     score = yaw + pitch
+    if expression_weight and float(expression_weight) > 0:
+        score = score + 10.0 * float(expression_weight) * expression_strength(
+            blend_weight)
     if limit is not None:
         score = score[:max(1, int(limit))]
     if score.size == 0:

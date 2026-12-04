@@ -80,9 +80,15 @@ class MixedHardSource:
         rb.w2c = self.w2c_data.unsqueeze(0).repeat(n_real, 1, 1)
         rb.surface = torch.stack(
             [self.surface_masks[int(i)] for i in rb.indices]).unsqueeze(1)
+        if getattr(rb, "alpha_target", None) is None:
+            rb.alpha_target = rb.mask
         picks = [torch.randint(0, len(self.repair), (1,)).item()
                  for _ in range(n_rep)]
         reps = [self.repair[i] for i in picks]
+        # 修复帧的 alpha 目标 = 头转后的 FLAME 表面（抠图会切掉颈部，
+        # 直接拿它的 alpha 当目标会把颈/下巴学成透明）；缺省则退回 GT 前景。
+        have_alpha = all(getattr(r, "alpha_target", None) is not None
+                         for r in reps)
 
         def cat(name):
             vals = [getattr(rb, name)] + [getattr(r, name) for r in reps]
@@ -98,7 +104,9 @@ class MixedHardSource:
             mesh=cat("mesh"), blend_weight=cat("blend_weight"),
             image=cat("image"), mask=cat("mask"),
             indices=cat("indices"), K=cat("K"), w2c=cat("w2c"),
-            surface=cat("surface"), weight=weight)
+            surface=cat("surface"),
+            alpha_target=(cat("alpha_target") if have_alpha else None),
+            weight=weight)
 
     def __len__(self):
         return len(self.real)

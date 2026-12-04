@@ -140,8 +140,9 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
 
     p.add_argument("--lr-scale", type=float, default=1.0,
                    help="所有参数组学习率乘该系数（warm start 微调用，默认 1）")
-    p.add_argument("--force", action="store_true",
-                   help="覆盖已存在的产物目录/模型版本（默认拒绝）")
+    # 训练结果**总是**写到 models/<对象>/<work-name>（覆盖同名版本），
+    # 不再有"先占位再 force"的流程；--force 仅为老脚本兼容保留，无实际作用。
+    p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--nv-every", type=int, default=None,
                    help="每 N 步做一次新视角几何监督；0 关闭（默认取配置）")
     p.add_argument("--nv-hole-weight", type=float, default=None,
@@ -178,7 +179,7 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="关闭新视角 spill（原版无几何监督基线）")
     p.add_argument("--output-dir", type=Path, default=None)
     p.add_argument("--promote-name", default=None,
-                   help="装进 models/ 时用的名字（默认与 --work-name 相同）")
+                   help=argparse.SUPPRESS)   # 旧名字：已等价于 --work-name
     p.add_argument("--dry-run", action="store_true",
                    help="不需要 GPU：检查数据与配置，打印将要做的事")
     return p

@@ -129,18 +129,16 @@ RGBAvatar 的 NeRSemble 配置本来就是 `num_basis_in: 100`。
 同一套区域掩码可以训练**两个独立模型**：头层（FLAME）和躯干层（静态模板）。
 每层只监督自己的区域，合成时再接起来。
 
+⚠️ **这条路线已冻结**：`--layer torso` 训练入口已移除，独立躯干层只剩历史
+产物（`models/<对象>/torso_regions`），用于合并/统一模型的输入。新的"头 +
+上半身"训练走 `scripts/train_unified.py`（见 `docs/UNIFIED.md`）或生长路线
+（`docs/GROWTH.md`）。躯干模板本身仍可重建：
+
 ```bash
-# 1) 躯干模板（现有参数网格）+ 训练资产（柱面 UV）
-python scripts/build_torso.py --subject user1
-python scripts/prepare_torso_asset.py --subject user1
+python scripts/build_torso.py --subject user1          # 读 configs/torso.yaml
+python scripts/prepare_torso_asset.py --subject user1  # 柱面 UV 资产
 
-# 2) 两个模型（都用区域掩码）
-python scripts/train.py --subject user1 --work-name head_regions \
-    --layer head --regions --iterations 6000 --model-config configs/model_rgb.yaml
-python scripts/train.py --subject user1 --work-name torso_regions \
-    --layer torso --regions --iterations 12000 --model-config configs/model_torso.yaml
-
-# 3) 合成评测（分区 PSNR + 对比图 + 头转 showcase）
+# 合成评测（历史产物 + 头层模型）
 python scripts/eval_layered.py --subject user1 \
     --head-work head_regions --torso-work torso_regions \
     --frames 100 --yaws "0,20,40" --head-coverage
