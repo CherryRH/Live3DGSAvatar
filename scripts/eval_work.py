@@ -121,8 +121,17 @@ def main(argv=None) -> int:
             f"先跑 python scripts/make_masks.py --data-dir {data_dir}")
     print(f"  mask    : {spec.describe()}")
 
-    masks = RegionMasks.load(args.region_masks
-                             or (data_dir / "region_masks.npz"))
+    # 区域掩码是可选的：只有带肩数据才生成（make_region_masks）。没有就只报
+    # 整体/分区为空的版本，不要让整次评测失败。
+    region_path = (Path(args.region_masks).expanduser() if args.region_masks
+                   else data_dir / "region_masks.npz")
+    masks = None
+    if region_path.is_file():
+        masks = RegionMasks.load(region_path)
+    else:
+        print(f"  [warn] 没有 {region_path.name}，只报整体指标"
+              f"（带肩数据可先跑 python scripts/make_region_masks.py --subject "
+              f"{args.subject}）")
     images: dict[int, np.ndarray] = {}
     gt: dict[int, tuple] = {}
     for start in range(0, len(ids), args.batch_size):
@@ -147,7 +156,8 @@ def main(argv=None) -> int:
                           mask)
 
     quality = summarize_quality(images, gt)
-    quality["regions"] = summarize_regions(images, gt, masks)
+    quality["regions"] = (summarize_regions(images, gt, masks)
+                          if masks is not None else {})
     if args.lpips_frames > 0:
         picked = sorted(images)[:: max(1, len(images) // args.lpips_frames)]
         scores = [lpips_score(images[i], gt[i][0], gt[i][1])

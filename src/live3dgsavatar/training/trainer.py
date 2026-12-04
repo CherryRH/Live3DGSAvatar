@@ -285,7 +285,8 @@ class Trainer:
                            ("surface_bg", "surface_bg_loss"),
                            ("domain_head", "domain_head_loss"),
                            ("domain_torso", "domain_torso_loss"),
-                           ("neck_spill", "neck_spill_loss")):
+                           ("neck_spill", "neck_spill_loss"),
+                           ("mask_out", "mask_out_loss")):
             value = getattr(out, attr, None)
             if callable(value):
                 extras[name] = value()

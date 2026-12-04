@@ -248,9 +248,21 @@ python scripts/make_masks.py --data-dir datasets/user1 --regions --force
 解析出的 `MaskSpec` 写进 `models/<对象>/<版本>/mask.json`，**验证、
 `eval_work.py`、`render_test.py` 都读这一份**，不再各写一套默认值。
 
-`outside_alpha` 是配套项：mask 决定"哪里和 GT 比"，不决定"哪里可以画"。
-网格外没人管时高斯会飘出去，训练完是一圈雾；`outside_alpha` 把 mask 外的
-alpha 压到 0，几何只能留在网格附近。
+`outside_alpha` 是配套项，不是可选项：mask 决定"哪里和 GT 比"，不决定
+"哪里可以画"。mask 一开，`mask_weight` 归零、alpha 也只用 mask 内的目标，
+**网格外就再没有任何一项在管**。唯一还能碰到那里的 `nv_spill` 只管新视角
+轮廓外 12 px 的一条带，管不住已经飘远的那些。
+
+实测（biden，从同一个收敛模型再训 300 步）：
+
+| 配置 | 网格外高斯占比 | 它们的 opacity 中位 | 它们的偏移中位 |
+|---|---:|---:|---:|
+| `outside_alpha 0` | 4.0% | 0.95（看得见） | 28.9 mm（越飘越远） |
+| `outside_alpha 0.1` | 1.3% | 0.001（等于消失） | 21.0 mm |
+
+没有 mask 的时候不需要这一项：背景也在损失里（`mask_weight=1`），黑底 L1 和
+alpha 会把每一个飘出去的高斯按回 0。所以"开 mask 就必须同时压 mask 外 alpha"，
+这两件事是一套。
 
 ```bash
 # 换口径只是实验参数，不用改代码
