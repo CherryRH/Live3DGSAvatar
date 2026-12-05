@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["TrainSettings", "RegionsSettings", "build_settings",
-           "resolve_structure_config", "snapshot_structure_config"]
+           "resolve_structure_config", "snapshot_structure_config",
+           "load_recipe", "apply_recipe"]
 
 #: 仓库根（`src/live3dgsavatar/pipeline/settings.py` 上溯 3 层）
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -206,6 +207,41 @@ def _pick(args, name: str, cfg, key: str, default, cast):
         value = cfg.get(key, default)
     return cast(value)
 
+
+
+
+#: 配方 YAML 的顶层键 → 训练配置点路径。`configs/train_<recipe>.yaml`
+#: 是参数唯一来源；配方里的 `geometry` 整块直接覆盖 `train.pipeline.geometry`。
+_RECIPE_TO_CFG = {
+    "stage": "train.pipeline.stage",
+    "ssim_weight": "train.pipeline.ssim_weight",
+    "lpips_weight": "train.pipeline.lpips_weight",
+    "lpips_from": "train.pipeline.lpips_from",
+    "alpha_weight": "train.pipeline.alpha_weight",
+    "spill_weight": "train.pipeline.novel_view.spill_weight",
+}
+
+
+def load_recipe(name: str) -> dict:
+    """读取 `configs/train_<name>.yaml`；入口只传 recipe 名，不传具体参数。"""
+    import yaml
+
+    path = REPO_ROOT / "configs" / f"train_{name}.yaml"
+    if not path.is_file():
+        raise SystemExit(f"[error] 找不到训练配方：{path}")
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise SystemExit(f"[error] 配方必须是 mapping：{path}")
+    return raw
+
+
+def apply_recipe(cfg, recipe: dict) -> None:
+    """把配方 YAML 合并进 cfg；CLI 仍可覆盖具体项。"""
+    for key, path in _RECIPE_TO_CFG.items():
+        if key in recipe and recipe[key] is not None:
+            cfg.set(path, recipe[key])
+    if isinstance(recipe.get("geometry"), dict):
+        cfg.set("train.pipeline.geometry", recipe["geometry"])
 
 def build_settings(args, cfg) -> TrainSettings:
     """把 Namespace + Config 解析成 `TrainSettings`。

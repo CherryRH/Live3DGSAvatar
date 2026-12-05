@@ -9,6 +9,8 @@ import pytest
 
 from live3dgsavatar.config import Config
 from live3dgsavatar.pipeline import build_settings
+from live3dgsavatar.pipeline.settings import apply_recipe, load_recipe
+from live3dgsavatar.training.geometry_reg import GeometrySpec
 from live3dgsavatar.pipeline.settings import REPO_ROOT
 
 
@@ -194,6 +196,12 @@ def test_mixed_source_splits_real_and_repair() -> None:
     assert batch.K.shape[0] == n and batch.w2c.shape[0] == n
     assert batch.surface is not None and batch.surface.shape[0] == n
     assert list(batch.indices[-2:]) == [0, 0]        # 两个修复帧
+    # 修复帧参与 alpha，且目标是 surface∪matte（这里两者都是全 1/全 0）
+    assert bool(batch.is_repair[-2:].all()) and not bool(batch.is_repair[:-2].any())
+    assert torch.allclose(batch.alpha_weight[-2:], torch.ones(2))
+    assert torch.allclose(batch.alpha_weight[:-2], torch.ones(n - 2))
+    assert batch.alpha_target is not None
+    assert float(batch.alpha_target[-1].min()) > 0.99
 
 
 def test_mixed_source_ratio_schedule_decays_without_zero() -> None:
@@ -258,3 +266,20 @@ def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
     """躯干层整套（layer=torso / --torso-asset）已从纯头入口移除。"""
     s = build_settings(_args(), _cfg(tmp_path))
     assert not hasattr(s, "torso_asset")
+
+
+def test_base_recipe_is_single_source_for_uv_geometry(tmp_path) -> None:
+    recipe = load_recipe("base")
+    cfg = _cfg(tmp_path)
+    apply_recipe(cfg, recipe)
+    s = build_settings(_args(), cfg)
+    assert s.ssim_weight == pytest.approx(0.1)
+    assert s.alpha_weight == pytest.approx(0.2)
+    assert s.nv_spill == pytest.approx(0.05)
+    spec = GeometrySpec.from_config(cfg)
+    assert spec.active
+    assert spec.skin_offset_mm == pytest.approx(12.0)
+    assert spec.offset_smooth == pytest.approx(0.0001)
+    assert spec.uv_diffuse == pytest.approx(1.0)
+    assert spec.uv_diffuse_residual is True
+    assert spec.visibility_frames == 96

@@ -75,13 +75,16 @@ class Batch:
     bg: torch.Tensor | None = None
     #: 逐帧 FLAME surface mask（修复帧混合训练用）
     surface: torch.Tensor | None = None
-    #: 逐帧 alpha 目标 `[B,1,H,W]`；None = 用 `mask`（GT 前景）。
-    #: 修复图是**抠图**，颈部常被切掉，直接拿它的 alpha 当目标会把
-    #: 表面上的颈/下巴学成透明 —— 大角度空洞就是这么来的。
+    #: 逐帧 alpha 目标 `[B,1,H,W]`；None = 用 `loss_mask`（mask 内 1、外 0）。
+    #: 修复帧的目标是它的光度 mask（`surface ∩ 修复图 alpha`：key matte
+    #: 或几何有效区），不再用整张 surface（表面内没画到的地方没有颜色监督）。
     alpha_target: torch.Tensor | None = None
-    #: 逐样本 alpha 监督权重 `[B]`；None = 全 1。修复图是抠图，颈部被切，
-    #: 它的"背景"不能当 alpha 证据，所以修复样本给 0，alpha 只由真实帧监督。
+    #: 逐样本 alpha 监督权重 `[B]`；None = 全 1。修复帧默认也给 1：
+    #: 目标是它的光度 mask（surface ∩ 修复图 alpha），不再是整张表面。
     alpha_weight: torch.Tensor | None = None
+    #: 逐样本"这是修复帧吗" `[B]`。保留给诊断/后续策略用；
+    #: 当前 alpha 目标已统一为各样本的 loss_mask。
+    is_repair: torch.Tensor | None = None
     #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`（区域损失/指标）
     regions: object | None = None
     #: alpha 目标专用的羽化权重（交界处淡出）；None = 与 `regions` 相同

@@ -18,6 +18,8 @@
 
 `scripts/train.py` 只是薄壳：命令行、环境变量、YAML、兜底的优先级解析全部在
 `live3dgsavatar/pipeline/settings.py`，产出不可变的 `TrainSettings`。
+`--recipe <name>` 会在解析前合并 `configs/train_<name>.yaml`；`train_base.sh`
+只传这个选择器，不重复写任何具体参数。
 脚本里**不再出现** `args.X if args.X is not None else cfg.get(...)` 这种副本，
 默认值只在 `configs/*.yaml` 与本文件注释里各出现一次。
 
@@ -92,6 +94,21 @@ res  = forward_avatar(avatar, rasterizer, mesh, weight, camera, bg,
 `objectives.Objective` 把 L1/SSIM/LPIPS 与 mask 权重组合成单次前向损失。
 LPIPS 可延迟开启；`ssim_weight` / `lpips_weight` 相对 L1。
 
+### 3.1 通用几何正则（当前 base 启用）
+
+`training/geometry_reg.py` 是通用 UV 邻域正则，默认全关；当前只在
+`configs/train_base.yaml` 里启用：
+
+| 项 | base 值 | 作用 |
+|---|---:|---|
+| `skin_offset_mm` + `offset_smooth` | `12` / `1e-4` | 只对 FLAME 表面附近的 offset 做 UV 平滑 |
+| `uv_diffuse` | `1.0` | 已观测边界的颜色扩散到未观测 texel；含 `color_b`，只更新与已观测集连通的未观测分量 |
+| `visibility_frames` | `96` | 可见性统计帧数 |
+| `color_sigma/color_smooth/unseen_color/normal_smooth/scale_smooth/basis_*/normal_align/scale_soft/basis_l2` | `0` | 保留的通用项，base 暂不启用 |
+
+`train_base.sh` 只传 `--recipe base`，参数全部来自 `configs/train_base.yaml`；
+`uv_diffuse` 在渲染前原地更新，不进入 autograd，训练结束打印扩散次数与更新 texel 数。
+
 ## 4. 参数计划
 
 `ParameterPlan` 为每个参数组配置"初始/最终学习率、延迟启动步、是否启用"：
@@ -107,6 +124,10 @@ LPIPS 可延迟开启；`ssim_weight` / `lpips_weight` 相对 L1。
 ```bash
 bash train_base.sh --subject <对象> --work-name <版本>
 ```
+
+base = rgb + `nv_spill 0.05` + `alpha 0.2` + 上面的 UV 正则；rgb 仍是不带
+spill/alpha/UV 的参照。`train_base.sh` 只传 `--recipe base`，具体值全部来自
+`configs/train_base.yaml`。
 
 1. `load_scene` + `ManifestSource` 取训练/留出帧（留出集统一为末尾 30%）；
 2. `ParameterPlan.rgba_avatar_defaults` + `Objective`；
@@ -126,15 +147,17 @@ bash train_base.sh --subject <对象> --work-name <版本>
 2. **训练**（`--stage base`）：真实帧 + 修复图按 `--repair-per-batch` 混批；
    `repair_schedule: ratio` 时按**训练步数预算**退火——前 50% 步用 2 张/批，
    之后 1 张/批（`t = 已执行批数 / 步数上限`，与早停无关）；
+   修复帧 alpha 权重 `repair_alpha_weight` 默认 1.0（目标=几何有效区）；
    LPIPS 默认**不**进损失，需要时加 `--lpips`
    （用于单独的 `avatar_lpips` 对照）；
    L1 + SSIM +（默认）第 `lpips_from` 步起的 LPIPS；`nv_spill` 抑制轮廓外
-   半透明薄雾，`alpha` 向 GT 前景 mask 回归。
+   半透明薄雾，`alpha` 在 mask 内回归 1、mask 外回归 0（修复帧的目标是
+   `surface ∩ base 渲染 alpha`，见 §8.7）。
 3. **加密（可选）**：`--densify` 打开残差驱动 split/prune（每 `every` 步，
    每次最多 `count` 个），默认关。
 
-`alpha` 0.2 与 `nv_spill` 0.05 是**轮廓干净度**的主要来源：前者让 alpha 贴近
-GT 前景，后者把 FLAME 表面外的半透明薄雾压掉；对应指标 `quality.haze`
+`alpha` 0.2 与 `nv_spill` 0.05 是**轮廓干净度**的主要来源：前者让 alpha 在
+mask 内贴近 1、mask 外贴近 0，后者把 FLAME 表面外的半透明薄雾压掉；对应指标 `quality.haze`
 （定义见 `EVALUATION.md`）。
 
 遗留的 `--stage hard_surface`（含 `training/geometry.py` 的几何项）保留为可选
@@ -145,6 +168,7 @@ GT 前景，后者把 FLAME 表面外的半透明薄雾压掉；对应指标 `qu
 bash train_avatar.sh --subject <对象>            # 默认不加密
 bash train_avatar.sh --subject <对象> --densify  # 挂上加密
 bash train_avatar.sh --subject <对象> --no-lpips # 快速实验
+bash train_avatar.sh --subject <对象> --base base_uv  # 指定修复图来源模型
 ```
 
 依赖：修复图由 **base** 模型生成（缺省自动生成）；缺 `surface_masks.npz`
@@ -152,11 +176,14 @@ bash train_avatar.sh --subject <对象> --no-lpips # 快速实验
 
 ## 8. 修复图（`scripts/make_repairs.py`）
 
-`train_avatar.sh` 需要 `datasets/<对象>/repair/repairs/`。修复图由 **base 模型
+`train_avatar.sh` 需要 `datasets/<对象>/repair/repairs/`。修复图默认来自
+`models/<对象>/base`，可用 `--base <版本>` 改用同对象的其它模型。修复图由 **base 模型
 按目标头姿渲染 → SyncFix 修复 → 背景色键控抠图** 生成，只生成一次、训练时按
-batch 比例混入。基帧 `auto` 取训练段里 **`|yaw| + |pitch|` 最小**的帧，不能只看
+batch 比例混入。基帧 `auto` 取训练段里**头姿正、表情中性**的帧
+（`|yaw| + |pitch|` + `base_expression_weight × 表情强度`），不能只看
 yaw：user1 的 00845 帧 yaw=0 但 pitch=-23.8°，整批修复图都会带仰头。基帧规则
-或数据集变化后，`train_avatar.sh` 会按 manifest 的 `base_frame` 自动重生成：
+或数据集变化后，`train_avatar.sh` 会按 manifest 的 `base_frame` 自动重生成；
+manifest 还记录 base 模型的 `mtime/size`，**重训 base 后旧修复图也会自动作废**：
 
 ```bash
 # 角度与所有调参项都来自 configs/train.yaml 的 train.pipeline.repair
@@ -172,18 +199,22 @@ python scripts/make_repairs.py --subject <对象> --work-name base \
 
 `--repair-root` 会一并写出 `views/ refs/ masks/ repairs/ manifest.json`。
 
-**背景键控代替 matting**：修复图渲染在已知灰底上，`repair.mask: key`（默认）
-用"与背景色的通道差"抠图，再把边界 10px 内接近背景色的像素削掉、边界像素用
-最近内部颜色替换。比 BiRefNet 稳：极端角度不会把头发判成背景。需要时可用
-`birefnet`/`auto`。
+**默认 `repair.mask: key`（轻量背景色键控）**：修复图渲染在已知灰底上，
+用"与背景色的最大通道差"得到 alpha，再填洞、只保留最大连通域、边界像素用
+最近内部颜色替换。**不再做 10px 边缘带和 `edge_shrink` 内缩**——这两项
+是针对特定 SyncFix 版本的经验技巧，换对象/换模型容易削掉发丝或颈部。
+`none`/`surface`（alpha = `surface ∩ base 渲染 alpha`）和 `birefnet`/`auto`
+保留作对照。
 
-**破洞即封顶（保守策略）**：修复按"从正脸往外"的角度顺序分批，每批做完
-matting 后，在 FLAME 可见头部区（`y<0.6H`）找"最大的一块没被 mask 覆盖"的
-连通域；超过 `repair.max_hole_px`（config，默认 3000 px）就判定为破洞，
+**破洞即封顶（保守策略）**：修复按"从正脸往外"的角度顺序分批。`mask: key`
+时每批做完 matting 后，在 FLAME 可见头部区（`y<0.6H`）找"最大的一块没被
+mask 覆盖"的连通域；超过 `repair.max_hole_px`（config，默认 3000 px）就判定为破洞，
 该角度及更远角度全部丢弃，不再修复。另一条同样机制的判据是
 `repair.max_invented_px`（config，默认 1000）：修复图在**渲染轮廓之外**凭空造出的
 像素数（SyncFix 幻觉，如 biden +70 起的"第二只耳朵"）。用"最大连通块"而不是比例：比例会被大片正常区域稀释，
-成片的缺口（比如头顶那一块）才是真正要拦的。
+成片的缺口（比如头顶那一块）才是真正要拦的。`repair.max_head_black`
+（默认 0=关）只作为可选的兜底：黑发对象的黑发会把"头部表面内纯黑像素"
+比例顶到 15% 以上，开了会把整侧正常修复图误判成黑洞，不建议默认开。
 SyncFix 路径从 `configs/local.yaml` 或 `--syncfix-*` 参数给。
 
 ## 8.5 区域化训练（`--regions`）
@@ -248,21 +279,26 @@ python scripts/make_masks.py --data-dir datasets/user1 --regions --force
 解析出的 `MaskSpec` 写进 `models/<对象>/<版本>/mask.json`，**验证、
 `eval_work.py`、`render_test.py` 都读这一份**，不再各写一套默认值。
 
-`outside_alpha` 是配套项，不是可选项：mask 决定"哪里和 GT 比"，不决定
-"哪里可以画"。mask 一开，`mask_weight` 归零、alpha 也只用 mask 内的目标，
-**网格外就再没有任何一项在管**。唯一还能碰到那里的 `nv_spill` 只管新视角
-轮廓外 12 px 的一条带，管不住已经飘远的那些。
+`outside_alpha` 是额外保险：mask 决定"哪里和 GT 比"，不决定"哪里可以画"。
+mask 一开，`mask_weight` 归零，所以 alpha 必须承担"网格外压透明"的职责。
+现在的做法是：
 
-实测（biden，从同一个收敛模型再训 300 步）：
+- 真实帧 alpha 目标 = `loss_mask`（mask 内=1、外=0）；
+- 修复帧 alpha 目标 = 它自己的 `loss_mask` = `surface ∩ 修复图 alpha`
+  （`key` 模式下是 matte；`none` 模式下是 `surface ∩ base 渲染 alpha`），
+  只算修复图真有内容的地方，排除灰底/未补到的颈部；
+- `outside_alpha` 0.1 对所有样本生效；目标和 loss_mask 同域，所以不会打架。
+
+实测（biden，从同一个收敛模型再训 300 步，真实帧口径）：
 
 | 配置 | 网格外高斯占比 | 它们的 opacity 中位 | 它们的偏移中位 |
 |---|---:|---:|---:|
 | `outside_alpha 0` | 4.0% | 0.95（看得见） | 28.9 mm（越飘越远） |
 | `outside_alpha 0.1` | 1.3% | 0.001（等于消失） | 21.0 mm |
 
-没有 mask 的时候不需要这一项：背景也在损失里（`mask_weight=1`），黑底 L1 和
-alpha 会把每一个飘出去的高斯按回 0。所以"开 mask 就必须同时压 mask 外 alpha"，
-这两件事是一套。
+没有 mask 的时候背景也在损失里（`mask_weight=1`），黑底 L1 和 alpha 会把
+每一个飘出去的高斯按回 0。开 mask 后颜色损失不再覆盖网格外，所以
+"alpha 目标与 mask 同域 + 真实帧 outside_alpha"是必须成套的。
 
 ```bash
 # 换口径只是实验参数，不用改代码

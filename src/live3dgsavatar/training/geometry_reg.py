@@ -1,0 +1,382 @@
+"""通用几何正则：UV 邻域平滑 + 未观测颜色扩散。
+
+默认全部关闭。当前只有 **base 配方** 在 `configs/train_base.yaml` 里打开
+`skin_offset_mm/offset_smooth/uv_diffuse`，其他项保持 0；rgb/avatar 不启用。
+参数只从 YAML 读取，训练入口不再显式传 `--geo-*`。
+
+- `skin_offset_mm`：只正则离 FLAME 表面近的高斯，避免把大体积头发/首饰钉住；
+- `color_sigma`：邻域颜色差越大，平滑权重越低，保护发际线/五官边界；
+- `color_smooth` / `unseen_color`：旧的后脑颜色平滑/均值先验，保留作对照；
+- `uv_diffuse`：显式把已观测边界的颜色沿 UV 图扩散到未观测 texel；
+- `offset_smooth` / `normal_smooth` / `scale_smooth`：近表面软平滑；
+- `basis_offset_smooth` / `basis_rotation_smooth`：pose 残差高频约束；
+- `normal_align` / `scale_soft` / `basis_l2`：保留的软几何项，base 不用。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from ..core.avatar import SH_C0, sh0_to_rgb
+from ..core.types import Mesh
+from .geometry import _quat_to_matrix, face_normals
+
+__all__ = ["GeometrySpec", "GeometryRegularizer"]
+
+
+@dataclass(frozen=True)
+class GeometrySpec:
+    enabled: bool = False
+    neighbors: int = 4
+    # 近表面/皮肤门限（毫米）；0 = 不做门限。
+    skin_offset_mm: float = 0.0
+    # 颜色引导的邻域权重尺度；0 = 不做颜色加权。
+    color_sigma: float = 0.0
+    # 未观测 pair 的颜色平滑；只作用在至少一端没被训练帧看到的 pair。
+    color_smooth: float = 0.0
+    # 未观测颜色拉向已观测均值；与 uv_diffuse 二选一。
+    unseen_color: float = 0.0
+    # 显式 UV 颜色扩散强度（1=每次完全取邻域平均）；0=关闭。
+    uv_diffuse: float = 0.0
+    uv_diffuse_every: int = 500
+    uv_diffuse_steps: int = 32
+    uv_diffuse_start: int = 1000
+    # 同时扩散 pose 颜色残差 color_b；后脑彩色斑块主要来自它。
+    uv_diffuse_residual: bool = True
+    # 可见性统计帧数；24 会误判部分可见 texel。
+    visibility_frames: int = 96
+    offset_smooth: float = 0.0
+    normal_smooth: float = 0.0
+    scale_smooth: float = 0.0
+    basis_offset_smooth: float = 0.0
+    basis_rotation_smooth: float = 0.0
+    normal_align: float = 0.0
+    scale_soft: float = 0.0
+    scale_soft_mm: float = 4.0
+    basis_l2: float = 0.0
+    start: int = 0
+
+    @property
+    def active(self) -> bool:
+        return bool(self.enabled) and any(v > 0 for v in (
+            self.color_smooth, self.unseen_color, self.uv_diffuse,
+            self.offset_smooth, self.normal_smooth, self.scale_smooth,
+            self.basis_offset_smooth, self.basis_rotation_smooth,
+            self.normal_align, self.scale_soft, self.basis_l2))
+
+    def describe(self) -> str:
+        parts = [f"UV/{self.neighbors}nn"]
+        if self.skin_offset_mm > 0:
+            parts.append(f"skin<={self.skin_offset_mm:g}mm")
+        if self.color_sigma > 0:
+            parts.append(f"color_sigma={self.color_sigma:g}")
+        if self.uv_diffuse > 0:
+            parts.append(f"uv_diffuse={self.uv_diffuse:g}")
+            parts.append(f"uv_residual={int(self.uv_diffuse_residual)}")
+            parts.append(f"vis={self.visibility_frames}")
+        for name in ("color_smooth", "unseen_color", "offset_smooth",
+                     "normal_smooth", "scale_smooth", "basis_offset_smooth",
+                     "basis_rotation_smooth", "normal_align", "scale_soft",
+                     "basis_l2"):
+            value = float(getattr(self, name))
+            if value > 0:
+                parts.append(f"{name}={value:g}")
+        return " ".join(parts)
+
+    @classmethod
+    def from_config(cls, cfg) -> "GeometrySpec":
+        """只从 `train.pipeline.geometry` 读；参数源是 YAML，不是 CLI。"""
+        block = cfg.get("train.pipeline.geometry", {}) or {}
+        values = dict(
+            enabled=bool(block.get("enabled", False)),
+            neighbors=int(block.get("neighbors", 4)),
+            skin_offset_mm=float(block.get("skin_offset_mm", 0.0)),
+            color_sigma=float(block.get("color_sigma", 0.0)),
+            color_smooth=float(block.get("color_smooth", 0.0)),
+            unseen_color=float(block.get("unseen_color", 0.0)),
+            uv_diffuse=float(block.get("uv_diffuse", 0.0)),
+            uv_diffuse_every=int(block.get("uv_diffuse_every", 500)),
+            uv_diffuse_steps=int(block.get("uv_diffuse_steps", 32)),
+            uv_diffuse_start=int(block.get("uv_diffuse_start", 1000)),
+            uv_diffuse_residual=bool(block.get("uv_diffuse_residual", True)),
+            visibility_frames=int(block.get("visibility_frames", 96)),
+            offset_smooth=float(block.get("offset_smooth", 0.0)),
+            normal_smooth=float(block.get("normal_smooth", 0.0)),
+            scale_smooth=float(block.get("scale_smooth", 0.0)),
+            basis_offset_smooth=float(block.get("basis_offset_smooth", 0.0)),
+            basis_rotation_smooth=float(block.get("basis_rotation_smooth", 0.0)),
+            normal_align=float(block.get("normal_align", 0.0)),
+            scale_soft=float(block.get("scale_soft", 0.0)),
+            scale_soft_mm=float(block.get("scale_soft_mm", 4.0)),
+            basis_l2=float(block.get("basis_l2", 0.0)),
+            start=int(block.get("start", 0)),
+        )
+        if any(values[n] > 0 for n in (
+                "color_smooth", "unseen_color", "uv_diffuse", "offset_smooth",
+                "normal_smooth", "scale_smooth", "basis_offset_smooth",
+                "basis_rotation_smooth", "normal_align", "scale_soft",
+                "basis_l2")):
+            values["enabled"] = True
+        return cls(**values)
+
+
+def _uv_coords(avatar, uvs: torch.Tensor,
+               uv_faces: torch.Tensor) -> torch.Tensor:
+    """每个高斯在 UV 图上的坐标 `[N,2]`（由绑定面重心插值）。"""
+    fid = avatar.binding_face_id.long()
+    bary = avatar.binding_face_bary.to(uvs.dtype)
+    tri = uvs[uv_faces[fid]]                     # [N,3,2]
+    return (tri * bary[..., None]).sum(dim=1)
+
+
+class GeometryRegularizer:
+    """在 UV 邻接图上计算软几何正则；不依赖光栅化。"""
+
+    def __init__(self, spec: GeometrySpec, avatar, uvs: torch.Tensor,
+                 uv_faces: torch.Tensor, seen: torch.Tensor | None = None) -> None:
+        self.spec = spec
+        self.seen = None if seen is None else seen.detach().cpu().bool()
+        self.uvs = uvs.detach().clone()
+        self.uv_faces = uv_faces.detach().clone()
+        self._pairs: torch.Tensor | None = None
+        self._nbr_idx: torch.Tensor | None = None
+        self._nbr_w: torch.Tensor | None = None
+        self._reachable: torch.Tensor | None = None
+        self._n = -1
+        self.diffuse_calls = 0
+        self.diffuse_texels = 0
+        self._rebuild(avatar)
+
+    def _rebuild(self, avatar) -> None:
+        uv = _uv_coords(avatar, self.uvs, self.uv_faces).cpu().numpy()
+        n = uv.shape[0]
+        kq = min(int(self.spec.neighbors) + 1, n)
+        from scipy.spatial import cKDTree
+        tree = cKDTree(uv)
+        dist, idx = tree.query(uv, k=kq)
+        dist = np.asarray(dist, np.float64).reshape(n, kq)
+        idx = np.asarray(idx, np.int64).reshape(n, kq)
+        # 去掉第一列（通常是自身）；重复 UV 时按无向边去重，不写自环。
+        nbr_idx = idx[:, 1:]
+        nbr_dist = dist[:, 1:]
+        if nbr_idx.shape[1] == 0:
+            self._nbr_idx = torch.zeros(n, 0, dtype=torch.long)
+            self._nbr_w = torch.zeros(n, 0)
+        else:
+            w = 1.0 / np.maximum(nbr_dist, 1e-6)
+            w /= np.maximum(w.sum(axis=1, keepdims=True), 1e-12)
+            self._nbr_idx = torch.from_numpy(nbr_idx.copy())
+            self._nbr_w = torch.from_numpy(w.copy())
+        pairs = set()
+        for j in range(nbr_idx.shape[1]):
+            for i in range(n):
+                a, b = int(i), int(nbr_idx[i, j])
+                if a == b:
+                    continue
+                pairs.add((a, b) if a < b else (b, a))
+        self._pairs = (torch.tensor(sorted(pairs), dtype=torch.long)
+                       if pairs else torch.zeros(0, 2, dtype=torch.long))
+        # 只更新与已观测集连通的未观测分量；孤立分量没有边界颜色可扩散。
+        if self.seen is None or self.seen.numel() != n or self._pairs.numel() == 0:
+            self._reachable = None
+        else:
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+            a = self._pairs[:, 0].numpy()
+            b = self._pairs[:, 1].numpy()
+            adj = coo_matrix((np.ones(a.shape[0] * 2, np.int8),
+                              (np.concatenate([a, b]), np.concatenate([b, a]))),
+                             shape=(n, n))
+            _, labels = connected_components(adj, directed=False)
+            seen_labels = np.unique(labels[self.seen.numpy()])
+            self._reachable = torch.from_numpy(
+                np.isin(labels, seen_labels).copy())
+        self._n = n
+
+    def _ensure(self, avatar) -> None:
+        if int(avatar.num_gaussians) != self._n:
+            self._rebuild(avatar)
+
+    @torch.no_grad()
+    def maybe_diffuse(self, avatar, iteration: int) -> int:
+        """把已观测边界的颜色沿 UV 图扩散到未观测 texel（原地更新）。
+
+        从 ``uv_diffuse_start`` 起每 ``uv_diffuse_every`` 步做
+        ``uv_diffuse_steps`` 轮邻域平均；已观测 texel 固定不动。
+        返回本次更新的 texel 数。
+        """
+        spec = self.spec
+        if not spec.active or float(spec.uv_diffuse) <= 0:
+            return 0
+        iteration = int(iteration)
+        start = int(spec.uv_diffuse_start)
+        if iteration < start:
+            return 0
+        if (iteration - start) % max(1, int(spec.uv_diffuse_every)) != 0:
+            return 0
+        self._ensure(avatar)
+        if (self.seen is None
+                or self.seen.numel() != int(avatar.num_gaussians)
+                or self._nbr_idx is None
+                or self._nbr_idx.shape[1] == 0):
+            # densify/prune 后旧 seen 不再对应新行：没有新统计就不扩散。
+            return 0
+        device = avatar.color.device
+        seen = self.seen.to(device)
+        update = ~seen
+        if self._reachable is not None:
+            update = update & self._reachable.to(device)
+        n_update = int(update.sum())
+        if n_update == 0:
+            return 0
+
+        nbr_idx = self._nbr_idx.to(device)
+        nbr_w = self._nbr_w.to(device=device, dtype=avatar.color.dtype)
+        wsum = nbr_w.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        strength = min(max(float(spec.uv_diffuse), 0.0), 1.0)
+        n_steps = max(1, int(spec.uv_diffuse_steps))
+
+        def smooth(x: torch.Tensor, *, residual: bool) -> torch.Tensor:
+            if residual:
+                w = nbr_w[None, :, :, None]                 # [1,N,k,1]
+                ws = wsum[None, :, :]                       # [1,N,1]
+                for _ in range(n_steps):
+                    avg = (x[:, nbr_idx] * w).sum(dim=2) / ws
+                    new = (1.0 - strength) * x + strength * avg
+                    x = torch.where(update[None, :, None], new, x)
+            else:
+                for _ in range(n_steps):
+                    avg = (x[nbr_idx] * nbr_w[..., None]).sum(dim=1) / wsum
+                    new = (1.0 - strength) * x + strength * avg
+                    x = torch.where(update[:, None], new, x)
+            return x
+
+        color = avatar.color[:, 0, :].detach().clone()
+        avatar.color.data[:, 0, :].copy_(smooth(color, residual=False))
+        color_b = getattr(avatar, "color_b", None)
+        if (spec.uv_diffuse_residual and color_b is not None
+                and color_b.numel() > 0):
+            cb = smooth(color_b[:, :, 0, :].detach().clone(), residual=True)
+            color_b.data[:, :, 0, :].copy_(cb)
+        self.diffuse_calls += 1
+        self.diffuse_texels += n_update
+        return n_update
+
+    def __call__(self, avatar, mesh: Mesh, weight, iteration: int):
+        if not self.spec.active or int(iteration) < int(self.spec.start):
+            return None
+        self._ensure(avatar)
+        if self._pairs is None or self._pairs.numel() == 0:
+            return None
+
+        gs = avatar.deform(mesh, weight)
+        if gs.space != "world":
+            raise ValueError("GeometryRegularizer 需要世界空间高斯")
+        device = gs.xyz.device
+        pair = self._pairs.to(device)
+        i, j = pair[:, 0], pair[:, 1]
+
+        fid = avatar.binding_face_id.to(device)
+        tri = mesh.verts[:, mesh.faces[fid]]                  # [B,N,3,3]
+        bary = avatar.binding_face_bary.to(device=device, dtype=tri.dtype)
+        anchor = (tri * bary[None, :, :, None]).sum(dim=-2)   # [B,N,3]
+        offset = gs.xyz - anchor                              # [B,N,3]
+
+        fn = F.normalize(face_normals(mesh), dim=-1)[:, fid]  # [B,N,3]
+        rot = _quat_to_matrix(gs.rotation)                    # [B,N,3,3]
+        scale = gs.scaling.clamp_min(1e-12)
+        axis_idx = scale.argmin(dim=-1)
+        onehot = F.one_hot(axis_idx, 3).to(scale.dtype)
+        axis = (rot * onehot[..., None, :]).sum(-1)           # [B,N,3]
+        cos = (axis * fn).sum(-1).abs().clamp(max=1.0)
+        tangent = torch.where(onehot.bool(),
+                              torch.full_like(scale, -1.0), scale)
+        tangent_max = tangent.max(dim=-1).values              # [B,N]
+
+        if self.spec.skin_offset_mm > 0:
+            near = (offset.norm(dim=-1) * 1000.0
+                    <= float(self.spec.skin_offset_mm))
+        else:
+            near = torch.ones_like(offset[:, :, 0], dtype=torch.bool)
+        pair_near = near[:, i] & near[:, j]                   # [B,P]
+
+        color = avatar.color.detach()[:, 0, :] * SH_C0 + 0.5
+        if float(self.spec.color_sigma) > 0:
+            cdiff = (color[i] - color[j]).abs().mean(dim=-1)
+            cw = torch.exp(-(cdiff / float(self.spec.color_sigma)).pow(2))
+        else:
+            cw = torch.ones(pair.shape[0], dtype=offset.dtype, device=device)
+        pw = pair_near.to(offset.dtype) * cw[None, :]         # [B,P]
+        pw_sum = pw.sum().clamp_min(1.0)
+
+        def _pair_mean(value: torch.Tensor,
+                       weights: torch.Tensor | None = None) -> torch.Tensor:
+            v = value.reshape(value.shape[0], value.shape[1], -1).mean(-1)
+            use = pw if weights is None else weights
+            return (v * use).sum() / use.sum().clamp_min(1.0)
+
+        def _pair_mean_k(value: torch.Tensor) -> torch.Tensor:
+            v = value.mean(dim=0)
+            return (v[None, :] * pw).sum() / pw_sum
+
+        parts: dict[str, torch.Tensor] = {}
+        if self.spec.color_smooth > 0:
+            if (self.seen is not None
+                    and self.seen.numel() == int(avatar.num_gaussians)):
+                seen = self.seen.to(device)
+                unseen_pair = ~(seen[i] & seen[j])
+                cw_unseen = pw * unseen_pair[None, :].to(pw.dtype)
+            else:
+                cw_unseen = pw
+            col = avatar.color.detach()[:, 0, :]
+            d = (col[i] - col[j]).pow(2).mean(dim=-1)
+            parts["color_smooth"] = _pair_mean(d[None], cw_unseen)
+        if (self.spec.unseen_color > 0 and self.seen is not None
+                and self.seen.numel() == int(avatar.num_gaussians)):
+            seen = self.seen.to(device)
+            col = sh0_to_rgb(avatar.color.detach()[:, 0, :]).clamp(0, 1)
+            if bool(seen.any()) and bool((~seen).any()):
+                target = col[seen].mean(dim=0)
+                parts["unseen_color"] = (col[~seen] - target).pow(2).mean()
+            else:
+                parts["unseen_color"] = col.new_zeros(())
+        if self.spec.offset_smooth > 0:
+            d = (offset[:, i] - offset[:, j]) * 1000.0        # mm
+            parts["offset_smooth"] = _pair_mean(d.pow(2).sum(-1))
+        if self.spec.normal_smooth > 0:
+            dots = (axis[:, i] * axis[:, j]).sum(-1).abs().clamp(max=1.0)
+            parts["normal_smooth"] = _pair_mean(1.0 - dots)
+        if self.spec.scale_smooth > 0:
+            ls = torch.log(scale)
+            d = ls[:, i] - ls[:, j]
+            parts["scale_smooth"] = _pair_mean(d.pow(2))
+        if self.spec.basis_offset_smooth > 0:
+            b = avatar.xyz_b[:, i] - avatar.xyz_b[:, j]       # [K,P,3]
+            d = (b * 1000.0).pow(2).sum(-1)                   # [K,P]
+            parts["basis_offset_smooth"] = _pair_mean_k(d)
+        if self.spec.basis_rotation_smooth > 0:
+            b = avatar.rotation_b[:, i] - avatar.rotation_b[:, j]
+            d = b.pow(2).sum(-1)
+            parts["basis_rotation_smooth"] = _pair_mean_k(d)
+        if self.spec.normal_align > 0:
+            w = near.to(offset.dtype)
+            parts["normal_align"] = ((1.0 - cos) * w).sum() / w.sum().clamp_min(1.0)
+        if self.spec.scale_soft > 0:
+            over = torch.relu(tangent_max * 1000.0 - float(self.spec.scale_soft_mm))
+            w = near.to(offset.dtype)
+            parts["scale_soft"] = (over.pow(2) * w).sum() / w.sum().clamp_min(1.0)
+        if self.spec.basis_l2 > 0:
+            w = near.to(offset.dtype).mean() if near.ndim == 2 else 1.0
+            parts["basis_l2"] = (avatar.xyz_b.pow(2).mean() * 1e6
+                                 + avatar.rotation_b.pow(2).mean()) * w
+
+        total = gs.xyz.new_zeros(())
+        for name, value in parts.items():
+            total = total + float(getattr(self.spec, name)) * value
+        if not parts:
+            return None
+        return total, {k: float(v.detach()) for k, v in parts.items()}

@@ -28,11 +28,14 @@ class MixedHardSource:
         schedule: `none` / `linear` / `cosine` / `ratio`（退火方式）
         total_steps: 退火总步数
         final_weight: 退火结束时的样本权重
+        repair_alpha_weight: 修复帧的 alpha 监督权重（默认 1.0）。
+            修复帧是唯一的大角度观测，alpha 必须参与；目标就是它的
+            几何有效区（`surface ∩ base 渲染 alpha`），不再是整张表面。
     """
 
     def __init__(self, real, repair_batches, surface_masks, K_data, w2c_data,
                  repair_per_batch=None, *, schedule="none", total_steps=0,
-                 final_weight=0.2):
+                 final_weight=0.2, repair_alpha_weight=1.0):
         self.real = real
         self.repair = repair_batches
         self.surface_masks = surface_masks
@@ -44,6 +47,7 @@ class MixedHardSource:
         self.schedule = str(schedule)
         self.total_steps = max(1, int(total_steps))
         self.final_weight = float(final_weight)
+        self.repair_alpha_weight = float(repair_alpha_weight)
         self._step = 0
 
     def _repair_weight(self) -> float:
@@ -80,22 +84,26 @@ class MixedHardSource:
         rb.w2c = self.w2c_data.unsqueeze(0).repeat(n_real, 1, 1)
         rb.surface = torch.stack(
             [self.surface_masks[int(i)] for i in rb.indices]).unsqueeze(1)
-        if getattr(rb, "alpha_target", None) is None:
-            rb.alpha_target = rb.mask
         picks = [torch.randint(0, len(self.repair), (1,)).item()
                  for _ in range(n_rep)]
         reps = [self.repair[i] for i in picks]
-        # 修复帧的 alpha 目标 = 头转后的 FLAME 表面（抠图会切掉颈部，
-        # 直接拿它的 alpha 当目标会把颈/下巴学成透明）；缺省则退回 GT 前景。
-        have_alpha = all(getattr(r, "alpha_target", None) is not None
-                         for r in reps)
 
         def cat(name):
             vals = [getattr(rb, name)] + [getattr(r, name) for r in reps]
             return torch.cat(vals, 0)
 
+        # 修复帧的 alpha 目标就是它的光度 mask（几何有效区）：
+        # `surface ∩ base 渲染 alpha`。不再把整张 surface 当目标，否则
+        # base 没画到的颈部/胸口没有颜色监督，会被 alpha 项做成灰白围脖。
+        alpha_target = cat("mask")
         alpha_weight = torch.cat([
-            torch.ones(n_real), torch.zeros(n_rep)])
+            torch.ones(n_real),
+            torch.full((n_rep,), self.repair_alpha_weight),
+        ])
+        is_repair = torch.cat([
+            torch.zeros(n_real, dtype=torch.bool),
+            torch.ones(n_rep, dtype=torch.bool),
+        ])
         weight = None
         if n_rep > 0 and rep_w != 1.0:
             weight = torch.cat([
@@ -107,8 +115,8 @@ class MixedHardSource:
             image=cat("image"), mask=cat("mask"),
             indices=cat("indices"), K=cat("K"), w2c=cat("w2c"),
             surface=cat("surface"),
-            alpha_target=(cat("alpha_target") if have_alpha else None),
-            alpha_weight=alpha_weight, weight=weight)
+            alpha_target=alpha_target, alpha_weight=alpha_weight,
+            is_repair=is_repair, weight=weight)
 
     def __len__(self):
         return len(self.real)

@@ -12,6 +12,7 @@
 
     conda activate live3dgs
     python scripts/train.py --subject <对象> --work-name <版本>
+    python scripts/train.py --subject <对象> --work-name base --recipe base
 
 默认超参取 `configs/train.yaml`：batch 8、20000 步、blend_start 0、
 L1 + SSIM 0.1 + 新视角 spill；LPIPS 默认关。验证集取末尾 30%。
@@ -41,7 +42,8 @@ import live3dgsavatar  # noqa: F401
 # `resolve_structure_config` / `snapshot_structure_config` 在测试里从本脚本
 # 取用（历史入口），实现已迁到 pipeline；这里保留再导出。
 from live3dgsavatar.pipeline import (  # noqa: E402, F401
-    build_settings, resolve_structure_config, snapshot_structure_config)
+    apply_recipe, build_settings, load_recipe, resolve_structure_config,
+    snapshot_structure_config)
 from live3dgsavatar.pipeline import args as args_parser  # noqa: E402
 
 
@@ -55,6 +57,13 @@ def main(argv: list[str] | None = None) -> int:
     from live3dgsavatar.config import load_config
 
     cfg = load_config()
+
+    # 配方文件是参数的唯一来源：入口只传 --recipe，不重复写具体数值。
+    if args.recipe:
+        recipe = load_recipe(args.recipe)
+        if args.model_config is None and recipe.get("model_config"):
+            args.model_config = Path(str(recipe["model_config"]))
+        apply_recipe(cfg, recipe)
 
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
@@ -88,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
     repair_schedule, repair_final_weight = (settings.repair_schedule,
                                             settings.repair_final_weight)
     repair_per_batch = settings.repair_per_batch
+    repair_alpha_weight = float(args.repair_alpha_weight
+                                if args.repair_alpha_weight is not None else 1.0)
     surface_spill, surface_margin, surface_every = (settings.surface_spill,
                                                     settings.surface_margin,
                                                     settings.surface_every)
@@ -259,18 +270,54 @@ def main(argv: list[str] | None = None) -> int:
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转。
-    # 躯干层没有转头概念，不建（避免用整头旋转去转躯干）。
+    # 本入口只训纯头层（`--layer all|head` 都是纯头），两种口径都必须用
+    # **与 GT/修复图一致的头转语义**：`make_repairs.py`、`render_test.py`
+    # 都走 PoseDriver.turn；这里若退回相机绕转，修复图（头转、相机不动）
+    # 会被配到一个"相机绕头转"的网格上，角度/取景对不上，修复图就学不进去。
+    # 躯干/复合拓扑走 `scripts/train_unified.py`，不在本入口。
     pose_driver = None
-    if layer == "head":
-        try:
-            from live3dgsavatar.tracking.pose_drive import PoseDriver
-            pose_driver = PoseDriver(data_dir, device="cpu")
-        except Exception as exc:  # 资产/拓扑不匹配等：不阻断训练
-            print(f"  提示   : pose 驱动不可用（{exc}），退回相机绕转")
+    try:
+        from live3dgsavatar.tracking.pose_drive import PoseDriver
+        pose_driver = PoseDriver(data_dir, device="cpu")
+    except Exception as exc:  # 资产/拓扑不匹配等：不阻断训练
+        print(f"  提示   : pose 驱动不可用（{exc}），退回相机绕转")
+    print(f"  视角   : {'头转（PoseDriver）' if pose_driver is not None else '相机绕转'}")
 
     camera = Camera.from_intrinsics_extrinsics(
         K=scene.K, R=scene.R, T=scene.T,
         width=scene.width, height=scene.height).to(str(device))
+
+    from live3dgsavatar.training.geometry_reg import (GeometryRegularizer,
+                                                      GeometrySpec)
+    geo_spec = GeometrySpec.from_config(cfg)
+    geo_reg = None
+    if geo_spec.active:
+        seen = None
+        if (geo_spec.color_smooth > 0 or geo_spec.unseen_color > 0
+                or geo_spec.uv_diffuse > 0):
+            import numpy as _np
+            from live3dgsavatar.core.render.faceid import face_id_map as _fid
+            with _np.load(data_dir / "render_inputs.npz",
+                          allow_pickle=True) as _d:
+                _meshes = _d["mesh"]
+                n_all = int(_meshes.shape[0])
+            n_vis = min(max(1, int(geo_spec.visibility_frames)), n_all)
+            idx = _np.linspace(0, n_all - 1, n_vis).astype(int)
+            counts = torch.zeros(int(scene.faces.shape[0]), dtype=torch.long)
+            for i in idx:
+                verts = torch.from_numpy(_meshes[int(i)].copy()).float()
+                verts = verts.unsqueeze(0).to(device)
+                ids = _fid(verts, scene.faces.to(device), camera, glctx,
+                           flip_y=False)
+                ids = ids[0] if ids.ndim == 3 else ids
+                ids = ids[ids >= 0].detach().cpu()
+                counts += torch.bincount(ids, minlength=counts.numel())
+            seen = (counts > 0)[avatar.binding_face_id.cpu()]
+            print(f"  未观测 : {int((~seen).sum())}/{len(seen)} 个高斯"
+                  f"（{n_vis} 帧可见性统计）")
+        geo_reg = GeometryRegularizer(geo_spec, avatar, train_uvs,
+                                      train_uv_faces, seen=seen)
+        print(f"  base正则 : {geo_spec.describe()}")
     print(f"  高斯数 : {avatar.num_gaussians}   基 K={avatar.num_basis}")
 
     # 几何初始化时，可把 SyncFix 修复图作为等比例额外观测。
@@ -332,12 +379,18 @@ def main(argv: list[str] | None = None) -> int:
             raw = Image.open(pth)
             if raw.mode in ("RGBA", "LA") or "transparency" in raw.info:
                 arr = _np.asarray(raw.convert("RGBA"), _np.float32)
-                rgb = arr[..., :3]; fg = arr[..., 3] > 127
+                rgb = arr[..., :3]
+                valid = arr[..., 3] > 127
             else:
                 arr = _np.asarray(raw.convert("RGB"), _np.float32)
-                rgb = arr; fg = arr.max(axis=-1) > 8
+                rgb = arr
+                valid = _np.ones(arr.shape[:2], bool)
             image = torch.from_numpy(rgb.transpose(2, 0, 1) / 255.0).float()
-            mask = torch.from_numpy(fg[None, None]).bool()
+            # 修复帧的 alpha 不再是背景色 matte，而是几何有效区：
+            # FLAME 表面 ∩ base 渲染 alpha（生成时写入 alpha 通道）。
+            # 光度损失只在这个有效区内；alpha 目标仍是完整 surface，
+            # 所以 base 没画到的洞/颈部由 alpha 项补完整度，但不会学灰底。
+            mask = torch.from_numpy(valid[None, None]).bool() & surf.bool()
             repair_batches.append(Batch(
                 mesh=mesh_t, blend_weight=weight_t,
                 image=image.unsqueeze(0), mask=mask,
@@ -352,7 +405,8 @@ def main(argv: list[str] | None = None) -> int:
             repair_per_batch=args.repair_per_batch,
             schedule=repair_schedule,
             total_steps=int(iterations),
-            final_weight=repair_final_weight)
+            final_weight=repair_final_weight,
+            repair_alpha_weight=repair_alpha_weight)
         ratio = (f"{int(args.repair_per_batch)}:{int(batch_size) - int(args.repair_per_batch)}"
                  if args.repair_per_batch is not None else "1:1")
         print(f"  初始化混合: {len(repair_batches)} 张修复图，batch 修复:真实={ratio}")
@@ -429,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     objective.surface_outside = surface_outside
     objective.surface_bg = surface_bg
     objective.alpha = alpha_weight
+    objective.geometry = 1.0 if geo_reg is not None else 0.0
     objective.ssim = ssim_weight
     objective.lpips = lpips_weight
     objective.lpips_from = lpips_from
@@ -471,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
         loss_terms.append(f"修复图退火 {repair_schedule}"
                           f"（末权重 {repair_final_weight:g}）")
     if alpha_weight > 0:
-        loss_terms.append(f"alpha {alpha_weight:g}(对 GT mask)")
+        loss_terms.append(f"alpha {alpha_weight:g}(对 loss_mask；修复=几何有效区)")
     if ssim_weight > 0:
         loss_terms.append(f"ssim {ssim_weight:g}")
     if lpips_weight > 0:
@@ -514,7 +569,8 @@ def main(argv: list[str] | None = None) -> int:
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
         territory=territory, territory_dilate=territory_dilate,
-        mask_out=(mask_out if territory else 0.0))
+        mask_out=(mask_out if territory else 0.0),
+        geometry=geo_reg)
     forwards = ForwardBundle.from_setup(setup)
 
     surfaces = None
@@ -787,6 +843,9 @@ def main(argv: list[str] | None = None) -> int:
     final_ply = out_dir / "model.ply"
     save_ply(avatar, final_ply)
     print(f"\n最终模型：{final_ply}（累计 {ckpt.elapsed():.1f}s）")
+    if geo_reg is not None and getattr(geo_reg, "diffuse_calls", 0):
+        print(f"  UV扩散 : {geo_reg.diffuse_calls} 次，"
+              f"累计更新 {geo_reg.diffuse_texels} 个 texel")
 
     # 摘要 / 报告 / 装入 models/：与其他训练入口共用（pipeline/promote.py）
     from live3dgsavatar.pipeline.promote import RunMeta, promote_run, summarise_run, write_report

@@ -20,6 +20,8 @@ DESCRIPTION = "训练一个约简高斯 blendshape 头像"
 def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--subject", default=None, help="对象名（默认取配置）")
+    p.add_argument("--recipe", default=None,
+                   help="训练配方名：读 configs/train_<recipe>.yaml（参数唯一来源）")
     p.add_argument("--work-name", default=None, help="版本名（默认取配置）")
     p.add_argument("--iterations", type=int, default=None, help="覆盖训练步数")
     p.add_argument("--batch-size", type=int, default=None)
@@ -97,6 +99,8 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="退火结束时的修复图样本权重（默认见配置）")
     p.add_argument("--repair-per-batch", type=int, default=None,
                    help="每个 batch 的修复图数量；缺省为 batch/2")
+    p.add_argument("--repair-alpha-weight", type=float, default=None,
+                   help="修复帧的 alpha 监督权重（默认 1；目标为几何有效区）")
     p.add_argument("--mask", choices=("full", "surface"), default=None,
                    help="损失/指标的 mask 口径：surface（默认）= 只在 FLAME 网格"
                         "投影范围内（外扩 --mask-dilate 像素）算，网格外不看；"

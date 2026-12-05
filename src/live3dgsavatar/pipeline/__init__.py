@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
-from .settings import (TrainSettings, build_settings,  # noqa: F401
-                       resolve_structure_config, snapshot_structure_config)
+from .settings import (TrainSettings, apply_recipe, build_settings,  # noqa: F401
+                       load_recipe, resolve_structure_config,
+                       snapshot_structure_config)
 
 __all__ = ["TrainSettings", "build_settings",
-           "resolve_structure_config", "snapshot_structure_config"]
+           "resolve_structure_config", "snapshot_structure_config",
+           "load_recipe", "apply_recipe"]

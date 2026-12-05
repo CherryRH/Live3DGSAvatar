@@ -73,6 +73,8 @@ class RenderSetup:
     territory_dilate: int = 12
     #: mask 外 alpha 压到 0 的权重（0 = 不压；见 `Objective.mask_out`）
     mask_out: float = 0.0
+    #: base 的 UV 正则（`training/geometry_reg.py`）；None = 关闭。
+    geometry: object | None = None
     #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
     #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
     #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
@@ -202,6 +204,13 @@ def make_render_fn(
         else:
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
 
+        if (setup.stage != "hard_surface" and setup.geometry is not None
+                and hasattr(setup.geometry, "maybe_diffuse")):
+            # 显式 UV 颜色扩散：在渲染/反传之前原地更新未观测 texel，
+            # 让后脑/侧面从已观测边界获得连续颜色。只影响模型参数，
+            # 不进入 autograd 图。
+            setup.geometry.maybe_diffuse(avatar, int(iteration))
+
         surface = None
         if setup.stage == "hard_surface":
             res = forward_avatar(
@@ -238,9 +247,20 @@ def make_render_fn(
                     pad = 2 * k + 1
                     surf = (torch.nn.functional.max_pool2d(
                         surf.to(torch.float32), pad, stride=1, padding=k) > 0.5)
-                out.loss_mask = surf & batch.mask.to(device).bool()
+                fg = batch.mask.to(device).bool()
+                out.loss_mask = surf & fg
+                # alpha 目标 = loss_mask（含修复帧）。修复帧的 loss_mask 是
+                # `surface ∩ base 渲染 alpha`（几何有效区），不是整张表面：
+                # 表面内 base 没画到的颈部/胸口没有颜色监督，若 alpha 还逼它
+                # 不透明，就会长出一圈灰白色的"围脖"。
+                out.alpha_target = out.loss_mask
             if (setup.mask_out > 0 and getattr(out, "loss_mask", None) is not None):
-                out.mask_out_loss = outside_alpha_loss(out.alpha, out.loss_mask)
+                out.mask_out_loss = outside_alpha_loss(
+                    out.alpha, out.loss_mask)
+            if setup.geometry is not None:
+                geo = setup.geometry(avatar, mesh, weight, int(iteration))
+                if geo is not None:
+                    out.geometry_loss, out.geometry_parts = geo
 
         if nv_enabled and (int(iteration) + 1) % int(setup.nv_every) == 0:
             _add_novel_view(
@@ -262,7 +282,12 @@ def make_render_fn(
                 alpha = getattr(batch, "alpha_regions", None) or regions
                 w = getattr(alpha, setup.alpha_region, None)
                 if w is not None:
-                    out.alpha_target = batch.mask.to(out.alpha.dtype) * w
+                    # 区域 alpha 以已经解析好的目标为底（territory 下是
+                    # loss_mask）：不能又用整张 GT 前景把网格外的肩/衣服拉回来。
+                    base = getattr(out, "alpha_target", None)
+                    if base is None:
+                        base = getattr(out, "loss_mask", batch.mask)
+                    out.alpha_target = base.to(out.alpha.dtype) * w
         if (setup.stage == "hard_surface" and setup.surface_spill > 0
                 and (int(iteration) + 1) % setup.surface_every == 0):
             _add_surface_terms(out, batch, surface, device, setup)

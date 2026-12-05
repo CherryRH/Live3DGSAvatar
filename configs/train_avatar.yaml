@@ -9,6 +9,9 @@ spill_weight: 0.05
 alpha_weight: 0.2
 repair_schedule: ratio
 repair_per_batch: 2
+# 修复帧 alpha 权重：目标是 surface ∩ 修复图 alpha（默认 key matte），
+# 不再用整张 surface；修复图是唯一的大角度观测，alpha 必须参与。
+repair_alpha_weight: 1.0
 repair_final_weight: 0.2
 merge_tex: 512
 densify:
@@ -20,6 +23,8 @@ densify:
 
 # 修复图生成（scripts/make_repairs.py 读取）；只有 avatar 用得到
 repair:
+  # 修复图算法版本：改了 mask/边缘处理就 +1，train_avatar.sh 据此作废旧图。
+  version: 3
   # 基帧（--base-frame auto）：头姿正 **且表情中性**。只按 |yaw|+|pitch| 会选到
   # 眯眼/张嘴的正脸帧，表情会被带进修复图和 showcase；0 = 退回只看头姿。
   base_expression_weight: 1.0
@@ -40,14 +45,17 @@ repair:
   invented_dilate: 8
   # 渲染覆盖率下限（base 没画出来的角度直接跳过）
   min_coverage: 0.65
-  # 抠图方式：key=按背景色键控（默认，背景是我们自己渲染的灰底）；
-  # birefnet=人像 matting（极端角度会切掉头发）；auto=两者取并集
+  # 抠图方式：key=按背景色键控（默认；只做背景色判定 + 填洞 + 最大连通域，
+  # 不再做 10px 边缘带/内缩）；none/surface=不抠图，alpha 用
+  # surface ∩ base 渲染 alpha；birefnet/auto 仅作极端情况对照。
   mask: key
   key_threshold: 18
-  # 键控后向内收几像素，去掉 SyncFix 残留的背景描边
-  edge_shrink: 1
   # mask 内纯黑洞修补
   inpaint: true
+  # 头部表面内纯黑像素比例兜底。默认关（0）：黑发对象的黑发本身就会
+  # 顶高这个比例，会把整侧修复图误判成"黑洞"（user1 正侧 15–29%）。
+  # 只有在 mask:none 且确认不是黑发时才建议打开。
+  max_head_black: 0.0
   # SyncFix 每次喂几张（少 = 模型加载次数多，多 = 显存高）
   syncfix_batch: 4
   ref_size: 3

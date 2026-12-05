@@ -87,10 +87,10 @@ def parse_args(argv=None):
     args.max_invented_px = int(rcfg.get("max_invented_px", 1000))
     args.invented_dilate = int(rcfg.get("invented_dilate", 8))
     args.max_head_black = float(rcfg.get("max_head_black", 0.0))  # 旧比例判据，默认关
+    args.repair_version = int(rcfg.get("version", 0))
     args.min_coverage = float(rcfg.get("min_coverage", 0.65))
     args.mask_mode = str(rcfg.get("mask", "key"))
     args.key_threshold = int(rcfg.get("key_threshold", 18))
-    args.edge_shrink = int(rcfg.get("edge_shrink", 1))
     args.no_inpaint = not bool(rcfg.get("inpaint", True))
     args.syncfix_batch = int(rcfg.get("syncfix_batch", 4))
     args.ref_size = max(int(rcfg.get("ref_size", 3)),
@@ -197,12 +197,13 @@ def _head_hole_px(out: Path, label: str, matte_path: Path,
     return biggest, float(miss.sum()) / float(head.sum())
 
 
-def _key_rgba(src_dir: Path, dst_dir: Path, *, threshold: int = 18,
-              shrink: int = 1) -> int:
+def _key_rgba(src_dir: Path, dst_dir: Path, *, threshold: int = 18) -> int:
     """按背景色键控出 alpha，不跑 BiRefNet。
 
     背景是我们自己渲染的灰底，SyncFix 基本会保留它，所以用"与背景色的
     最大通道差"就能把人物抠出来；极端角度下比人像 matting 稳得多。
+    不做 10px 边缘带/内缩：那是针对特定 SyncFix 版本的经验技巧，换对象
+    或换模型容易把发丝/颈部一起削掉。
     """
     from PIL import Image
     from scipy import ndimage
@@ -223,27 +224,48 @@ def _key_rgba(src_dir: Path, dst_dir: Path, *, threshold: int = 18,
             fg = lab == (int(np.argmax(sizes)) + 1)
         fg = ndimage.binary_closing(fg, iterations=1)
         fg = ndimage.binary_fill_holes(fg)
-        # 去掉边界附近"接近背景色"的像素（SyncFix 把头发和灰底混出来的浅色描边）
-        band = fg & ~ndimage.binary_erosion(fg, iterations=10)
-        near_bg = np.abs(rgb.astype(np.int16) - bg).max(axis=-1) < 30
-        fg = fg & ~(band & near_bg)
-        fg = ndimage.binary_fill_holes(fg)
-        if shrink > 0:
-            fg = ndimage.binary_erosion(fg, iterations=int(shrink))
-            fg = ndimage.binary_fill_holes(fg)
-        # 剩下的边界像素用最近的内部颜色替换，去掉残留的背景染色
+        # 边界像素用最近的内部颜色替换，去掉残留的背景染色。
+        # 不做边缘带/内缩：只保留这一道颜色替换，不动 alpha 轮廓。
         rgb_out = rgb.copy()
-        if int(shrink) >= 0:
-            interior = ndimage.binary_erosion(fg, iterations=2)
-            if bool(interior.any()):
-                idx = ndimage.distance_transform_edt(
-                    ~interior, return_distances=False, return_indices=True)
-                rim = fg & ~interior
-                rgb_out[rim] = rgb[idx[0], idx[1]][rim]
+        interior = ndimage.binary_erosion(fg, iterations=2)
+        if bool(interior.any()):
+            idx = ndimage.distance_transform_edt(
+                ~interior, return_distances=False, return_indices=True)
+            rim = fg & ~interior
+            rgb_out[rim] = rgb[idx[0], idx[1]][rim]
         alpha = (fg.astype(np.uint8) * 255)
         out = np.dstack([rgb_out, alpha])
         out[alpha == 0, :3] = 0
         Image.fromarray(out).save(dst_dir / p.name)
+        n += 1
+    return n
+
+
+def _surface_rgba(src_dir: Path, dst_dir: Path, out: Path) -> int:
+    """不跑 matte：alpha = FLAME 可见表面 ∩ base 渲染 alpha，RGB 原样保留。
+
+    这是 `mask: none/surface` 的可选路径；默认 `key` 仍走背景色键控。
+    训练侧还会再与头转后的 FLAME 表面相交，所以肩部/远处背景不会进监督。
+    """
+    from PIL import Image
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for p in sorted(src_dir.glob("*.png")):
+        rgb = np.asarray(Image.open(p).convert("RGB"), np.uint8)
+        surf_path = out / "flame_surface" / f"{p.stem}.png"
+        ra_path = out / "render_alpha" / f"{p.stem}.png"
+        if surf_path.is_file():
+            valid = np.asarray(Image.open(surf_path)) > 127
+        else:
+            valid = np.ones(rgb.shape[:2], bool)
+        # 只用 base 实际画过的区域作为"颜色有效区"：SyncFix 在灰底上没补到的
+        # 颈部/背景虽然落在 FLAME 表面内，但 RGB 仍是灰底，不能拿来训练。
+        # 这不是 matte（不按颜色抠图），只是 base 渲染 alpha 与表面的交。
+        if ra_path.is_file():
+            valid &= np.asarray(Image.open(ra_path)) > 127
+        alpha = valid.astype(np.uint8) * 255
+        Image.fromarray(np.dstack([rgb, alpha])).save(dst_dir / p.name)
         n += 1
     return n
 
@@ -615,10 +637,12 @@ def main(argv=None) -> int:
                 ], check=True)
                 for f in sorted((gdir / "fix").glob("*.png")):
                     shutil.copyfile(f, rgb_dir / f.name)
-                if args.mask_mode == "key":
+                if args.mask_mode in ("none", "surface"):
+                    # 不抠图：alpha = FLAME 表面，RGB 不动。
+                    _surface_rgba(gdir / "fix", gdir / "matte", out)
+                elif args.mask_mode == "key":
                     _key_rgba(gdir / "fix", gdir / "matte",
-                              threshold=args.key_threshold,
-                              shrink=args.edge_shrink)
+                              threshold=args.key_threshold)
                 else:
                     subprocess.run([
                         sys.executable, str(REPO_ROOT / "scripts" / "matte_birefnet.py"),
@@ -628,8 +652,7 @@ def main(argv=None) -> int:
                     if args.mask_mode == "auto":
                         key_dir = gdir / "matte_key"
                         _key_rgba(gdir / "fix", key_dir,
-                                  threshold=args.key_threshold,
-                                  shrink=args.edge_shrink)
+                                  threshold=args.key_threshold)
                         for kp in key_dir.glob("*.png"):
                             bp = gdir / "matte" / kp.name
                             if not bp.is_file():
@@ -643,11 +666,17 @@ def main(argv=None) -> int:
                     src = gdir / "matte" / f"{lab}.png"
                     if not src.is_file():
                         continue
-                    biggest, frac = _head_hole_px(out, lab, src)
-                    invented = _invented_px(out, lab, src,
-                                            dilate=args.invented_dilate)
-                    too_big = (args.max_hole_px > 0
-                               and biggest > int(args.max_hole_px))
+                    if args.mask_mode in ("none", "surface"):
+                        # 没有 matte 就没有"最大缺口/渲染外幻觉"这两条判据；
+                        # 画面内的黑洞由 final 的 max_head_black 兜底。
+                        biggest, frac, invented = 0, 0.0, 0
+                        too_big = False
+                    else:
+                        biggest, frac = _head_hole_px(out, lab, src)
+                        invented = _invented_px(out, lab, src,
+                                                dilate=args.invented_dilate)
+                        too_big = (args.max_hole_px > 0
+                                   and biggest > int(args.max_hole_px))
                     if too_big:
                         print(f"  {lab}  破洞 {biggest}px（占头部 {frac:.1%}）> "
                               f"{args.max_hole_px}px → {side} 侧从该角度起停止")
@@ -744,12 +773,18 @@ def main(argv=None) -> int:
                 dst = root / "repairs" / p.name
                 if p.resolve() != dst.resolve():   # --out-dir 可能就是 root/repairs
                     shutil.copyfile(p, dst)
+            base_ply = Path(ply)
             (root / "manifest.json").write_text(json.dumps({
                 "subject": subject, "base_frame": base_idx, "yaws": yaws,
                 "base_yaw": float(yaw_all[base_idx]),
                 "base_pitch": float(pitch_all[base_idx]),
                 "pitches": pitches,
-                "source": "SyncFix (batched, refs per batch) + BiRefNet alpha",
+                # base 模型换了以后修复图必须重生成；train_avatar.sh 用这两项判断。
+                "base_model": str(base_ply),
+                "base_model_mtime": float(base_ply.stat().st_mtime),
+                "base_model_size": int(base_ply.stat().st_size),
+                "repair_version": int(args.repair_version),
+                "source": f"SyncFix (batched, refs per batch), alpha={args.mask_mode}",
                 "files": {"views": "views/", "repairs": "repairs/",
                           "masks": "masks/", "refs": "refs/"},
             }, indent=2, ensure_ascii=False), encoding="utf-8")

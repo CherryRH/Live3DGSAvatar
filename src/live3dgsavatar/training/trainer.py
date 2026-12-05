@@ -218,12 +218,14 @@ class Trainer:
         self.last_batch = batch
         self.last_out = out
         loss_mask = getattr(out, "loss_mask", batch.mask)
-        # alpha 目标：渲染侧覆盖（分层）> 数据侧指定（修复帧=表面）> GT 前景
+        # alpha 目标：渲染侧（mask territory / 分层）> 数据侧（修复帧
+        # = 几何有效区）> loss_mask。兜底必须是 loss_mask 而不是 GT 前景：
+        # 网格外的前景（肩/衣服）不在光度损失里，alpha 也不该要求它不透明。
         alpha_target = getattr(out, "alpha_target", None)
         if alpha_target is None:
             alpha_target = getattr(batch, "alpha_target", None)
         if alpha_target is None:
-            alpha_target = batch.mask
+            alpha_target = loss_mask
         # 颈根保护：除了 loss_mask，还要给 L1 一个逐像素权重 0 的区域。
         # mask_weight=1（训练默认）时 mask 外的背景仍参与 L1，只改 mask
         # 不会排除颈下衣服；weight_map 才是真正把该区域从 L1 拿掉的地方。
@@ -237,9 +239,8 @@ class Trainer:
             sample_weight=getattr(batch, "weight", None),
             weight_map=weight_map,
             alpha=getattr(out, "alpha", None),
-            # alpha 目标用 **GT 前景**（修复帧用"头转后的 FLAME 表面"），
-            # 不是 loss_mask：mask 只该收窄光度项，把 alpha 也关进 mask 里，
-            # 网格外的高斯就没有任何梯度，会一直飘在外面。
+            # alpha 目标默认与 loss_mask 同域（mask 只负责"表达范围"）；
+            # 修复帧在 MixedHardSource 里换成它自己的几何有效区。
             target_alpha=alpha_target.to(out.color.dtype),
             alpha_sample_weight=getattr(batch, "alpha_weight", None),
             # 归属优先取**渲染导出**的那份（`render_fn` 挂在 out 上）；
@@ -295,7 +296,8 @@ class Trainer:
                            ("domain_head", "domain_head_loss"),
                            ("domain_torso", "domain_torso_loss"),
                            ("neck_spill", "neck_spill_loss"),
-                           ("mask_out", "mask_out_loss")):
+                           ("mask_out", "mask_out_loss"),
+                           ("geometry", "geometry_loss")):
             value = getattr(out, attr, None)
             if callable(value):
                 extras[name] = value()

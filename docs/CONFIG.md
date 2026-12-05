@@ -87,7 +87,22 @@ LIVE3DGS_OUTPUT_DIR
 | `eval_every` | `500` | 验证间隔 |
 | `patience` | `4` | 连续无提升次数（三个训练入口共用） |
 | `min_delta` | `0.05` | 视为提升的最小 dB |
-| `alpha_weight` | `0.2` | alpha 向 GT 前景 mask 回归的权重 |
+| `alpha_weight` | `0.2` | alpha 向 `loss_mask`（修复帧 `surface ∩ 修复图 alpha`）回归的权重 |
+
+`train.pipeline.geometry` 是通用 UV 几何正则，默认全关。当前只由
+`configs/train_base.yaml` 的 `geometry` 块启用三项；`train_base.sh` 只传
+`--recipe base`，不传具体参数。
+
+| 字段 | 默认 | base | 说明 |
+|---|---:|---:|---|
+| `skin_offset_mm` | `0` | `12` | 只处理离 FLAME 表面该毫米内的高斯 |
+| `offset_smooth` | `0` | `1e-4` | UV 邻域 offset 平滑权重（mm²） |
+| `uv_diffuse` | `0` | `1` | 未观测颜色扩散强度 |
+| `uv_diffuse_every` / `steps` / `start` | `500` / `32` / `1000` | 同左 | 扩散调度 |
+| `uv_diffuse_residual` | `true` | `true` | 同时扩散 pose 颜色残差 `color_b` |
+| `visibility_frames` | `96` | `96` | 可见性统计帧数 |
+| `color_sigma` / `color_smooth` / `unseen_color` | `0` | `0` | 颜色加权/旧颜色平滑/均值先验 |
+| `normal_smooth` / `scale_smooth` / `basis_*` / `normal_align` / `scale_soft` / `basis_l2` | `0` | `0` | 其余通用软几何项 |
 
 ### 选模型/早停 `train.pipeline.selection`
 

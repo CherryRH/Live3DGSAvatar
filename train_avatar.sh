@@ -7,7 +7,7 @@
 #   2) 训练：每批 8 张 = 6 张真实帧 + 2 张修复图；L1 + SSIM + （可选）LPIPS；
 #      可选挂载加密（残差驱动 split）
 #
-# 修复图来自 **base** 模型（先 bash train_base.sh --subject <对象> --work-name base）。
+# 修复图来自 **base** 模型（默认 models/<对象>/base；用 --base 指定其他版本）。
 # 缺修复图时本脚本会用 base 自动生成；缺 surface_masks.npz 时自动缓存。
 #
 # 用法：
@@ -17,6 +17,7 @@
 #   bash train_avatar.sh --subject bala --no-repairs        # 等同 base 的对照
 #   bash train_avatar.sh --subject bala --plan              # 只打印命令
 #   bash train_avatar.sh --subject bala --eval              # 训练后自动评测
+#   bash train_avatar.sh --subject bala --base base_uv      # 指定修复图来源
 #
 # 环境变量：AVATAR_* 覆盖 train.pipeline.avatar，DENS_* 覆盖加密子项；
 # 完整默认值见 configs/train.yaml。
@@ -35,6 +36,7 @@ usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 NAME="avatar"
+BASE_NAME="${AVATAR_BASE:-base}"
 DENSIFY=0
 USE_LPIPS=0
 NO_REPAIRS=0
@@ -47,6 +49,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)     SUBJECT="${2:-}"; shift 2 ;;
     --work-name|--promote-name) NAME="${2:-}"; shift 2 ;;
+    --base|--base-name) BASE_NAME="${2:-}"; shift 2 ;;
     --densify)     DENSIFY=1; shift ;;
     --lpips)       USE_LPIPS=1; shift ;;
     --no-repairs)  NO_REPAIRS=1; shift ;;
@@ -71,6 +74,7 @@ recipe_shell="$("${PY_RUN[@]}" scripts/show_recipe.py --name avatar --shell)" ||
 eval "$recipe_shell"
 
 REPAIR="${AVATAR_REPAIR:-${RECIPE_REPAIR_PER_BATCH:-2}}"
+REPAIR_ALPHA_W="${AVATAR_REPAIR_ALPHA_WEIGHT:-${RECIPE_REPAIR_ALPHA_WEIGHT:-1.0}}"
 SSIM="${AVATAR_SSIM_WEIGHT:-${RECIPE_SSIM_WEIGHT:-0.1}}"
 ALPHA_W="${AVATAR_ALPHA_WEIGHT:-${RECIPE_ALPHA_WEIGHT:-0.2}}"
 SPILL_W="${AVATAR_SPILL_WEIGHT:-${RECIPE_SPILL_WEIGHT:-0.05}}"
@@ -100,7 +104,7 @@ run() {
 
 echo "=============================================================="
 echo "单阶段头像重建：$SUBJECT / $NAME"
-echo "  训练 : 步数/batch/早停取 configs/train.yaml；repair $REPAIR  ssim $SSIM  lpips $LPIPS  退火 $SCHEDULE"
+echo "  训练 : 步数/batch/早停取 configs/train.yaml；base $BASE_NAME  repair $REPAIR（alpha $REPAIR_ALPHA_W）  ssim $SSIM  lpips $LPIPS  退火 $SCHEDULE"
 echo "  结构 : tex $TEX  xyz_lr $XYZ_LR（盘状初始化配套）  加密 $([[ "$DENSIFY" == 1 ]] && echo "开（every $EVERY count $COUNT）" || echo "关")"
 echo "  产物 : $MODELS/$NAME"
 (( PLAN )) && echo "  --plan : 只打印命令，不执行"
@@ -110,16 +114,16 @@ echo "=============================================================="
 REPAIRS="$DATA/repair/repairs"
 
 generate_repairs() {
-  if [[ -f "$MODELS/base/model.ply" ]]; then
-    info "用 $MODELS/base 生成修复图（auto 基帧：|yaw|+|pitch| 最小）"
+  if [[ -f "$MODELS/$BASE_NAME/model.ply" ]]; then
+    info "用 $MODELS/$BASE_NAME 生成修复图（auto 基帧：|yaw|+|pitch| 最小）"
     run "${PY_RUN[@]}" scripts/make_repairs.py --subject "$SUBJECT" \
-      --work-name base --auto \
+      --work-name "$BASE_NAME" --auto \
       --out "output/repair/$SUBJECT" --out-dir "$REPAIRS" \
       --repair-root "$DATA/repair"
   elif (( PLAN )); then
-    info "缺少修复图，将用 base 自动生成（plan 模式只打印）"
+    info "缺少修复图，将用 $MODELS/$BASE_NAME 自动生成（plan 模式只打印）"
   else
-    die "缺少修复图且没有 $MODELS/base：先跑 bash train_base.sh --subject $SUBJECT --work-name base"
+    die "缺少修复图且没有 $MODELS/$BASE_NAME：先跑 bash train_base.sh --subject $SUBJECT --work-name $BASE_NAME"
   fi
 }
 
@@ -158,16 +162,51 @@ INNER
       need_repairs=1
       repair_reason="修复图基帧过期（当前 ${current_base:-无}，应为 $expected_base）"
     fi
+    # 抠图/边缘算法改了也要作废旧修复图（manifest 里的 repair_version）。
+    if (( ! need_repairs )); then
+      expected_rv="$("${PY_RUN[@]}" - <<'INNER'
+import yaml
+cfg = yaml.safe_load(open("configs/train_avatar.yaml", encoding="utf-8")) or {}
+print(int((cfg.get("repair") or {}).get("version", 0)))
+INNER
+)"
+      current_rv=""
+      [[ -f "$manifest" ]] && current_rv="$("${PY_RUN[@]}" -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("repair_version", 0)))' "$manifest" 2>/dev/null || true)"
+      if [[ "$current_rv" != "$expected_rv" ]]; then
+        need_repairs=1
+        repair_reason="修复图算法版本过期（当前 ${current_rv:-无}，应为 $expected_rv）"
+      fi
+    fi
+    # base 模型换了（重训/覆盖）但基帧没变时，旧修复图仍然会一直复用；
+    # manifest 记了 base 的 mtime，这里主动判一次。
+    if (( ! need_repairs )) && [[ -f "$MODELS/$BASE_NAME/model.ply" ]]; then
+      base_stale="$("${PY_RUN[@]}" - "$MODELS/$BASE_NAME/model.ply" "$manifest" <<'INNER'
+import json, os, sys
+try:
+    m = float(json.load(open(sys.argv[2], encoding="utf-8")).get(
+        "base_model_mtime", 0.0))
+except Exception:
+    m = 0.0
+print(1 if os.path.getmtime(sys.argv[1]) > m + 1.0 else 0)
+INNER
+)"
+      if [[ "$base_stale" == "1" ]]; then
+        need_repairs=1
+        repair_reason="修复图来自旧 base（base 模型已更新）"
+      fi
+    fi
   fi
   if (( need_repairs )); then
     info "$repair_reason"
     generate_repairs
   fi
 fi
-(( NO_REPAIRS )) || [[ -d "$REPAIRS" ]] || die "修复图生成失败：$REPAIRS"
+if (( ! NO_REPAIRS && ! PLAN )); then
+  [[ -d "$REPAIRS" ]] || die "修复图生成失败：$REPAIRS"
+fi
 
 # ---- 依赖：surface_masks.npz（缺失时自动缓存）----
-if (( ! NO_REPAIRS )) && [[ ! -f "$DATA/surface_masks.npz" ]]; then
+if (( ! NO_REPAIRS && ! PLAN )) && [[ ! -f "$DATA/surface_masks.npz" ]]; then
   info "缺少 surface_masks.npz，自动生成（训练混合修复帧需要）"
   run "${PY_RUN[@]}" scripts/cache_surface_masks.py --data-dir "$DATA"
 fi
@@ -205,7 +244,8 @@ if (( DENSIFY )); then
                 --densify-split-jitter "$JITTER")
 fi
 REPAIR_ARGS=()
-(( NO_REPAIRS )) || REPAIR_ARGS=(--repair-dir "$REPAIRS" --repair-per-batch "$REPAIR")
+(( NO_REPAIRS )) || REPAIR_ARGS=(--repair-dir "$REPAIRS" --repair-per-batch "$REPAIR"
+                                --repair-alpha-weight "$REPAIR_ALPHA_W")
 run "${PY_RUN[@]}" scripts/train.py \
   --subject "$SUBJECT" --work-name "$NAME" --stage base \
   --init-ply "$UNIFIED" --model-config "$UNIFIED_CFG" \

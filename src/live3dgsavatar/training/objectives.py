@@ -97,6 +97,8 @@ class Objective:
     # mask 外 alpha 压到 0（额外项）。一般不需要：alpha 项默认就是**全图**
     # 对齐 GT 前景，已经能压住网格外的高斯；只有在特殊配方里才单独加。
     mask_out: float = 0.0
+    # base UV/offset 正则（权重已由 GeometryRegularizer 内部乘好，这里给 1.0）
+    geometry: float = 0.0
     # alpha 项是否全图监督（不看 loss_mask）。mask 只该收窄光度项：
     # 一旦 alpha 也被关进 mask，网格外的高斯就拿不到任何梯度、永远飘着。
     alpha_global: bool = True
@@ -177,7 +179,7 @@ class Objective:
                     "surface_point", "surface_normal", "surface_scale",
                     "surface_size", "surface_iso", "surface_outside",
                     "surface_bg", "domain_head", "domain_torso", "neck_spill",
-                    "mask_out"):
+                    "mask_out", "geometry"):
             if extras and key in extras:
                 weight = float(getattr(self, key, 0.0))
                 if weight > 0:
@@ -187,14 +189,20 @@ class Objective:
 
         if self.alpha > 0 and alpha is not None and target_alpha is not None:
             ta = target_alpha.to(alpha.dtype)
-            if (alpha_sample_weight is not None
-                    and float(alpha_sample_weight.min()) < 0.5):
-                # 逐样本开关：修复图（抠图）不参与 alpha 监督，否则它切掉的
-                # 颈部会被学成透明（大角度空洞的来源）。
-                w = alpha_sample_weight.to(alpha.dtype).view(-1, 1, 1, 1)
-                gap = (alpha - ta).abs() * w
-                denom = (w.sum() * alpha[0].numel()).clamp_min(1.0)
-                v = gap.sum() / denom
+            if alpha_sample_weight is not None:
+                # 逐样本 alpha 权重（真实帧=1，修复帧=repair_alpha_weight）。
+                # 先算每个样本自己的平均误差，再按 alpha 权重 × 退火权重平均：
+                # 否则前景面积不同的样本会按像素数抢梯度，修复帧一大就压过真实帧。
+                per = (alpha - ta).abs().flatten(1).mean(dim=1)
+                w = alpha_sample_weight.to(per.dtype).reshape(-1)
+                if sample_weight is not None:
+                    sw = sample_weight.to(per.dtype).reshape(-1)
+                    if sw.numel() == w.numel():
+                        w = w * sw
+                if float(w.sum()) <= 0:
+                    v = alpha.new_zeros(())
+                else:
+                    v = (per * w).sum() / w.sum()
             elif self.alpha_global:
                 v = weighted_l1(alpha, ta, None, 0.0, sample_weight)
             else:

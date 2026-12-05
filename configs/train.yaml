@@ -36,13 +36,48 @@ train:
     mask_weight: 1.0
     # mask 口径（单阶段/纯头）：surface = 只在 FLAME 支撑面（外扩 dilate 像素）
     # ∧ 前景内算光度损失；网格外的衣服/背景不参与，头层只对头负责。
-    # mask 只收窄**光度项**（L1/SSIM/LPIPS）；alpha 仍然全图对齐 GT 前景，
-    # 否则网格外的高斯没有任何梯度，会一直飘在外面（"逸散高斯"）。
+    # **alpha 目标也跟 mask 同域**（mask 内=1、外=0）：mask 只决定"表达范围"，
+    # 不能只收窄颜色、却让 alpha 仍去盖网格外的肩/衣服 —— 那会得到"有透明度
+    # 没颜色"的彩色尖刺。修复帧的目标是 `surface ∩ 修复图 alpha`（默认 key
+    # matte；none 模式是几何有效区），不再是整张 surface；否则没画到的颈部
+    # 会被做成灰白围脖。
+    # outside_alpha 对真实帧/修复帧都生效，因为目标统一是 loss_mask。
     # 复合拓扑（统一模型 / 生长路线）不吃这一块，它们必须看到衣服。
     mask:
       kind: surface
       dilate: 12
-      outside_alpha: 0.0
+      outside_alpha: 0.1
+    # 通用几何正则（默认全关）。当前只有 base 配方通过
+    # configs/train_base.yaml 的 geometry 块启用其中三项；rgb/avatar 不启用。
+    # 参数唯一来源是 YAML；训练入口不再传 --geo-*。
+    geometry:
+      enabled: false
+      neighbors: 4
+      # 只正则偏离 FLAME 表面 <= 该毫米数的高斯（0=不限）
+      skin_offset_mm: 0.0
+      # 颜色/边缘引导：邻域颜色差越大，平滑权重越低（0=不做）
+      color_sigma: 0.0
+      # 未观测 pair 的颜色平滑 loss（旧项，base 不用）
+      color_smooth: 0.0
+      # 未观测颜色拉向已观测均值（旧项，base 不用）
+      unseen_color: 0.0
+      # 显式 UV 颜色扩散（base 用 1.0；含 pose 残差 color_b）
+      uv_diffuse: 0.0
+      uv_diffuse_every: 500
+      uv_diffuse_steps: 32
+      uv_diffuse_start: 1000
+      uv_diffuse_residual: true
+      visibility_frames: 96
+      offset_smooth: 0.0
+      normal_smooth: 0.0
+      scale_smooth: 0.0
+      basis_offset_smooth: 0.0
+      basis_rotation_smooth: 0.0
+      normal_align: 0.0
+      scale_soft: 0.0
+      scale_soft_mm: 4.0
+      basis_l2: 0.0
+      start: 0
     # 感知损失：默认 0（只用 L1，最稳）。SSIM 抑制 L1 的过度平滑，
     # 基础训练可试 0.02–0.05；LPIPS 更贵、容易带来颜色/纹理副作用，
     # 建议 20000 步后再开 0.01–0.03。权重是相对 L1 的，别照搬后训练的 0.2。

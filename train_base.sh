@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # 基础模型入口 = 各向同性初始化 + 高 xyz 学习率 + spill/alpha（“优化版 RGBAvatar”）。
 #
-# 与 `train_rgb.sh` 的唯一差别是：base 开了 nv_spill 0.05 与 alpha 0.2；
+# 与 `train_rgb.sh` 的差别（base 的默认改进项）：
+#   1) nv_spill 0.05 + alpha 0.2；
+#   2) skin_offset_mm=12 + offset_smooth=1e-4 的 UV 邻域 offset 平滑；
+#   3) 未观测颜色扩散（uv_diffuse=1，含 color_b，96 帧可见性）。
 # 与 `avatar` 的差别是整套配方：各向同性 + 高 lr + 无修复图，
 # 而 avatar 是盘状 + 低 lr + 修复图。
 #
@@ -20,7 +23,7 @@ cd "$REPO_ROOT"
 MAIN_ENV="${MAIN_ENV:-live3dgs}"
 PY_RUN=(conda run -n "$MAIN_ENV" --no-capture-output python)
 
-usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 WORK="base"
@@ -40,16 +43,9 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$SUBJECT" ]] || { echo "[error] 需要 --subject" >&2; exit 2; }
 
-eval "$("${PY_RUN[@]}" scripts/show_recipe.py --name base --shell)"
-SSIM_W="${RECIPE_SSIM_WEIGHT:-0.1}"; LPIPS_W="${RECIPE_LPIPS_WEIGHT:-0}"
-SPILL_W="${RECIPE_SPILL_WEIGHT:-0.05}"; ALPHA_W="${RECIPE_ALPHA_WEIGHT:-0.2}"
-MODEL_CFG="${RECIPE_MODEL_CONFIG:-configs/model_rgb.yaml}"
-echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（各向同性、xyz lr 默认 8e-4、spill+alpha）"
+echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（配方 configs/train_base.yaml）"
 "${PY_RUN[@]}" scripts/train.py \
-  --subject "$SUBJECT" --work-name "$WORK" --stage base \
-  --model-config "$MODEL_CFG" \
-  --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
-  --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" \
+  --subject "$SUBJECT" --work-name "$WORK" --stage base --recipe base \
   $( (( FORCE )) && echo "--force" ) "${EXTRA[@]}"
 
 echo "[base] 完成：models/$SUBJECT/$WORK"

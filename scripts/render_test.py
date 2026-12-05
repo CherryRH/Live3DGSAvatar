@@ -136,6 +136,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="关闭大角度指标")
     p.add_argument("--large-angle-yaws", default="45,-45",
                    help="大角度指标用的 yaw（逗号分隔，默认 45,-45）")
+    p.add_argument("--camera-orbit", dest="camera_orbit",
+                   action="store_true", default=True,
+                   help="额外算相机绕转的无参考指标（纯头；默认开）")
+    p.add_argument("--no-camera-orbit", dest="camera_orbit",
+                   action="store_false", help="关闭相机绕转指标")
+    p.add_argument("--camera-orbit-yaws", default="45,-45,60,-60",
+                   help="相机绕转指标用的 yaw（默认 45,-45,60,-60）")
     p.add_argument("--showcase", dest="showcase", action="store_true",
                    default=True,
                    help="额外输出大角度展示视频（默认开）：yaw 0→40→-40→0，"
@@ -406,6 +413,80 @@ def _frontal_frame(scene, frames: list[int]) -> int:
     return int(cand[frontal_index(w)])
 
 
+def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
+    """相机绕转的**无参考**指标：固定 pose，只动相机。
+
+    和 `_large_angle_metrics` 的头转不是一回事：
+    - 头转测的是 pose-conditioned 外观/形变；
+    - 相机绕转测的是静态 3D 一致性。
+    没有 GT，所以只报 coverage/hole/outside/haze/锐度，不报 PSNR/SSIM/LPIPS。
+    """
+    import numpy as np
+    import torch
+
+    try:
+        from live3dgsavatar.core.render import render_frame
+        from live3dgsavatar.core.render.faceid import face_id_map
+        from live3dgsavatar.core.types import Camera
+        from live3dgsavatar.tracking.pose_drive import PoseDriver
+        from live3dgsavatar.tracking import view_turn
+        import nvdiffrast.torch as dr
+
+        if view_turn.is_body_rotation(scene):
+            return None
+        driver = PoseDriver(Path(args.data), device="cpu")
+        glctx = dr.RasterizeCudaContext()
+        camera = Camera.from_intrinsics_extrinsics(
+            K=scene.K, R=scene.R, T=scene.T,
+            width=scene.width, height=scene.height).to("cuda")
+    except Exception:
+        return None
+    n = driver.frames
+    held = int(round(n * float(args.test_ratio)))
+    base = driver.base_index(train_only=n - held)
+    pose = driver.turn(base, 0.0, 0.0)
+    verts = pose.mesh.unsqueeze(0).cuda()
+    weight = pose.weight.unsqueeze(0).cuda()
+    base_w2c = camera.w2c[0].detach().cpu()
+    yaws = [float(v) for v in str(args.camera_orbit_yaws).split(",")
+            if str(v).strip()]
+    from live3dgsavatar.core.metrics import sharpness as _sharpness
+    from live3dgsavatar.evaluation import HOLE_THRESHOLD
+
+    out: dict[str, dict] = {}
+    ref_sharp = None
+    for yaw in [0.0] + yaws:
+        cam = view_turn.orbit_camera(scene, verts[0], base_w2c, yaw, 0.0,
+                                     device="cuda")
+        mesh = _mesh_from_head(scene, verts)
+        with torch.no_grad():
+            res = render_frame(avatar, avatar_rasterizer[0], mesh, weight, cam,
+                               torch.zeros(1, 3, 1, 1, device="cuda"))
+            ids = face_id_map(verts, _faces(scene), cam, glctx, flip_y=False)
+        ids = ids[0] if ids.ndim == 3 else ids
+        surf = (ids >= 0).cpu().numpy()
+        alpha = res.alpha[0, 0].cpu().numpy()
+        color = res.color[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy()
+        white = color + (1.0 - alpha[..., None])
+        filled = alpha > HOLE_THRESHOLD
+        sharp = float(_sharpness(color * 255.0, surf) or 0.0)
+        if yaw == 0.0:
+            ref_sharp = sharp
+        out[f"{yaw:+.0f}"] = {
+            "coverage": (float((alpha[surf] > HOLE_THRESHOLD).mean())
+                         if surf.any() else 0.0),
+            "hole": (float((alpha[surf] < HOLE_THRESHOLD).mean())
+                     if surf.any() else 0.0),
+            "outside": float((filled & ~surf).sum()) / max(1, int(filled.sum())),
+            "haze": float(((alpha > 0.05) & (alpha < 0.9)
+                           & (white.mean(-1) < 0.9)).mean()),
+            "sharp": sharp,
+            "sharp_rel": (sharp / ref_sharp) if ref_sharp else None,
+            "area": int(filled.sum()),
+        }
+    return out
+
+
 def _large_angle_metrics(avatar, scene, args) -> dict | None:
     """大角度质量：±45° 视角变化，在**没有 GT** 的情况下量化几何/锐度/薄雾。
 
@@ -620,6 +701,14 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
             perf_large = None
     else:
         perf_large = None
+    if args.camera_orbit:
+        try:
+            perf_cam = _camera_orbit_metrics(avatar, scene, args)
+        except Exception as exc:                       # noqa: BLE001
+            print(f"      [warn] 相机绕转指标跳过：{type(exc).__name__}: {exc}")
+            perf_cam = None
+    else:
+        perf_cam = None
     perf = {
         "haze": (float(np.median(haze_vals)) if haze_vals else None),
         "mean_ms_per_frame": float(np.mean(per_frame_ms)),
@@ -630,6 +719,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         "fps_std": float(np.std(_fps)),
         "timing_note": "单次渲染遍历；warmup=1 帧；fps_std 是帧间离散度",
         "large_angle": perf_large,
+        "camera_orbit": perf_cam,
         "peak_memory_mib": torch.cuda.max_memory_allocated() / 2**20,
         "batch_size": args.batch_size,
         "num_gaussian": int(avatar.num_gaussians),

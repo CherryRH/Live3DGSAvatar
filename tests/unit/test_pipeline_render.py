@@ -331,3 +331,63 @@ def test_evaluator_mask_region_restricts_psnr() -> None:
             mask_region="torso")(_Src())
     # 只看躯干区：预测与目标完全一致 → PSNR 上限
     assert metrics["psnr"] >= 99.9
+
+
+class _HalfSurfaces:
+    """表面 mask 缓存替身：上半在 FLAME 表面内，下半在表面外。"""
+
+    def stack(self, batch):
+        s = torch.zeros(batch.mask.shape, dtype=torch.bool)
+        s[:, :, :4, :] = True
+        return s
+
+
+def test_territory_alpha_target_is_loss_mask() -> None:
+    """开 surface mask 后，真实帧 alpha 目标必须跟 loss_mask 同域。
+
+    网格外的前景（肩/衣服）不在光度损失里，alpha 就不能要求它不透明；
+    否则就是"有透明度、没颜色"的彩色尖刺。
+    """
+    batch = _batch()
+    batch.is_repair = torch.zeros(1, dtype=torch.bool)
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(1), gaussians=None)
+
+    with patched(R, forward_avatar=fake_forward):
+        out = _render_fn(RenderSetup(stage="base", territory=True,
+                                     territory_dilate=0),
+                         surfaces=_HalfSurfaces())(torch.zeros(1, 4, 3), None,
+                                                   batch, 0)
+    assert out.alpha_target is not None
+    assert torch.equal(out.alpha_target, out.loss_mask)
+    assert float(out.alpha_target[0, 0, :4, :].min()) > 0.99   # 表面内
+    assert float(out.alpha_target[0, 0, 4:, :].max()) < 1e-5   # 表面外 = 0
+
+
+def test_territory_repair_alpha_target_is_valid_mask() -> None:
+    """修复帧的 alpha 目标 = 光度有效区，不是整张表面。
+
+    表面内 base 没画到的地方（这里用 matte 之外的区域代表）没有颜色监督，
+    alpha 目标也必须是 0，否则会得到一圈灰白色的"围脖"。
+    """
+    batch = _batch()
+    batch.is_repair = torch.ones(1, dtype=torch.bool)
+    batch.mask = torch.zeros(1, 1, 8, 8, dtype=torch.bool)
+    batch.mask[:, :, :4, :4] = True
+    batch.surface = torch.zeros(1, 1, 8, 8, dtype=torch.bool)
+    batch.surface[:, :, :4, :] = True
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(1), gaussians=None)
+
+    with patched(R, forward_avatar=fake_forward):
+        out = _render_fn(RenderSetup(stage="base", territory=True,
+                                     territory_dilate=0),
+                         surfaces=_AllTrueSurfaces())(torch.zeros(1, 4, 3),
+                                                      None, batch, 0)
+    assert torch.equal(out.alpha_target, out.loss_mask)
+    assert float(out.alpha_target[0, 0, :4, 4:].max()) < 1e-5
+    assert float(out.alpha_target[0, 0, 4:, :].max()) < 1e-5

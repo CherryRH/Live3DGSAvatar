@@ -27,7 +27,7 @@ tex 分辨率变化，默认几万级）。每帧由 129 维驱动参数生成�
 | 集合 | UV tex 256 直接绑定 | UV tex 256 直接绑定 | 合并 tex 512 统一集合 |
 | xyz 学习率 | 8e-4 | 8e-4 | 2e-4 |
 | 损失 | L1 + SSIM 0.1 | L1 + SSIM 0.1 | L1 + SSIM 0.1 |
-| 额外监督 | — | `nv_spill` 0.05 + `alpha` 0.2 | `nv_spill` 0.05 + `alpha` 0.2 |
+| 额外监督 | — | `nv_spill` 0.05 + `alpha` 0.2 + **UV 扩散/近表面 offset** | `nv_spill` 0.05 + `alpha` 0.2 |
 | mask 口径 | 全图（`--mask full`，保留参照口径） | **FLAME 网格内**（+12 px，默认） | 同左 |
 | 训练数据 | 真实帧 | 真实帧 | 真实帧 + **修复图 2 张/批**（默认退火：前 50% 步 2 张，之后 1 张） |
 | 背景 | 黑底 | 黑底 | 黑底 |
@@ -38,8 +38,10 @@ tex 分辨率变化，默认几万级）。每帧由 129 维驱动参数生成�
 （`PSNR + 50·SSIM + 50·(1−LPIPS)`）选模、patience 4 早停；LPIPS 默认不进损失
 （`--lpips` 可选）。`avatar_norep` 是 `avatar` 关掉修复图的对照。
 
-**修复图**：由 `base` 模型按目标头姿渲染 → SyncFix 修复 → 背景色键控抠图
-（另有两道有效性检查：FLAME 头部区最大连通缺口、渲染轮廓外新增内容）。
+**修复图**：由 `base` 模型按目标头姿渲染 → SyncFix 修复 → 背景色键控
+（`repair.mask: key`，只做背景色判定 + 填洞 + 最大连通域；**不做** 10px
+边缘带/内缩）。训练时修复帧的 mask 再与头转后的 FLAME 表面相交，所以
+肩部/远处背景不会进入监督。`none`/`surface`/`birefnet` 保留作对照。
 
 **大角度语义**：数据集里的"转头"是头动、肩胸不动，所以**纯头模型**的视角按
 头转渲染（驱动 FLAME 头姿，与 GT 一致）；**带躯干的统一模型**按整体旋转
@@ -142,7 +144,7 @@ bash run_gui.sh --subject <对象> --work-name base
 |---|---|---|
 | `setup_env.sh` | 创建 conda 环境、编译本地 CUDA 扩展 | `live3dgs` 环境 |
 | `build_dataset.sh` | 跟踪、对齐并烘焙训练数据 | `datasets/<对象>/` |
-| `train_base.sh` | 基础模型（各向同性初始化 + 高 lr + spill/alpha，修复图来源） | `models/<对象>/base/` |
+| `train_base.sh` | 基础模型（`--recipe base`：各向同性 + 高 lr + spill/alpha + UV 扩散，修复图来源） | `models/<对象>/base/` |
 | `train_avatar.sh` | 盘状初始化 + 低 lr + 修复图（默认退火 2/8→1/8），可选挂加密 | `models/<对象>/<版本>/` |
 | `train_rgb.sh` | RGBAvatar 风格参照（各向同性球、L1+SSIM 0.1、黑底、无 spill/alpha/修复图） | `models/<对象>/rgb/` |
 | `make_region_masks.py` | 从人像解析估领口、写 `region_masks.npz`（只加掩码） | `datasets/<对象>/region_masks.npz` |
@@ -170,6 +172,7 @@ bash train_avatar.sh --subject <对象>            # 默认：修复图 + 退火
 bash train_avatar.sh --subject <对象> --densify  # 挂上加密
 bash train_avatar.sh --subject <对象> --lpips    # 额外开 LPIPS（更慢）
 bash train_avatar.sh --subject <对象> --no-repairs   # 无修复图对照
+bash train_avatar.sh --subject <对象> --base base_uv # 指定修复图来源
 
 # 评测（默认末尾留出集全部；--frames 可只测前 N 帧）
 bash eval.sh --subject <对象> --work-name <版本> --frames 200
