@@ -67,5 +67,6 @@ ARGS=(--subject "$SUBJECT" --work-name "$WORK"
 
 info "完成：models/$SUBJECT/$WORK"
 info "评测：python scripts/eval_work.py --subject $SUBJECT --work $WORK"
-(( RUN_EVAL )) && [[ -f "models/$SUBJECT/$WORK/model.ply" ]] && \
+if (( RUN_EVAL )) && [[ -f "models/$SUBJECT/$WORK/model.ply" ]]; then
   "${PY_RUN[@]}" scripts/eval_work.py --subject "$SUBJECT" --work "$WORK"
+fi

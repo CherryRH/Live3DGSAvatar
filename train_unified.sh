@@ -96,6 +96,7 @@ info "续训：$INIT_DIR → models/$SUBJECT/$WORK（$RECIPE_ITERATIONS 步）"
 TRAIN_ARGS=(--subject "$SUBJECT" --work-name "$WORK"
             --init-ply "$INIT_DIR/model.ply"
             --model-config "$INIT_DIR/config.yaml"
+            --static-mesh "$INIT_DIR/static_mesh.npz"
             --iterations "$RECIPE_ITERATIONS"
             --lr-scale "${RECIPE_LR_SCALE:-1.0}")
 (( FORCE )) && TRAIN_ARGS+=(--force)
