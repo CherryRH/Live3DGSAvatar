@@ -98,8 +98,8 @@ def main(argv=None) -> int:
                          batch_size=1)
     # SMPL-X 模板是 T-pose；先把上臂/前臂自然放下，再做焊接预览。
     pose = torch.zeros(1, 165)
-    pose[0, 14 * 3 + 2] = np.deg2rad(45.0)    # 右肩
-    pose[0, 16 * 3 + 2] = np.deg2rad(-45.0)   # 左肩
+    pose[0, 14 * 3 + 2] = np.deg2rad(60.0)    # 右肩
+    pose[0, 16 * 3 + 2] = np.deg2rad(-60.0)   # 左肩
     out = model(body_pose=pose[:, 3:66], return_verts=True)
     V = np.asarray(out.vertices.detach().numpy()[0], np.float64)
     J = np.asarray(out.joints.detach().numpy()[0], np.float64)
@@ -125,8 +125,9 @@ def main(argv=None) -> int:
         neck_n = -neck_n
     mesh = trimesh.Trimesh(V, F, process=False)
     # 保留平面负侧（身体在下），切掉头
+    neck_origin = neck_c + 0.03 * neck_n
     mesh = trimesh.intersections.slice_mesh_plane(
-        mesh, -neck_n, neck_c, cap=False)
+        mesh, -neck_n, neck_origin, cap=False)
     # 切掉下半身
     waist_y = neck_c[1] - 0.34
     mesh = trimesh.intersections.slice_mesh_plane(
@@ -170,7 +171,19 @@ def main(argv=None) -> int:
     # 先缩小 100 边与 30 边的开口差，再桥接，避免大折扇。
     flame_pts = neck_base[flame_order]
     target = flame_pts[(np.arange(len(body_ring)) * n // len(body_ring)) % n]
-    body_v[body_ring] = 0.15 * body_v[body_ring] + 0.85 * target
+    body_v[body_ring] = 0.35 * body_v[body_ring] + 0.65 * target
+
+    # 焊口局部 Laplacian 平滑：只动 body 边界顶点，减少桥接后的折面。
+    adj_body = [set() for _ in range(len(body_v))]
+    for f in body_f:
+        a, b, c = int(f[0]), int(f[1]), int(f[2])
+        adj_body[a].update((b, c)); adj_body[b].update((a, c)); adj_body[c].update((a, b))
+    for _ in range(3):
+        old = body_v.copy()
+        for v in body_ring:
+            nb = list(adj_body[v])
+            if nb:
+                body_v[v] = 0.5 * old[v] + 0.5 * old[nb].mean(axis=0)
 
     off = len(head_v)
     comp_v = np.concatenate([head_v, body_v], axis=0)
