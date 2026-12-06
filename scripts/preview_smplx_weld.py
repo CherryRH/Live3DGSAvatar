@@ -171,14 +171,14 @@ def main(argv=None) -> int:
     # 先缩小 100 边与 30 边的开口差，再桥接，避免大折扇。
     flame_pts = neck_base[flame_order]
     target = flame_pts[(np.arange(len(body_ring)) * n // len(body_ring)) % n]
-    body_v[body_ring] = 0.35 * body_v[body_ring] + 0.65 * target
+    body_v[body_ring] = 0.15 * body_v[body_ring] + 0.85 * target
 
     # 焊口局部 Laplacian 平滑：只动 body 边界顶点，减少桥接后的折面。
     adj_body = [set() for _ in range(len(body_v))]
     for f in body_f:
         a, b, c = int(f[0]), int(f[1]), int(f[2])
         adj_body[a].update((b, c)); adj_body[b].update((a, c)); adj_body[c].update((a, b))
-    for _ in range(3):
+    for _ in range(8):
         old = body_v.copy()
         for v in body_ring:
             nb = list(adj_body[v])
