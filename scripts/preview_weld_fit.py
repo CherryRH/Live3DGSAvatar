@@ -44,8 +44,26 @@ def main(argv=None) -> int:
         Vt = np.asarray(z["verts"], np.float64)
         Ft = np.asarray(z["faces"], np.int64)
         n_head = int(z["n_head"])
+        ring_n = int(z["torso_ring_count"])
+        band_rings = int(z["band_rings"]) if "band_rings" in z.files else 1
+        head_ring = np.asarray(z["head_ring"], np.int64)
     R, t = w2v[:3, :3], w2v[:3, 3]
-    torso_f = Ft[np.all(Ft >= n_head, axis=1)]
+    # 躯干 = 所有含躯干顶点的面（含焊带），纯头面不算
+    torso_f = Ft[Ft.max(1) >= n_head]
+    n_band = (band_rings - 1) * ring_n
+    kn = band_rings - 1
+
+    def compose(fi):
+        """头逐帧，焊带跟着当帧颈环重建，躯干静态。"""
+        head = meshes[fi]
+        if kn <= 0:
+            return np.concatenate([head, Vt[n_head:]], 0)
+        p_neck = head[head_ring]
+        p_tube = Vt[n_head + n_band:n_head + n_band + ring_n]
+        band = np.stack([(1 - t) * p_neck + t * p_tube
+                         for t in np.arange(1, kn + 1) / (kn + 1)], 0)
+        return np.concatenate([head, band.reshape(-1, 3),
+                               Vt[n_head + n_band:]], 0)
     print("head faces", np.sum(np.all(Ft < n_head, axis=1)),
           "torso faces", len(torso_f))
 
@@ -86,7 +104,7 @@ def main(argv=None) -> int:
         rgba = np.array(Image.open(data / "images" / f"{name}.png"))
         img = rgba[:, :, :3]
         alpha = rgba[:, :, 3] > 128
-        V = np.concatenate([meshes[fi], Vt[n_head:]], 0)
+        V = compose(fi)
         uv, depth = project(V)
         m_all = raster(uv, Ft)
         m_torso = raster(uv, torso_f)
