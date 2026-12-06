@@ -109,9 +109,10 @@ def main(argv=None) -> int:
     import shutil
 
     shutil.copyfile(asset_path, out / "torso_asset.npz")
-    fit_report = Path(asset_path).parent / "torso_fit.json"
-    if fit_report.is_file():
-        shutil.copyfile(fit_report, out / "torso_fit.json")
+    for extra in ("torso_fit.json", "torso_pose.npz", "torso_align.json"):
+        src = Path(asset_path).parent / extra
+        if src.is_file():
+            shutil.copyfile(src, out / extra)
     (out / "config.yaml").write_text(
         "# 由 scripts/merge_avatar_layers.py 生成：头层 + 躯干层合并成**一个** work。\n"
         f"# 拓扑是复合网格：FLAME + 静态躯干（见 {STATIC_MESH_NAME}）。\n"

@@ -32,3 +32,13 @@ torso:
     depth_scale_min: 0.7    # 前后深度相对模板的缩放范围
     depth_scale_max: 1.3
     max_offset_px: 60       # component 模式下离投影中心的最大像素距离
+
+  # 躯干逐帧对齐（`scripts/init_torso.py --align`）：
+  # 估计相对参考帧的 2D 相似变换，存成 `torso_pose.npz`，由 StaticLayer 按帧应用。
+  align:
+    enabled: false         # 实验：逐帧平移对齐；首版收益不稳定，默认关
+    reference_frame: null   # null = torso_asset.meta["frame"]
+    min_area: 256           # 躯干 mask 少于此像素的帧跳过
+    smooth: 9               # 时间轴中值/高斯平滑窗口（帧）
+    max_scale_delta: 0.0    # 躯干对齐先只做平移；尺度会放大小/位移错误
+    max_shift_px: 12        # 允许的像素平移（躯干轻微晃动）

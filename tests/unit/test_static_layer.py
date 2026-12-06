@@ -64,6 +64,36 @@ def test_append_to_offsets_vertices_and_uvs() -> None:
                        torch.from_numpy(layer.uv_faces).long() + n_flame_uv)
 
 
+def test_static_layer_applies_per_frame_pose(tmp_path) -> None:
+    layer = _layer(verts=4, faces=6)
+    poses = np.stack([np.eye(4, dtype=np.float32),
+                      np.array([[1, 0, 0, 0.1],
+                                [0, 1, 0, -0.2],
+                                [0, 0, 1, 0.3],
+                                [0, 0, 0, 1]], np.float32)])
+    posed = StaticLayer(verts=layer.verts, faces=layer.faces,
+                        uvs=layer.uvs, uv_faces=layer.uv_faces, poses=poses)
+    assert np.allclose(posed.vertices_for(0), layer.verts)
+    assert np.allclose(posed.vertices_for(1), layer.verts + [0.1, -0.2, 0.3])
+
+    # 按帧 index 拼接到复合拓扑
+    frames = [{"mesh": torch.zeros(2, 3), "blend_weight": torch.zeros(3),
+               "index": 1}]
+    faces = torch.tensor([[0, 1, 2]])
+    uvs = torch.zeros(3, 2)
+    uvf = torch.tensor([[0, 1, 2]])
+    posed.append_to(frames, faces, uvs, uvf)
+    tail = frames[0]["mesh"][2:].numpy()
+    assert np.allclose(tail, posed.vertices_for(1))
+
+    # 落盘时 pose 与 static_mesh 同目录，load 自动读取
+    posed.save(tmp_path / STATIC_MESH_NAME)
+    np.savez(tmp_path / "torso_pose.npz", matrices=poses)
+    back = StaticLayer.load(tmp_path / STATIC_MESH_NAME)
+    assert back.poses is not None and back.poses.shape == (2, 4, 4)
+    assert np.allclose(back.vertices_for(1), posed.vertices_for(1))
+
+
 def test_resolve_static_mesh_only_when_present(tmp_path) -> None:
     assert resolve_static_mesh(None) is None
     assert resolve_static_mesh(tmp_path) is None

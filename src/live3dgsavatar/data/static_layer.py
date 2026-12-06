@@ -42,12 +42,14 @@ class StaticLayer:
         faces: `[F,3]` 三角面（索引相对本网格，**未**偏移）
         uvs: `[Vuv,2]`
         uv_faces: `[F,3]`，与 `faces` 逐面对应
+        poses: 可选的逐帧仿射 `[N,4,4]`（`torso_pose.npz`）；None = 静止
     """
 
     verts: np.ndarray
     faces: np.ndarray
     uvs: np.ndarray
     uv_faces: np.ndarray
+    poses: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.verts = np.asarray(self.verts, np.float32)
@@ -67,6 +69,11 @@ class StaticLayer:
             raise ValueError("faces 引用了不存在的顶点")
         if int(self.uv_faces.max(initial=-1)) >= int(self.uvs.shape[0]):
             raise ValueError("uv_faces 引用了不存在的 UV 顶点")
+        if self.poses is not None:
+            self.poses = np.asarray(self.poses, np.float32)
+            if self.poses.ndim != 3 or self.poses.shape[1:] != (4, 4):
+                raise ValueError(
+                    f"poses 应为 [N,4,4]，实际 {self.poses.shape}")
 
     @property
     def num_verts(self) -> int:
@@ -75,6 +82,16 @@ class StaticLayer:
     @property
     def num_faces(self) -> int:
         return int(self.faces.shape[0])
+
+    def vertices_for(self, index: int | None = None) -> np.ndarray:
+        """取第 `index` 帧的静态顶点；无 poses/越界时返回参考形状。"""
+        if self.poses is None or index is None:
+            return self.verts
+        i = int(index)
+        if i < 0 or i >= int(self.poses.shape[0]):
+            return self.verts
+        m = self.poses[i]
+        return (self.verts @ m[:3, :3].T + m[:3, 3]).astype(np.float32)
 
     # ------------------------------------------------------------- 拼接 --
     def append_to(self, frames: list[dict], faces, uvs, uv_faces):
@@ -94,8 +111,9 @@ class StaticLayer:
         v_off = int(frames[0]["mesh"].shape[0])
         uv_off = int(uvs.shape[0])
         device = frames[0]["mesh"].device
-        sv = torch.from_numpy(self.verts).to(device)
-        for fr in frames:
+        for pos, fr in enumerate(frames):
+            idx = int(fr.get("index", pos))
+            sv = torch.from_numpy(self.vertices_for(idx)).to(device)
             fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
         faces2 = torch.cat(
             [faces, torch.from_numpy(self.faces).to(device) + v_off], dim=0)
@@ -123,8 +141,13 @@ class StaticLayer:
                        if k not in d.files]
             if missing:
                 raise ValueError(f"{path} 缺少字段 {missing}")
+            pose_path = path.with_name("torso_pose.npz")
+            poses = None
+            if pose_path.is_file():
+                with np.load(pose_path) as p:
+                    poses = p["matrices"] if "matrices" in p.files else None
             return cls(verts=d["verts"], faces=d["faces"], uvs=d["uvs"],
-                       uv_faces=d["uv_faces"])
+                       uv_faces=d["uv_faces"], poses=poses)
 
 
 def resolve_static_mesh(work_dir: Path | str | None) -> Path | None:

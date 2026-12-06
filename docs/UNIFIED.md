@@ -118,6 +118,16 @@ densify: true
 躯干默认**精确冻结**几何，只学颜色/不透明度。`free_static_geometry=true` 只作为
 实验，不应作为默认（静态躯干的形状不应由损失随意推动）。
 
+### 4.1 躯干逐帧对齐（实验）
+
+`scripts/init_torso.py --align`（或 `torso.align.enabled=true`）会用躯干 mask 估计
+相对参考帧的 2D 平移，转成以躯干中心为 pivot 的世界空间矩阵，写入
+`torso_pose.npz`；`StaticLayer`/`ManifestSource`/`Scene` 在训练、验证、渲染时
+按帧应用同一个变换。几何仍精确冻结，对齐只负责让规范躯干跟随人物轻微晃动。
+
+首版只做平移（`max_scale_delta=0`），默认关闭：从 mask 中心估计的运动对头部
+遮挡/领口边界敏感，收益还不稳定；需要更好的运动源（颈环/轮廓优化）再开。
+
 精确冻结只解决“漂移”，不解决“覆盖”：固定几何上的高斯密度/尺度由初始化和
 `tex_size` 决定；若仍有漏光/条纹，先补采样或做受控的 O 加密，而不是重新放开几何。
 

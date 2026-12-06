@@ -227,7 +227,8 @@ def _load_from_checkpoint(
     out = []
     for i in range(start, start + n):
         mesh, weight = ds.mesh_and_weight(i, flame)
-        out.append({"mesh": mesh.to(device), "blend_weight": weight.to(device)})
+        out.append({"mesh": mesh.to(device), "blend_weight": weight.to(device),
+                    "index": int(i)})
 
     if not out:
         raise ValueError(f"{data_dir.name} 里没有可用帧（frames={frames}）")
@@ -341,7 +342,8 @@ def _load_from_manifest(
                 f"frame_offset={frame_offset} 越界（总帧数 {total}）")
         out = [
             {"mesh": torch.from_numpy(meshes[i].astype(np.float32, copy=True)).to(device),
-             "blend_weight": torch.from_numpy(weights[i].astype(np.float32, copy=True)).to(device)}
+             "blend_weight": torch.from_numpy(weights[i].astype(np.float32, copy=True)).to(device),
+             "index": int(i)}
             for i in range(start, start + n)
         ]
 

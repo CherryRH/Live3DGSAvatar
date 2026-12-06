@@ -42,6 +42,10 @@ def parse_args(argv=None):
                    help="不拟合，直接使用资产模板")
     p.add_argument("--fit-frames", type=int, default=None,
                    help="覆盖 torso.fit.frames（抽样帧数）")
+    p.add_argument("--align", dest="align", action="store_true", default=None,
+                   help="估计逐帧躯干对齐（默认取 torso.align.enabled）")
+    p.add_argument("--no-align", dest="align", action="store_false",
+                   help="不做躯干逐帧对齐")
     p.add_argument("--device", default="cuda")
     return p.parse_args(argv)
 
@@ -63,6 +67,8 @@ def main(argv=None) -> int:
     import yaml
 
     from live3dgsavatar.data.torso_asset import TorsoAsset
+    from live3dgsavatar.data.torso_align import (TorsoAlignSettings,
+                                                 estimate_torso_pose)
     from live3dgsavatar.data.torso_fit import TorsoFitSettings, fit_torso_asset
 
     cfg = load_config()
@@ -91,6 +97,16 @@ def main(argv=None) -> int:
           + (f"（{fit_report['frames_used']} 帧，{fit_report['mode']}）"
              if fit_report else ""))
 
+    align_settings = TorsoAlignSettings.from_config(cfg)
+    do_align = (align_settings.enabled if args.align is None
+                else bool(args.align))
+    align_report = None
+    align_matrices = None
+    if do_align:
+        align_settings = replace(align_settings, enabled=True)
+        align_matrices, align_report = estimate_torso_pose(
+            asset, data_dir, cfg, settings=align_settings)
+
     rings = int(args.rings)
     if 0 < rings < asset.rings:
         n = asset.ring_n
@@ -108,6 +124,13 @@ def main(argv=None) -> int:
 
         (out / "torso_fit.json").write_text(
             json.dumps(fit_report, indent=2, ensure_ascii=False),
+            encoding="utf-8")
+    if align_matrices is not None:
+        np.savez_compressed(out / "torso_pose.npz", matrices=align_matrices)
+        import json
+
+        (out / "torso_align.json").write_text(
+            json.dumps(align_report, indent=2, ensure_ascii=False),
             encoding="utf-8")
 
     model_config = args.model_config

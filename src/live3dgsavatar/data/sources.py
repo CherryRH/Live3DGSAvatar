@@ -167,10 +167,11 @@ class ManifestSource:
             self._names = [str(n) for n in d["names"]] if "names" in d.files else [
                 f"{i:05d}" for i in range(self._mesh.shape[0])]
         if self.static is not None:
-            sv = np.asarray(self.static.verts, dtype=np.float32)
             n = self._mesh.shape[0]
-            self._mesh = np.concatenate(
-                [self._mesh, np.broadcast_to(sv, (n,) + sv.shape)], axis=1)
+            # 逐帧仿射（`torso_pose.npz`）在这里落地；没有 pose 时就是常量。
+            sv = np.stack([np.asarray(self.static.vertices_for(i), np.float32)
+                           for i in range(n)])
+            self._mesh = np.concatenate([self._mesh, sv], axis=1)
         self._n_all = self._mesh.shape[0]
         if self._use_cache:
             cache = self.root / self.CACHE_NAME

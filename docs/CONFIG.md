@@ -88,6 +88,10 @@ unified 通过 `unified.mechanisms.geometry_reg=true` 复用此块，但 `rows` 
 centerline/blend_rings/blend_shape_rings/min_scale/max_scale/depth_scale_min/
 depth_scale_max/max_offset_px`。
 
+`configs/torso.yaml` 的 `torso.align` 是逐帧对齐实验：`enabled/reference_frame/
+min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`，
+由 `StaticLayer` 按帧应用；首版默认关闭。
+
 `train.pipeline.novel_view`：新视角 spill。`every` 频率、`spill_weight` 权重、
 `spill_margin` 表面外余量、`alpha_min/max` 只罚半透明带；`hole_weight` 默认 0。
 
