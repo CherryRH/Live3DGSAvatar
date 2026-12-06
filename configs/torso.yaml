@@ -23,9 +23,12 @@ torso:
     band_px: 2              # 行带半高，抑制单行锯齿
     smooth: 0.5             # 环间平滑 sigma；0=不平滑
     mode: full              # full=整行（含肩/袖）；component=离中心最近的连通块
+    asymmetric: true        # 左右半径分别拟合；false=取平均
+    centerline: template    # template=沿用模板中心线（推荐）；vertical=强制颈环中心竖直
+    blend_rings: 4          # 颈环 y 倾斜到水平环的过渡环数
+    blend_shape_rings: 1    # 颈环 x/z 到拟合截面的过渡环数（1=肩部不被收窄）
     min_scale: 0.5          # 相对模板的宽度下限
     max_scale: 1.35         # 相对模板的宽度上限（防止把手臂当躯干）
     depth_scale_min: 0.7    # 前后深度相对模板的缩放范围
     depth_scale_max: 1.3
-    max_center_m: 0.08      # 环中心相对模板的最大偏移
     max_offset_px: 60       # component 模式下离投影中心的最大像素距离

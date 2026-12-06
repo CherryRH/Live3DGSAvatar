@@ -61,10 +61,14 @@ def _dataset(tmp_path: Path, frames: int = 8) -> Path:
 
 def test_fit_settings_read_nested_config() -> None:
     cfg = _Cfg({"torso": {"fit": {"enabled": True, "frames": 12,
-                                  "mode": "component", "max_scale": 1.2}}})
+                                  "mode": "component", "max_scale": 1.2,
+                                  "asymmetric": True, "centerline": "template",
+                                  "blend_rings": 3, "blend_shape_rings": 2}}})
     s = TorsoFitSettings.from_config(cfg)
     assert s.enabled is True and s.frames == 12
     assert s.mode == "component" and s.max_scale == pytest.approx(1.2)
+    assert s.asymmetric is True and s.centerline == "template"
+    assert (s.blend_rings, s.blend_shape_rings) == (3, 2)
     with pytest.raises(ValueError, match="mode"):
         TorsoFitSettings.from_config(
             _Cfg({"torso": {"fit": {"mode": "bad"}}}))

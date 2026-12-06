@@ -84,8 +84,9 @@ unified 通过 `unified.mechanisms.geometry_reg=true` 复用此块，但 `rows` 
 
 `configs/torso.yaml` 的 `torso.fit` 是躯干形状拟合参数（帧数、轮廓取法、
 宽度/深度夹紧、环间平滑）；它只影响 `init_torso --fit` 生成的资产，不进入训练循环。
-键：`enabled/frames/min_frames/min_pixels/band_px/smooth/mode/min_scale/
-max_scale/depth_scale_min/depth_scale_max/max_center_m/max_offset_px`。
+键：`enabled/frames/min_frames/min_pixels/band_px/smooth/mode/asymmetric/
+centerline/blend_rings/blend_shape_rings/min_scale/max_scale/depth_scale_min/
+depth_scale_max/max_offset_px`。
 
 `train.pipeline.novel_view`：新视角 spill。`every` 频率、`spill_weight` 权重、
 `spill_margin` 表面外余量、`alpha_min/max` 只罚半透明带；`hole_weight` 默认 0。

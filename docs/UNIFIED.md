@@ -98,10 +98,13 @@ densify: true
 躯干来自 `torso_asset.npz`，但不再直接使用通用模板：`train_unified.sh` 默认
 运行 `scripts/init_torso.py --fit`，先拟合一版人物躯干，再合并/续训。
 
-- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计半宽、中心、
+- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计左右半宽、中心、
   前后深度；参数在 `configs/torso.yaml` 的 `torso.fit`，每环结果写进资产 meta
-  和 work 里的 `torso_fit.json`；
-- **高度**：默认 `torso_rings: 0`，保留资产完整上半身（20 环），不按画面裁。
+  和 work 里的 `torso_fit.json`。左右半宽可分别拟合（`asymmetric`），环间用
+  PCHIP 曲线平滑；
+- **高度与衔接**：默认 `torso_rings: 0`，保留资产完整上半身（20 环），不按画面裁；
+  颈环到水平管用 `blend_rings` 平滑过渡 y，`blend_shape_rings` 控制 x/z 进入拟合
+  截面的速度，避免肩部硬折点；
   下方不可见的环仍保留，避免轻微晃动/俯仰时露出底面；具体高斯覆盖区域以后
   再做自适应，不先改环数；
 - **采样**：`torso_tex: 256`（256²），`tex_size: 384` 给“头 512² + 躯干 256²”
