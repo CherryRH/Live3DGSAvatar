@@ -70,6 +70,7 @@ def main(argv=None) -> int:
     import torch
     import cv2
     import smplx
+    import trimesh
     from PIL import Image, ImageDraw
     from smplx.lbs import batch_rodrigues
 
@@ -97,8 +98,8 @@ def main(argv=None) -> int:
                          batch_size=1)
     # SMPL-X 模板是 T-pose；先把上臂/前臂自然放下，再做焊接预览。
     pose = torch.zeros(1, 165)
-    pose[0, 14 * 3 + 2] = np.deg2rad(60.0)    # 右肩
-    pose[0, 16 * 3 + 2] = np.deg2rad(-60.0)   # 左肩
+    pose[0, 14 * 3 + 2] = np.deg2rad(45.0)    # 右肩
+    pose[0, 16 * 3 + 2] = np.deg2rad(-45.0)   # 左肩
     out = model(body_pose=pose[:, 3:66], return_verts=True)
     V = np.asarray(out.vertices.detach().numpy()[0], np.float64)
     J = np.asarray(out.joints.detach().numpy()[0], np.float64)
@@ -116,30 +117,39 @@ def main(argv=None) -> int:
     J = scale * (J - neck_j) + neck_c
     print("scale", round(scale, 4))
 
-    neck_cut = neck_c[1] + 0.015
-    waist_cut = neck_c[1] - 0.34
-    keep_v = ((V[:, 1] <= neck_cut) & (V[:, 1] >= waist_cut))
-    # 去掉 head 权重主导的顶点；手臂/上臂自然保留（不再只取躯干权重）。
-    head_w = W[:, 15]
-    keep_v &= head_w < 0.5
-    idx = np.where(keep_v)[0]
-    remap = -np.ones(len(V), np.int64); remap[idx] = np.arange(len(idx))
-    f_keep = F[np.all(keep_v[F], axis=1)]
-    body_v = V[idx]
-    body_f = remap[f_keep]
-    body_w = W[idx]
-    print("body", body_v.shape, body_f.shape)
+    # 关键：按 FLAME 颈环拟合平面切 SMPL-X，而不是随便取一个水平 y。
+    # 这样接缝高度/倾斜和 FLAME 环一致。
+    _, _, vh = np.linalg.svd(neck_base - neck_c)
+    neck_n = vh[-1]
+    if float(np.dot(neck_n, np.array([0.0, 1.0, 0.0]))) < 0:
+        neck_n = -neck_n
+    mesh = trimesh.Trimesh(V, F, process=False)
+    # 保留平面负侧（身体在下），切掉头
+    mesh = trimesh.intersections.slice_mesh_plane(
+        mesh, -neck_n, neck_c, cap=False)
+    # 切掉下半身
+    waist_y = neck_c[1] - 0.34
+    mesh = trimesh.intersections.slice_mesh_plane(
+        mesh, np.array([0.0, 1.0, 0.0]), np.array([0.0, waist_y, 0.0]),
+        cap=False)
+    body_v = np.asarray(mesh.vertices, np.float64)
+    body_f = np.asarray(mesh.faces, np.int64)
+    # slice 会产生新顶点：权重取最近的原 SMPL-X 顶点（可视化用）。
+    from scipy.spatial import cKDTree
+    _, nearest = cKDTree(V).query(body_v)
+    body_w = W[nearest]
+    print("body", body_v.shape, body_f.shape, "neck plane", np.round(neck_n, 3))
 
     loops, adj = _boundary_loops(body_f)
     cands = []
     for loop in loops:
         pts = body_v[loop]
         c = pts.mean(0)
-        cands.append((float(np.linalg.norm(c[[0, 2]] - neck_c[[0, 2]])),
-                      -float(c[1]), loop))
+        cands.append((float(np.linalg.norm(c - neck_c)), loop))
     cands.sort()
-    neck_loop = _order_loop(cands[0][2], adj)
-    print("neck loop", len(neck_loop), "cands", [(round(a, 3), round(b, 3)) for a, b, _ in cands[:4]])
+    neck_loop = _order_loop(cands[0][1], adj)
+    print("neck loop", len(neck_loop), "cands",
+          [round(a, 3) for a, _ in cands[:4]])
     _lp = body_v[neck_loop]
     print("loop bounds", np.round(_lp.min(0), 3), np.round(_lp.max(0), 3))
 
@@ -160,7 +170,7 @@ def main(argv=None) -> int:
     # 先缩小 100 边与 30 边的开口差，再桥接，避免大折扇。
     flame_pts = neck_base[flame_order]
     target = flame_pts[(np.arange(len(body_ring)) * n // len(body_ring)) % n]
-    body_v[body_ring] = target.copy()
+    body_v[body_ring] = 0.15 * body_v[body_ring] + 0.85 * target
 
     off = len(head_v)
     comp_v = np.concatenate([head_v, body_v], axis=0)
