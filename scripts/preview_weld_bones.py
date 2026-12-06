@@ -33,6 +33,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--mesh", type=Path,
                    default=REPO_ROOT / "data/shoulder_mesh/flame2023_extended.pkl")
+    p.add_argument("--verts", type=Path, default=None,
+                   help="可选：用另一份 npz 的 verts 覆盖几何（顶点顺序需一致）")
     p.add_argument("--out", type=Path,
                    default=REPO_ROOT / "output/diag/weld_neck_turn.png")
     args = p.parse_args(argv)
@@ -43,6 +45,10 @@ def main(argv=None) -> int:
     with open(args.mesh, "rb") as f:
         rig = pickle.load(f)
     V = np.asarray(rig["v_template"], np.float64)
+    if args.verts is not None:
+        with np.load(args.verts) as zz:
+            V = np.asarray(zz["verts"], np.float64)
+        print("geometry from", args.verts)
     W = np.asarray(rig["weights"], np.float64)
     F = np.asarray(rig["f"], np.int64)
     J = np.asarray(rig["J_regressor"], np.float64) @ V
