@@ -33,11 +33,11 @@ def main(argv=None) -> int:
                                     "flame2023_procedural.npz")
     p.add_argument("--shoulder-rings", type=int, default=8)
     p.add_argument("--shoulder-top", type=float, default=-0.025,
-                   help="第一圈相对颈环中心的 y 偏移")
-    p.add_argument("--shoulder-step", type=float, default=0.007)
+                   help="（未使用，保留兼容）")
+    p.add_argument("--shoulder-step", type=float, default=0.006)
     p.add_argument("--torso-rings", type=int, default=3)
     p.add_argument("--torso-step", type=float, default=0.03)
-    p.add_argument("--iters", type=int, default=6)
+    p.add_argument("--iters", type=int, default=12)
     p.add_argument("--step", type=int, default=15)
     args = p.parse_args(argv)
     import numpy as np
@@ -64,30 +64,29 @@ def main(argv=None) -> int:
     C = P0.mean(0)
     y0 = float(C[1])
 
-    ring_y = [y0 + args.shoulder_top - args.shoulder_step * i
-              for i in range(args.shoulder_rings)]
-    last_y = ring_y[-1]
-    ring_y += [last_y - args.torso_step * (i + 1)
-               for i in range(args.torso_rings)]
-    ring_y = np.asarray(ring_y)
-    print("rings y:", np.round(ring_y, 4))
+    # 平行切面 = 颈环整体向下平移（保持每顶点的 y 差），从领口两侧开始下降
+    drop = np.concatenate([
+        args.shoulder_step * np.arange(args.shoulder_rings),
+        args.shoulder_step * (args.shoulder_rings - 1)
+        + args.torso_step * np.arange(1, args.torso_rings + 1)])
+    print("ring drops:", np.round(drop, 4))
 
     def build(scales):
         rings = []
-        for r, y in enumerate(ring_y):
+        for r in range(len(drop)):
             s = scales[r]
             loop = C + (P0 - C) * s
-            loop[:, 1] = y
+            loop[:, 1] = P0[:, 1] - drop[r]
             rings.append(loop)
         rings = np.asarray(rings)
         V = np.concatenate([Vh, rings.reshape(-1, 3)], 0)
         faces = []
-        for r in range(len(ring_y) + 1):
+        for r in range(len(drop) + 1):
             if r == 0:
                 A = [int(head_ring[j]) for j in range(rn)]
             else:
                 A = [n_head + (r - 1) * rn + j for j in range(rn)]
-            if r == len(ring_y):
+            if r == len(drop):
                 break
             B = [n_head + r * rn + j for j in range(rn)]
             for j in range(rn):
@@ -116,7 +115,7 @@ def main(argv=None) -> int:
     person = {r: float(np.median(v)) for r, v in acc.items() if len(v) >= 8}
     print("usable rows", min(person), max(person))
 
-    scales = np.ones(len(ring_y))
+    scales = np.ones(len(drop))
     # 躯干几圈跟随最后一个肩环
     n_sh = args.shoulder_rings
     scales[n_sh:] = 1.0
@@ -136,8 +135,8 @@ def main(argv=None) -> int:
             if len(pm) < 5:
                 continue
             wm = float(pm.max() - pm.min())
-            ratio = float(np.clip(person[row] / wm, 0.8, 1.25))
-            new[r] = float(np.clip(scales[r] * ratio, 0.5, 4.0))
+            ratio = float(np.clip(person[row] / wm, 0.85, 1.15))
+            new[r] = float(np.clip(scales[r] * ratio ** 0.6, 0.5, 4.0))
             fit.append(r)
         if not fit:
             break
@@ -152,7 +151,7 @@ def main(argv=None) -> int:
     V, F, rings = build(scales)
 
     # UV：头图 + 柱面图（含着色接缝列）
-    n_torso = len(ring_y)
+    n_torso = len(drop)
     uvs = [UH]
     chart = []
     for r in range(n_torso + 1):
