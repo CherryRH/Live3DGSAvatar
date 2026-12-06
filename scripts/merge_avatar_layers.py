@@ -95,7 +95,10 @@ def main(argv=None) -> int:
     asset_path = args.torso_asset or (Path(resolve_data_dir(cfg)) / "torso_asset.npz")
     asset = TorsoAsset.load(asset_path)
     neck = (asset.meta or {}).get("neck_ring_indices")
-    welded = neck is not None and len(neck) == int(asset.ring_n)
+    # 是否焊由资产显式声明；旧的自动焊接会让躯干顶环跟着 FLAME 的胸口切口
+    # 动，遮住头层的领口。默认 false。
+    welded = (bool((asset.meta or {}).get("weld", False))
+              and neck is not None and len(neck) == int(asset.ring_n))
     static = StaticLayer(verts=asset.verts, faces=asset.faces,
                          uvs=asset.uvs, uv_faces=asset.uv_faces,
                          weld_indices=(np.asarray(neck, np.int64)

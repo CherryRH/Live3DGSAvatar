@@ -87,6 +87,10 @@ def test_fit_uses_silhouette_per_ring_and_keeps_topology(tmp_path: Path) -> None
     assert report["coverage"][1] == 8
     # 模板 ring1 半径 100 mm；轮廓半宽约 10.5 px → 105 mm
     assert 90.0 <= report["half_width_mm"][1] <= 115.0
+    # 后背深度必须是正数。旧实现用 min() 把最靠前的负值夹成 0.1 mm，
+    # 整根管子没有后表面；这个断言防止回归。
+    assert report["back_depth_mm"][1] > 1.0
+    assert abs(report["center_z_mm"][1] - report["center_z_mm"][0]) < 5.0
     assert fitted.ring_n == asset.ring_n and fitted.rings == asset.rings
     assert fitted.faces.shape == asset.faces.shape
     ring1 = fitted.verts[1 * asset.ring_n:2 * asset.ring_n]

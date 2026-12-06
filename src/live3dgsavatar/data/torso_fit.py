@@ -193,7 +193,9 @@ def fit_torso_asset(asset, data_dir: Path, cfg, *,
     template_left = np.maximum(centers[:, 0] - template[:, :, 0].min(axis=1), 1e-4)
     template_right = np.maximum(template[:, :, 0].max(axis=1) - centers[:, 0], 1e-4)
     template_front = (template[:, :, 2] - centers[:, 2:3]).max(axis=1)
-    template_back = (centers[:, 2:3] - template[:, :, 2]).min(axis=1)
+    # 后背深度取“中心到最靠后顶点”的正距离；旧实现用了 min，把最靠前的
+    # 负值当成后背深度并夹到 0，导致整根管子没有后表面（侧视是一张纸）。
+    template_back = (centers[:, 2:3] - template[:, :, 2]).max(axis=1)
     template_front = np.maximum(template_front, 1e-4)
     template_back = np.maximum(template_back, 1e-4)
 

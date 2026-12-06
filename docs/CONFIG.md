@@ -133,7 +133,9 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 | `torso_work` | 躯干 work；空=按当前 work 生成 `<work>_torso`；显式指定则使用成品 |
 | `torso_rings` | 保留躯干圈数；0=完整上半身（默认） |
 | `torso_tex` | 躯干 UV 边长；默认 256² |
-| `torso_fit` | 是否自动拟合每环形状（参数在 `configs/torso.yaml` 的 `torso.fit`） |
+| `torso_fit` | 是否自动拟合每环形状（参数在 `configs/torso.yaml` 的 `torso.fit`）；默认 true |
+| `torso.weld` | 是否把躯干顶环焊到 FLAME 边界环；默认 false（见 `docs/ISSUES.md`） |
+| `torso.transition_rings` | 造模板时颈环到水平管的过渡环数；默认 0，肩部不被收窄 |
 | `tex_size` | 合并后 UV 容量；默认 384（头 512² + 躯干 256²） |
 | `init_suffix` | 合并产物后缀 |
 | `iterations` | 续训步数 |

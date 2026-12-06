@@ -185,6 +185,9 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
     meta = {"neck_ring_indices": [int(i) for i in ring],
             "n_neck": n, "rings": rings,
             "neck_center": [float(x) for x in c],
+            # 默认不焊：FLAME 脖颈环是躯干/胸口的切口，不是衬衫领口；把躯干
+            # 顶环焊上去会让它跟着头动、盖住头层学到的领口（见 ISSUES）。
+            "weld": bool(tcfg.get("weld", False)),
             "params": tcfg}
     if preview is not None:
         _preview(V, F, verts, np.asarray(faces), preview)
@@ -292,6 +295,7 @@ def main(argv=None) -> int:
         meta = dict(meta)
         meta["frame"] = int(frame)
         meta["neck_ring_indices"] = [int(i) for i in neck]
+        meta["weld"] = bool((cfg.get("torso") or {}).get("weld", False))
         meta["n_neck"] = int(n)
         meta["neck_center"] = [float(x) for x in c]
         print(f"使用共用模板 data/torso_template.obj（对齐 {n} 点脖子环）")

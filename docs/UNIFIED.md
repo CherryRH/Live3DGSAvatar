@@ -98,10 +98,12 @@ densify: true
 躯干来自 `torso_asset.npz`，但不再直接使用通用模板：`train_unified.sh` 默认
 运行 `scripts/init_torso.py --fit`，先拟合一版人物躯干，再合并/续训。
 
-- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计左右半宽、中心、
-  前后深度；参数在 `configs/torso.yaml` 的 `torso.fit`，每环结果写进资产 meta
-  和 work 里的 `torso_fit.json`。左右半宽可分别拟合（`asymmetric`），环间用
-  PCHIP 曲线平滑；
+- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计左右半宽；
+  前后深度沿用模板截面、按拟合宽度缩放，中心线固定在模板中心。参数在
+  `configs/torso.yaml` 的 `torso.fit`，每环结果写进资产 meta 和 work 里的
+  `torso_fit.json`。左右半宽可分别拟合（`asymmetric`），环间用 PCHIP 曲线平滑。
+  后背深度必须取“中心到最靠后顶点”的正距离；旧实现误用 `min()`，会把整根
+  管子压成没有后表面的薄片；
 - **高度与衔接**：默认 `torso_rings: 0`，保留资产完整上半身（20 环），不按画面裁；
   颈环到水平管用 `blend_rings` 平滑过渡 y，`blend_shape_rings` 控制 x/z 进入拟合
   截面的速度，避免肩部硬折点；
@@ -109,6 +111,10 @@ densify: true
   再做自适应，不先改环数；
 - **采样**：`torso_tex: 256`（256²），`tex_size: 384` 给“头 512² + 躯干 256²”
   留合并容量；容量不够时再考虑加密/局部 UV densify；
+- **焊接默认关**：`torso.weld=false`，`merge_avatar_layers.py` 只在资产显式
+  声明时把顶环焊到 FLAME 顶点。FLAME 的 30 点边界环是胸口/肩线切口，不是衬衫
+  领口；焊上会让顶环跟着头动、盖住头层学到的领口/V 形（见 `docs/ISSUES.md`）。
+  躯干顶环保持参考帧世界坐标，领口仍由头层负责；
 - **产物**：拟合/生成在 `models/<对象>/<work>_torso/`；合并写到
   `<work>_init/static_mesh.npz`、`torso_asset.npz`、`torso_fit.json`；训练收尾
   会把这些一起装进最终 work；
@@ -142,19 +148,22 @@ densify: true
 拟合的 body shape：默认 neutral/female 的肩宽/胸廓与 user1 衣服不一定匹配，
 必须先拟合 betas/pose 或至少按躯干轮廓校正，否则训练会明显变差。
 
-### 4.2 竖直管、颈环焊接与骨骼（重做中）
+### 4.2 竖直管、颈环焊接与骨骼（实验，默认关）
 
-重做方向不再是"先拟合旧管再拉直"，而是：
+竖直管和焊接保留为实验开关，默认路径是“模板截面 + 每环轮廓拟合 + 静态顶环”：
 
-1. 先由 FLAME 颈环中心确定一根**竖直管**（环平面水平、z 不随高度漂移）；
+1. 由 FLAME 颈环中心确定竖直管（环平面水平、z 不随高度漂移）；
 2. 前 `transition_rings` 环从 FLAME 颈环的倾斜/不规则形状平滑过渡到水平管；
-3. 颈环顶点直接**焊到 FLAME 顶点索引**（`StaticLayer.weld_count/weld_indices`），
-   不再复制一份顶点；H/O 仍按 `face_id` 分，焊接只改拓扑；
-4. `torso_rig.npz` 保存 `spine → chest → neck` 三关节和逐顶点权重，为后续
-   "躯干跟随身体、颈部跟随头"的衔接做铺垫。
+   生成模板时默认 `transition_rings=0`，肩部不被过渡收窄；
+3. `StaticLayer.weld_count/weld_indices` 支持把顶环焊到 FLAME 顶点，但
+   `torso.weld=false` 时**不焊**；焊接只改拓扑，不改变 H/O 的 `face_id` 归属；
+4. `torso_rig.npz` 保存 `spine → chest → neck` 三关节和逐顶点权重，供后续
+   "躯干跟随身体、颈部跟随头"的实验使用；当前渲染不消费。
 
-当前只完成了网格/焊接/骨骼元数据，训练结果还不好；固定竖直管仍然不能替代
-身体姿态模型，若继续失败应转 SMPL-X。
+实测焊接会让躯干顶环跟着 FLAME 胸口切口移动，抢掉头层已经学好的领口；
+竖直管 + 固定顶环的静态版本在 front 指标上不差、领口更干净。固定管仍然不能
+替代完整身体姿态模型；若需要大幅身体运动，下一步应转 SMPL-X 并拟合
+betas/pose，而不是继续加手写环。
 
 
 ## 5. 头发（预留）
