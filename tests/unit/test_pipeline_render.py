@@ -90,7 +90,7 @@ def _composite_scene(w=8, h=8):
 
 
 class _RecordingDriver:
-    """记下有没有被调用（复合拓扑上**必须**不被调用）。"""
+    """记下有没有被调用（自由躯干整体旋转时不被调用）。"""
 
     def __init__(self):
         self.calls = 0
@@ -163,8 +163,8 @@ def test_novel_view_loss_attached_only_on_interval() -> None:
                        "nv_spill_loss")
 
 
-def test_novel_view_head_turns_only_for_pure_head() -> None:
-    """纯头：新视角按头转采；复合拓扑：整体旋转，绝不调用头转驱动。"""
+def test_novel_view_turn_semantics() -> None:
+    """纯头/复合拓扑：头转；只有自由躯干（生长模型）整体旋转。"""
     def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
                      target_image=None):
         return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
@@ -186,7 +186,14 @@ def test_novel_view_head_turns_only_for_pure_head() -> None:
         static = _RecordingDriver()
         fn = _render_fn(setup, pose_driver=static, scene=_composite_scene())
         fn(torch.zeros(1, 4, 3), None, _batch(), 0)
-        assert static.calls == 0                # 复合拓扑：不许头转
+        assert static.calls == 1                # 复合拓扑：头转，躯干静止
+
+        body = _RecordingDriver()
+        body_scene = _scene()
+        body_scene.body_rotation = True
+        fn = _render_fn(setup, pose_driver=body, scene=body_scene)
+        fn(torch.zeros(1, 4, 3), None, _batch(), 0)
+        assert body.calls == 0                  # 自由躯干：整体旋转
 
 
 def test_novel_view_spill_applies_to_composite_topology() -> None:

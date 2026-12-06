@@ -135,6 +135,7 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 | `torso_tex` | 躯干 UV 边长；默认 256² |
 | `torso_fit` | 是否自动拟合每环形状（参数在 `configs/torso.yaml` 的 `torso.fit`）；默认 true |
 | `torso.weld` | 是否把躯干顶环焊到 FLAME 边界环；默认 false（见 `docs/ISSUES.md`） |
+| `torso.skin_band_rings` | 实验：顶部骨骼蒙皮带圈数；当前 0（颈部 LBS 在 `PoseDriver` 里，不靠焊带） |
 | `torso.transition_rings` | 造模板时颈环到水平管的过渡环数；默认 0，肩部不被收窄 |
 | `tex_size` | 合并后 UV 容量；默认 384（头 512² + 躯干 256²） |
 | `init_suffix` | 合并产物后缀 |
