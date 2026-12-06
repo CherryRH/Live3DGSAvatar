@@ -155,6 +155,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="展示视频帧率（默认与 --video-fps 一致）")
     p.add_argument("--showcase-frame", type=int, default=None,
                    help="展示用的基础帧下标（默认取已加载数据中 |yaw|+|pitch| 最小的一帧）")
+    p.add_argument("--head-turn", dest="head_turn", action="store_true",
+                   help="展示改为头/颈骨骼转（0/30/60/90），躯干保持不动；"
+                        "用于 unified 的渲染过程检查，不是 GUI 相机绕转")
     p.add_argument("--frontface", action="store_true",
                    help="只渲染朝向相机的高斯（背面剔除）")
     p.add_argument("--no-lpips", action="store_true",
@@ -434,7 +437,7 @@ def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
 
         if view_turn.is_body_rotation(scene):
             return None
-        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=True)
+        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -502,7 +505,7 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         import nvdiffrast.torch as dr
 
-        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=True)
+        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -805,21 +808,25 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
     # 纯头模型：有 RDF 跟踪结果就按"头转"渲染（与 GT 语义一致）。
     # 复合拓扑模型：**整体旋转**（相机绕模型中心转），躯干跟着一起转 ——
-    # 只转头会把静态躯干留在原地，看到的不是模型侧面。
+    # 这是 GUI/showcase 的 3D 质量检查。unified 的渲染过程（头相对躯干）
+    # 用 --head-turn：骨骼 neck LBS，躯干保持不动。
     from live3dgsavatar.tracking import view_turn
 
-    body = view_turn.is_body_rotation(scene)
+    head_turn = bool(getattr(args, "head_turn", False))
+    body = view_turn.is_body_rotation(scene) and not head_turn
     driver = None
     data_dir = getattr(args, "data", None)
-    if data_dir is not None and not body:
+    if data_dir is not None and (head_turn or not body):
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         try:
-            driver = PoseDriver(Path(data_dir), neck_skin=True)
+            driver = PoseDriver(Path(data_dir), neck_skin=head_turn)
         except Exception:
             driver = None
 
-    # 上下按绝对值对齐：GT/-15/-30/-45/-60 与 0/+15/+30/+45/+60
-    yaws = (-30.0, -60.0, -90.0, 0.0, 30.0, 60.0, 90.0, 15.0, 45.0)
+    # 相机绕转：GT/-15/-30/-45/-60 与 0/+15/+30/+45/+60
+    # 头转（--head-turn）：0/30/60/90，躯干静止
+    yaws = ((0.0, 30.0, 60.0, 90.0) if head_turn
+            else (-30.0, -60.0, -90.0, 0.0, 30.0, 60.0, 90.0, 15.0, 45.0))
     images = []
     for yaw in yaws:
         draw_gs = gs
@@ -863,20 +870,22 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     tiles = [(f"GT {frame_idx:05d}", gt_img)] + [
         (f"yaw {yaw:+.0f}", img) for yaw, img in zip(yaws, images)]
 
-    # 5x2 拼图，第一排 GT/-15/-30/-45/-60，第二排 0/+15/+30/+45/+60。
-    order = list(range(10))
+    # 相机绕转：5x2 拼图；头转（--head-turn）：GT + 0/30/60/90 一行。
+    cols = 5 if len(tiles) == 10 else len(tiles)
+    rows = (len(tiles) + cols - 1) // cols
+    order = list(range(len(tiles)))
     from PIL import Image as _Image, ImageDraw as _ImageDraw
     tile_w, tile_h = scene.width, scene.height
     gap = 4
     from live3dgsavatar.evaluation.annotate import label_font
     font = label_font()
     label_h = 34
-    canvas = _Image.new("RGB", (tile_w * 5 + gap * 4,
-                                (tile_h + label_h) * 2 + gap),
+    canvas = _Image.new("RGB", (tile_w * cols + gap * (cols - 1),
+                                (tile_h + label_h) * rows + gap * (rows - 1)),
                         (10, 11, 14))
     draw = _ImageDraw.Draw(canvas)
     for n, idx in enumerate(order):
-        row, col = divmod(n, 5)
+        row, col = divmod(n, cols)
         x = col * (tile_w + gap)
         y = row * (tile_h + label_h + gap)
         label, img = tiles[idx]

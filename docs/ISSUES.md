@@ -15,7 +15,7 @@
 | 躯干形状 | `init_torso --fit` 自动用多帧轮廓拟合每环左右半宽；完整 20 环，不按画面裁 | 通用单帧管与人物不匹配；固定高度防止轻微晃动露底，覆盖问题以后再自适应 |
 | 躯干拟合深度 | 前后深度沿用模板并按拟合宽度缩放；中心线固定为模板中心，不随画面后移；后背深度取“中心到最靠后顶点”的正距离 | 旧实现用 `min()` 算后背深度并夹到 0.1 mm，整根管子没有后表面，侧视是一张纸；中心线后移 10 cm 同样来自坏模板 |
 | 躯干焊接 | **默认不焊**（`torso.weld=false`）。`merge_avatar_layers.py` 只在资产显式声明时焊接 | FLAME 的 30 点边界环是胸口/肩线的切口，不是衬衫领口；焊上后躯干顶环跟着头动，盖住头层已经学好的领口/V 形，颈/领区域 PSNR 反而下降 |
-| 颈部转向 | `PoseDriver` 默认 `neck_skin=True`：只转 **bone1（neck）**，root 固定，jaw/eyes 作为 neck 子节点只继承（局部单位阵）；FLAME joint 树。复合拓扑（静态躯干）的视角语义为 **HEAD**：头/颈按骨骼转，躯干保持参考帧不动；只有自由躯干/生长模型整体旋转 | 整头绕 root 是旧 A，颈中段没有扭转；只转 bone1 但把 jaw/eyes 局部也设成 R 会把下巴撕开。修正后与 `FlameModel.forward(neck=R)` 平均差 ~0.5 mm（仅缺 posedirs），颈根 3°、颈上 44° 连续渐变 |
+| 颈部转向 | 纯头 rgb/base/avatar：`PoseDriver(neck_skin=False)`，RDF 一致的整头刚体转；unified：**渲染过程**（训练 novel view / `--head-turn`）用 `neck_skin=True` 的 FLAME neck LBS（bone1 转、root 固定、jaw/eyes 只继承），实现头/躯干相对运动且颈不断裂；GUI/showcase 的 yaw/pitch 仍是**相机绕模型转**（BODY），只为看 3D 质量 | 整头绕 root 是旧 A，颈中段没有扭转；只转 bone1 但把 jaw/eyes 局部也设成 R 会把下巴撕开。B 与 `FlameModel.forward(neck=R)` 平均差 ~0.5 mm（仅缺 posedirs），颈根 3°、颈上 44° 连续渐变 |
 | 领口 | 领口和 FLAME 胸口裙面仍归头层；躯干从切口往下延伸，顶环保持参考帧世界坐标 | 头层已经能从 GT 学到衬衫领口；让躯干顶环去抢这块会同时破坏颜色和跟随关系 |
 | 躯干拓扑 | 颈环 y 倾斜按 `blend_rings` 过渡到水平环；x/z 用 `blend_shape_rings` 快速进入拟合截面 | 旧管沿用颈环倾斜，肩部有硬折点；x/z 渐变过慢会把肩部收窄、造成漏光 |
 | 躯干中心线 | 默认沿用模板中心线（`centerline=template`）；`vertical` 只用于实验 | 强制所有环回到颈环 z 会让管子前移、遮挡胸/颈；倾斜判断不能只看 z |

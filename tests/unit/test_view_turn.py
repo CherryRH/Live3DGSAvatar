@@ -39,10 +39,11 @@ def _project(verts: torch.Tensor, w2c: torch.Tensor, K: torch.Tensor):
 
 def test_scope_follows_topology_only() -> None:
     assert rotation_scope(_scene()) == HEAD
-    # 复合拓扑：头/颈按骨骼转、静态躯干不动 → HEAD
-    assert rotation_scope(_scene(static=SimpleNamespace(num_faces=2))) == HEAD
+    # 复合拓扑：GUI/showcase 相机绕模型转（看 3D 质量）→ BODY
+    static = SimpleNamespace(num_faces=2)
+    assert rotation_scope(_scene(static=static)) == BODY
     assert not is_body_rotation(_scene())
-    assert not is_body_rotation(_scene(static=SimpleNamespace(num_faces=2)))
+    assert is_body_rotation(_scene(static=static))
     # 自由躯干/生长模型才整体旋转
     scene = _scene()
     scene.body_rotation = True
@@ -51,6 +52,7 @@ def test_scope_follows_topology_only() -> None:
 
 
 def test_head_turn_enabled_for_static_torso() -> None:
+    """渲染管线：纯头/静态躯干都走头转；GUI/showcase 另用 is_body_rotation。"""
     driver = object()
     assert head_turn_enabled(_scene(), driver) is True
     assert head_turn_enabled(_scene(static=SimpleNamespace(num_faces=2)),
@@ -58,13 +60,13 @@ def test_head_turn_enabled_for_static_torso() -> None:
     assert head_turn_enabled(_scene(), None) is False
 
 
-def test_skinned_torso_uses_head_turn_semantics() -> None:
-    """有蒙皮带的躯干：头绕颈转、躯干不转，语义回到 HEAD。"""
+def test_static_torso_gui_vs_render_semantics() -> None:
+    """静态躯干：GUI/showcase 相机绕转；渲染管线头/颈骨骼转。"""
     skinned = SimpleNamespace(num_faces=2,
                               skin_weights=torch.zeros(8))
     scene = _scene(static=skinned)
-    assert rotation_scope(scene) == HEAD
-    assert not is_body_rotation(scene)
+    assert rotation_scope(scene) == BODY
+    assert is_body_rotation(scene) is True
     assert head_turn_enabled(scene, object()) is True
 
 

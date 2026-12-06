@@ -48,7 +48,7 @@ class PoseDriver:
     """把数据集某一帧的头姿转 `dyaw/dpitch`，返回可直接渲染的 mesh/weight。"""
 
     def __init__(self, data_dir: Path, flame_dir: Path | str | None = None,
-                 device: str = "cpu", neck_skin: bool = True) -> None:
+                 device: str = "cpu", neck_skin: bool = False) -> None:
         from .tracked import RDF_TRACKING_FILE
 
         self.data_dir = Path(data_dir)
@@ -59,8 +59,8 @@ class PoseDriver:
             self.mesh = torch.from_numpy(d["mesh"].copy()).float()
             self.weight = torch.from_numpy(d["blend_weight"].copy()).float()
         self.device = torch.device(device)
-        #: True = FLAME 原生颈部 LBS（neck 关节转、root 不动、jaw/eyes 作为
-        #: neck 的子节点只继承旋转）；False = 旧版整头刚性转（保留 A/B 对照）。
+        #: True = FLAME 原生颈部 LBS（unified 渲染头/躯干相对运动时用）；
+        #: False = RDF 一致的整头刚性转（纯头 rgb/base/avatar 用）。
         self.neck_skin = bool(neck_skin)
 
         # FLAME 只用来拿 LBS 权重（拓扑）与（可选的）颈关节位置，不参与顶点重建。

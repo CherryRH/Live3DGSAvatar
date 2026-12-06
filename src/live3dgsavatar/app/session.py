@@ -609,7 +609,7 @@ class Session:
         try:
             from ..tracking.pose_drive import PoseDriver
             from ..tracking import view_turn
-            self._pose_driver = PoseDriver(Path(dirp), neck_skin=True)
+            self._pose_driver = PoseDriver(Path(dirp), neck_skin=False)
         except Exception:
             self._pose_driver = None
         self._pose_driver_dir = Path(dirp)
@@ -622,14 +622,14 @@ class Session:
 
         - 纯头模型：**头转**（相机不动，`PoseDriver` 改头姿）；没有 RDF 跟踪
           结果才退回绕头心转相机。
-        - 复合拓扑（带静态躯干）：**整体旋转** —— 相机绕模型中心转，躯干跟着
-          一起转，才能看到模型侧面。
+        - 复合拓扑（带静态躯干）：**整体旋转** —— 相机绕模型中心转，静态躯干
+          跟着视角一起看侧面；这是 GUI 的 3D 质量检查，不是头/躯干相对运动。
         """
         if not self._view_shifted or self._w2c_cpu is None:
             return self.camera
         from ..tracking import view_turn
 
-        if view_turn.head_turn_enabled(self.scene, self._turn_driver()):
+        if not view_turn.is_body_rotation(self.scene):
             return self.camera
         # `mesh` 是当前帧的完整顶点（复合拓扑已含静态段）→ 转轴是整模型中心
         return view_turn.orbit_camera(
@@ -677,8 +677,8 @@ class Session:
         from ..tracking import view_turn
 
         driver = self._turn_driver() if self._view_shifted else None
-        if view_turn.head_turn_enabled(self.scene, driver) and \
-                self.timeline is not None:
+        if (not view_turn.is_body_rotation(self.scene) and driver is not None
+                and self.timeline is not None):
             try:
                 turned = driver.turn(int(self.timeline.index),
                                      float(self.params.yaw),

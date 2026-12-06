@@ -283,7 +283,9 @@ def main(argv: list[str] | None = None) -> int:
     pose_driver = None
     try:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
-        pose_driver = PoseDriver(data_dir, device="cpu")
+        pose_driver = PoseDriver(
+            data_dir, device="cpu",
+            neck_skin=getattr(scene, "static", None) is not None)
     except Exception as exc:  # 资产/拓扑不匹配等：不阻断训练
         print(f"  提示   : pose 驱动不可用（{exc}），退回相机绕转")
     print(f"  视角   : {'头转（PoseDriver）' if pose_driver is not None else '相机绕转'}")

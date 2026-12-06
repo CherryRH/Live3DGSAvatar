@@ -4,11 +4,12 @@
 
 - **纯头模型**（拓扑只有 FLAME + 牙齿）：yaw/pitch 是**头转** —— 相机不动，
   顶点绕颈关节转（`PoseDriver.turn`），与数据集 GT 的语义一致。
-- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：**骨骼旋转/头转**
-  —— 相机不动，头/颈按 FLAME 的 neck LBS 转（`PoseDriver.turn`），
-  静态躯干保持参考帧位置不动。只有“自由躯干/生长模型”才整体旋转。
-- 判据：`scene.static is not None` ⇒ `HEAD`；`scene.body_rotation` ⇒ `BODY`。
-  GUI
+- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：**整体旋转**（相机绕模型
+  中心转），这是看 3D 质量用的视角；躯干保持不动。**渲染管线**（训练 novel
+  view / 评测的“头相对躯干”渲染）另外用 `head_turn_enabled` 走骨骼头转
+  （`PoseDriver` 的 neck LBS），实现头和躯干的相对运动而保持颈不断裂。
+- 纯头模型：`HEAD`（RDF 一致的整头刚性转，`neck_skin=False`）；自由躯干/生长
+  模型：`BODY`。GUI
 （`app/session.py`）、渲染测试（`scripts/render_test.py`）、新视角监督
 （`pipeline/render.py`）都从这里取语义，不允许各自再写一份 `if`。
 """
@@ -34,8 +35,8 @@ def rotation_scope(scene) -> str:
     - `scene.body_rotation`：生长模型（没有静态子网格，躯干是自由高斯）。
     """
     if getattr(scene, "static", None) is not None:
-        # 复合拓扑：头/颈按骨骼转，静态躯干保持不动。
-        return HEAD
+        # 复合拓扑：GUI/showcase 用相机绕模型（看 3D 质量）
+        return BODY
     return BODY if bool(getattr(scene, "body_rotation", False)) else HEAD
 
 
@@ -57,11 +58,18 @@ def is_body_rotation(scene) -> bool:
 
 
 def head_turn_enabled(scene, driver) -> bool:
-    """这次视角变化该不该用 `PoseDriver.turn`（头转）。
+    """**渲染管线**（训练 novel view / 头相对躯干的渲染）是否用头转。
 
-    复合拓扑一律不用：躯干是静态段，转头只会把它留在原地。
+    - 纯头：用 RDF 一致的整头刚性转；
+    - 复合拓扑（静态躯干）：用骨骼 neck LBS（`PoseDriver(neck_skin=True)`），
+      实现头/颈相对躯干的运动且颈不断裂；
+    - 自由躯干/生长模型：整体旋转，不用头转。
     """
-    return driver is not None and not is_body_rotation(scene)
+    if driver is None:
+        return False
+    if getattr(scene, "static", None) is not None:
+        return True
+    return not is_body_rotation(scene)
 
 
 def orbit_camera(scene, verts, base_w2c, yaw_deg: float = 0.0,
