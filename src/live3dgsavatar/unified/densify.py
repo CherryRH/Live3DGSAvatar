@@ -282,3 +282,56 @@ class QuotaDensify:
         peak = mean.max().clamp_min(1e-8)
         return mean / peak
 
+
+
+class OutsideDensify:
+    """E2：只增长 surface 外（O）的容量，H 不动。
+
+    旧 `QuotaDensify` 会在 H/O 之间腾挪名额；E1 证明这会把已经收敛的头
+    越剪越少。这里保留 H 的集合不变，只在 O 上按残差 split。
+    """
+
+    def __init__(self, avatar, split, *, scene, camera, glctx,
+                 every: int = 500, budget: int = 2000,
+                 capacity: int | None = None, max_offset: float = 0.008,
+                 mode: str = "copy", jitter: float = 0.8,
+                 print_fn=print) -> None:
+        self.base = QuotaDensify(
+            avatar, split, scene=scene, camera=camera, glctx=glctx,
+            every=every, budget=budget, shares=(0.0, 1.0),
+            prune_opacity=0.0, prune_usage_frac=0.0,
+            max_offset=max_offset, mode=mode, jitter=jitter,
+            capacity=capacity, print_fn=print_fn)
+        self.every = int(every)
+        self.budget = int(budget)
+        self.capacity = int(capacity) if capacity is not None else int(
+            avatar.config.tex_size) ** 2
+        self.max_offset = float(max_offset)
+        self._step = 0
+        self.rounds: list[dict] = []
+        self._print = print_fn
+
+    def __call__(self, trainer) -> None:
+        self._step += 1
+        if self.every <= 0 or self._step % self.every != 0:
+            return
+        n = int(self.base.avatar.num_gaussians)
+        if n >= self.capacity:
+            return
+        batch = getattr(trainer, "last_batch", None)
+        out = getattr(trainer, "last_out", None)
+        if batch is None or out is None:
+            return
+        score = self.base._face_score(batch, out)
+        if score is None:
+            return
+        _, o_rows = self.base._region_masks()
+        k = min(self.budget, self.capacity - n)
+        grown = self.base._split(score, o_rows, k, is_head=False)
+        self.rounds.append({"step": self._step, "grown": grown,
+                            "n": int(self.base.avatar.num_gaussians)})
+        if grown:
+            self._print(f"  [densify] O-only +{grown} → "
+                        f"{int(self.base.avatar.num_gaussians)} 个"
+                        f"（容量 {self.capacity}）", flush=True)
+            trainer.rebuild_optimizer()

@@ -137,9 +137,12 @@ class GeometryRegularizer:
     """在 UV 邻接图上计算软几何正则；不依赖光栅化。"""
 
     def __init__(self, spec: GeometrySpec, avatar, uvs: torch.Tensor,
-                 uv_faces: torch.Tensor, seen: torch.Tensor | None = None) -> None:
+                 uv_faces: torch.Tensor, seen: torch.Tensor | None = None,
+                 rows: torch.Tensor | None = None) -> None:
         self.spec = spec
         self.seen = None if seen is None else seen.detach().cpu().bool()
+        #: 只正则这些行（例如 unified 的静态躯干）。None = 全部。
+        self.rows = None if rows is None else rows.detach().cpu().bool()
         self.uvs = uvs.detach().clone()
         self.uv_faces = uv_faces.detach().clone()
         self._pairs: torch.Tensor | None = None
@@ -198,8 +201,14 @@ class GeometryRegularizer:
         self._n = n
 
     def _ensure(self, avatar) -> None:
-        if int(avatar.num_gaussians) != self._n:
+        n = int(avatar.num_gaussians)
+        if n != self._n:
             self._rebuild(avatar)
+        if self.rows is not None and int(self.rows.numel()) != n:
+            # densify/prune 改行数后旧行掩码失效；不要静默正则错行。
+            raise ValueError(
+                f"GeometryRegularizer.rows 长度 {int(self.rows.numel())} 与"
+                f"高斯数 {n} 不一致（加密/剪枝后需要重建）")
 
     @torch.no_grad()
     def maybe_diffuse(self, avatar, iteration: int) -> int:
@@ -228,6 +237,8 @@ class GeometryRegularizer:
         device = avatar.color.device
         seen = self.seen.to(device)
         update = ~seen
+        if self.rows is not None:
+            update = update & self.rows.to(device)
         if self._reachable is not None:
             update = update & self._reachable.to(device)
         n_update = int(update.sum())
@@ -278,6 +289,15 @@ class GeometryRegularizer:
             raise ValueError("GeometryRegularizer 需要世界空间高斯")
         device = gs.xyz.device
         pair = self._pairs.to(device)
+        if self.rows is not None:
+            keep = self.rows.to(device)
+            if int(keep.numel()) != int(avatar.num_gaussians):
+                raise ValueError(
+                    f"GeometryRegularizer.rows 长度 {int(keep.numel())} 与"
+                    f"高斯数 {int(avatar.num_gaussians)} 不一致")
+            pair = pair[keep[pair[:, 0]] & keep[pair[:, 1]]]
+        if pair.numel() == 0:
+            return None
         i, j = pair[:, 0], pair[:, 1]
 
         fid = avatar.binding_face_id.to(device)
@@ -302,6 +322,8 @@ class GeometryRegularizer:
                     <= float(self.spec.skin_offset_mm))
         else:
             near = torch.ones_like(offset[:, :, 0], dtype=torch.bool)
+        if self.rows is not None:
+            near = near & self.rows.to(device)[None, :]
         pair_near = near[:, i] & near[:, j]                   # [B,P]
 
         color = avatar.color.detach()[:, 0, :] * SH_C0 + 0.5

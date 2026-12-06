@@ -1,67 +1,48 @@
-# Live3DGSAvatar —— 训练与在线更新配置
+# 训练通用配置（所有家族共用）。
+# 模型家族（head/unified、mask 口径）见 configs/models.yaml；
+# 家族特有参数见 configs/train_<family>.yaml；完整字段说明见 docs/CONFIG.md。
 #
-# 本文件集中存放**训练相关**的默认量；路径与设备见 configs/system.yaml，
-# 渲染相关见 configs/render.yaml。字段说明见 docs/CONFIG.md。
-#
-# 这些参数都可以在 GUI 的「设置」浮窗里改并保存（写入 configs/local.yaml），
-# 但只有标记为可编辑的才会真正作用到运行中的服务 —— 见 app/settings.py。
+# 取值顺序：命令行 > configs/local.yaml > 本文件 > 代码兜底。
+# 这里只放通用参数；调参说明在 docs/CONFIG.md。
 
 train:
-  # 完整训练管线（待接入协作者的训练代码）。
-  # 关闭时，任何训练入口都应直接报错退出，而不是静默跳过 ——
-  # 静默跳过会让人以为"训练过了"。
   pipeline:
-    # 训练入口：scripts/train.py。默认 batch 8、20000 步、blend_start 0；
-    # 验证集统一取**末尾 30%**（test_ratio），不再使用固定的 350 帧。
+    # 关掉后所有训练入口直接报错，不静默跳过。
     enabled: true
-    # 选模型/早停：PSNR + 50·SSIM + 50·(1−LPIPS)（感知项在抽样帧上算）
+
+    # 选模/早停指标：PSNR + ssim·SSIM + lpips·(1−LPIPS)。
     selection:
       ssim: 50.0
       lpips: 50.0
       perceptual_frames: 240
-    # 三个配方（rgb/base/avatar）各自的特有参数在 configs/train_<配方>.yaml；
-    # 这里只保留三入口共用的训练参数。
+
+    # 步数/批大小/形变基启用步。所有家族共用。
     iterations: 20000
     batch_size: 8
-    # 从第 0 步就启用形变基（三入口一致；早前 base/avatar 都传 0）
     blend_start: 0
-    # 位置类学习率的尺度（1.0 = 米制默认）。头部约 0.2 m 时通常保持 1.0，
-    # 换到量级完全不同的场景才需要调。
+    # 位置类学习率的尺度；1.0 对应米制默认。
     scene_extent: 1.0
-    # 验证集比例：0.3 = 末尾 30% 作验证，其余训练。
-    # 增强集按**同一比例**切分（它的验证部分不参与训练）。
+    # 末尾多少比例作验证集。所有入口共用同一比例。
     test_ratio: 0.3
-    # 背景在损失里的权重：1 = 与前景同权（推荐）。
-    # 设 0 会让落在人像之外的高斯拿不到梯度，推理时表现为"头周围发散"。
+
+    # 背景在损失里的权重；1 = 与前景同权。
     mask_weight: 1.0
-    # mask 口径（单阶段/纯头）：surface = 只在 FLAME 支撑面（外扩 dilate 像素）
-    # ∧ 前景内算光度损失；网格外的衣服/背景不参与，头层只对头负责。
-    # **alpha 目标也跟 mask 同域**（mask 内=1、外=0）：mask 只决定"表达范围"，
-    # 不能只收窄颜色、却让 alpha 仍去盖网格外的肩/衣服 —— 那会得到"有透明度
-    # 没颜色"的彩色尖刺。修复帧的目标是 `surface ∩ 修复图 alpha`（默认 key
-    # matte；none 模式是几何有效区），不再是整张 surface；否则没画到的颈部
-    # 会被做成灰白围脖。
-    # outside_alpha 对真实帧/修复帧都生效，因为目标统一是 loss_mask。
-    # 复合拓扑（统一模型 / 生长路线）不吃这一块，它们必须看到衣服。
+
+    # mask 的家族默认口径在 configs/models.yaml：
+    #   rgb=full；base/avatar=surface；unified/growth=full。
+    # 这里只定义 surface 的外扩半径与 mask 外 alpha 权重。
+    # 命令行 --mask 仅用于实验覆盖；统一模型不接受 surface。
     mask:
-      kind: surface
       dilate: 12
       outside_alpha: 0.1
-    # 通用几何正则（默认全关）。当前只有 base 配方通过
-    # configs/train_base.yaml 的 geometry 块启用其中三项；rgb/avatar 不启用。
-    # 参数唯一来源是 YAML；训练入口不再传 --geo-*。
+
+    # 通用几何正则。默认关闭；只有 base 配方启用其中几项。
+    # 其他未列出的项使用代码默认 0；不要在配置里堆积未使用的开关。
     geometry:
       enabled: false
       neighbors: 4
-      # 只正则偏离 FLAME 表面 <= 该毫米数的高斯（0=不限）
       skin_offset_mm: 0.0
-      # 颜色/边缘引导：邻域颜色差越大，平滑权重越低（0=不做）
       color_sigma: 0.0
-      # 未观测 pair 的颜色平滑 loss（旧项，base 不用）
-      color_smooth: 0.0
-      # 未观测颜色拉向已观测均值（旧项，base 不用）
-      unseen_color: 0.0
-      # 显式 UV 颜色扩散（base 用 1.0；含 pose 残差 color_b）
       uv_diffuse: 0.0
       uv_diffuse_every: 500
       uv_diffuse_steps: 32
@@ -69,101 +50,33 @@ train:
       uv_diffuse_residual: true
       visibility_frames: 96
       offset_smooth: 0.0
-      normal_smooth: 0.0
-      scale_smooth: 0.0
-      basis_offset_smooth: 0.0
-      basis_rotation_smooth: 0.0
-      normal_align: 0.0
-      scale_soft: 0.0
-      scale_soft_mm: 4.0
-      basis_l2: 0.0
       start: 0
-    # 感知损失：默认 0（只用 L1，最稳）。SSIM 抑制 L1 的过度平滑，
-    # 基础训练可试 0.02–0.05；LPIPS 更贵、容易带来颜色/纹理副作用，
-    # 建议 20000 步后再开 0.01–0.03。权重是相对 L1 的，别照搬后训练的 0.2。
+
+    # 感知损失；权重相对 L1。LPIPS 较贵，默认不放进损失。
     ssim_weight: 0.1
     lpips_weight: 0.0
     lpips_from: 20000
-    # 验证频率与早停：每 eval_every 步验证一次，连续 patience 次无提升
-    # （提升幅度小于 min_delta 视为无提升）就停。500×2 ≈ best 之后
-    # 1000 步内没有 ≥ min_delta 的提升就收，避免在平台期白跑几千步。
+
+    # 验证/早停/存档。
     eval_every: 500
     patience: 4
     min_delta: 0.05
-    # 定期存档间隔（另有一份 model_best.ply 在验证刷新时写）
     save_every: 5000
-    # 后台预取线程数：0 关闭。取数（PNG 解码）常是 GPU 空转的主因。
+
+    # 数据预取线程数；0 = 关闭。
     prefetch_workers: 2
-    # 训练产物写到 <output_dir>/train/<subject>/<work_name>/
+    # 只调试前 N 帧；null = 全部。
     max_frames: null
 
-    # 新视角几何监督（默认开启：spill-only 已验证；--no-spill 可回退原版）。
-    # 每 every 步随机采一个 ±yaw 视角：
-    # - spill：在 FLAME 表面外扩 margin 像素之外，罚 alpha∈(alpha_min, alpha_max)
-    #   的半透明溢出（薄雾）；实色头发不罚。已验证 weight 0.05。
-    # - hole：只在"表面 ∩ 数据支持过的面"上罚 alpha<0.5。未采纳：会显著增加
-    #   碎裂（spike +15%），保持 0。
+    # 新视角几何监督：在 FLAME 表面外罚半透明溢出（spill）。
+    # hole 默认关闭：会明显增加碎裂。
     novel_view:
       every: 4
       spill_weight: 0.05
       hole_weight: 0.0
-      # 表面外扩像素：给头发/发丝留余量
       spill_margin: 12
       alpha_min: 0.05
       alpha_max: 0.6
       min_px: 16
       frames: 80
       yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
-
-    # 统一模型（`scripts/train_unified.py`）：一个高斯集同时画头和上半身。
-    # 与上面纯头层的参数**共用**（步数/早停/损失权重都读同一份），这里只放
-    # 统一模型特有的策略。语义见 docs/UNIFIED.md。
-    unified:
-      # 归属由渲染导出（逐像素，不读区域掩码）；关掉退回 Stage 0 口径
-      ownership: true
-      # 归属图分辨率比例：它只做损失归一化的分母，半分辨率足够
-      ownership_scale: 0.5
-      # 区域损失系数（头/颈带/躯干）。颈带恒 0：交界处靠归属概率自己淡出
-      region_coefs: [1.0, 0.0, 1.0]
-      # alpha 直接监督（向 GT 前景回归）。统一模型必须开：没有它，漂到轮廓外
-      # 的高斯会被 L1 训练成"画背景"，肩/脸外围就是一圈彩色漂浮点。
-      # 实测 600 步把"前景外可见 alpha"从 29% 压到 6%，远距离孤岛清零，
-      # LPIPS 0.19 → 0.10，PSNR 不变。
-      alpha_weight: 0.1
-      # 每步把切空间偏移拉回该半径（毫米）；0 = 不限制。
-      # 只在"从 UV 初始化开始训"时有效（已有模型用它会一次拉回很多）。
-      offset_cap_mm: 0.0
-      # 区域配额的加密：UV 已满，所以是"剪掉没在画的名额 → 分给残差大的区"
-      densify:
-        enabled: false
-        every: 500
-        # 每轮最多挪动多少名额（默认 3000）
-        budget: 3000
-        # 目标容量占比（头, 躯干）；null = 按两块归一化损失自动定
-        shares: null
-        alpha: 1.0
-        # 不透明度低于它的、或窗口内贡献低于区域内中位数该比例的，进剪枝候选
-        prune_opacity: 0.01
-        prune_usage_frac: 0.05
-        mode: copy
-        jitter: 0.8
-
-    # 生长路线（`scripts/train_growth.py`）：纯头 + 从颈根环铺出来的躯干。
-    # 语义见 docs/GROWTH.md；这里的值只影响"出生"，不影响训练步数/损失。
-    growth:
-      # 相邻两环的垂直间距（毫米）—— 决定躯干沿高度方向的采样密度
-      ring_step_mm: 8.0
-      # 环上采样间距（毫米）—— 每环的采样数按周长自适应
-      ring_spacing_mm: 10.0
-      # 相对 GT 轮廓内缩（毫米），避免出生在轮廓边缘上
-      ring_margin_mm: 4.0
-      # 最多铺多少环（到画面底或 GT 前景结束就提前停）
-      max_rings: 64
-      # 出生高斯的初始不透明度（概率）
-      birth_opacity: 0.7
-      # 生出来的行允许漂移的半径（毫米）；0 = 不限制
-      anchor_mm: 10.0
-      # 直接监督 alpha 的权重（向 GT 前景回归）
-      alpha_weight: 0.1
-      # 计算"GT 轮廓/颜色"时取多少帧的中位
-      ref_frames: 8

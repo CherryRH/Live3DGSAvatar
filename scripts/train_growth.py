@@ -62,8 +62,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from live3dgsavatar.config import load_config
+    from live3dgsavatar.pipeline import apply_recipe, load_recipe
 
     cfg = load_config()
+    if args.recipe:
+        apply_recipe(cfg, load_recipe(args.recipe))
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")

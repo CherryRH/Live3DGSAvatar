@@ -29,7 +29,7 @@
 
 support = 接缝上方 ∩ ¬衣服 ∩ (头网格投影轮廓 ∪ 头发)，逐帧二值。
 
-之后训练加 `--regions`（或 configs/regions.yaml 里 `regions.enabled: true`）。
+之后训练加 `--regions`（实验路径；主线统一模型用 ownership）。
 """
 
 from __future__ import annotations
@@ -60,11 +60,11 @@ def parse_args(argv=None):
                    help="预计算标签图目录（<name>.npy，int32 标签）；给了就不跑模型")
     p.add_argument("--device", default="cuda", help="分割模型推理设备")
     p.add_argument("--band-px", type=float, default=None,
-                   help="过渡带宽度（默认取 configs/regions.yaml）")
+                   help="过渡带宽度（默认 20 px）")
     p.add_argument("--outside", choices=("top", "ignore"), default=None,
-                   help="接缝折线 x 范围外的列怎么处理（默认取配置）")
+                   help="接缝折线 x 范围外的列怎么处理（默认 top）")
     p.add_argument("--smooth-px", type=int, default=None,
-                   help="沿列平滑窗口（默认取配置）")
+                   help="沿列平滑窗口（默认 9 px）")
     p.add_argument("--max-dev-frac", type=float, default=None,
                    help="单列行号相对中位行的最大偏离比例（分割错误容忍）")
     p.add_argument("--min-cloth-px", type=int, default=None,

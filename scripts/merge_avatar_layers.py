@@ -50,6 +50,8 @@ def parse_args(argv=None):
                    help="躯干模板 npz（默认 <数据集>/torso_asset.npz）")
     p.add_argument("--out", type=Path, default=None,
                    help="输出 work 目录（默认 <models>/<对象>/layered）")
+    p.add_argument("--tex-size", type=int, default=None,
+                   help="输出 UV 容量（默认最小可容纳；E2 需要给 O 留增长空间）")
     p.add_argument("--force", action="store_true", help="覆盖已存在的输出")
     return p.parse_args(argv)
 
@@ -94,7 +96,8 @@ def main(argv=None) -> int:
                          uvs=asset.uvs, uv_faces=asset.uv_faces)
     n_flame_faces = _flame_face_count(cfg, head)
 
-    merged = merge_avatar_pair(head, torso, n_flame_faces=n_flame_faces)
+    merged = merge_avatar_pair(head, torso, n_flame_faces=n_flame_faces,
+                               tex_size=args.tex_size)
     config = merged.config
     n_head = int(head.xyz.shape[0])
     n_torso = int(torso.xyz.shape[0])
@@ -102,6 +105,13 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     save_ply(merged, out / "model.ply")
     static.save(out / STATIC_MESH_NAME)
+    # 把拟合用的资产/报告一起留在 init，训练收尾时会随 static_mesh 装进 work。
+    import shutil
+
+    shutil.copyfile(asset_path, out / "torso_asset.npz")
+    fit_report = Path(asset_path).parent / "torso_fit.json"
+    if fit_report.is_file():
+        shutil.copyfile(fit_report, out / "torso_fit.json")
     (out / "config.yaml").write_text(
         "# 由 scripts/merge_avatar_layers.py 生成：头层 + 躯干层合并成**一个** work。\n"
         f"# 拓扑是复合网格：FLAME + 静态躯干（见 {STATIC_MESH_NAME}）。\n"
@@ -140,7 +150,8 @@ def _flame_face_count(cfg, head) -> int:
     """FLAME 面数：从数据集拓扑取（合并时拓扑就是它 + 躯干）。"""
     from live3dgsavatar.data.scene import load_scene
 
-    scene = load_scene(cfg, frames=1, device="cpu")
+    # 显式不拼静态段：这里要的是 FLAME 面数，不是复合面表。
+    scene = load_scene(cfg, frames=1, device="cpu", static_mesh=None)
     faces = int(scene.faces.shape[0])
     if int(head.binding_face_id.max()) >= faces:
         raise SystemExit(

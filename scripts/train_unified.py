@@ -2,7 +2,7 @@
 """统一模型训练入口：**一个**高斯集同时覆盖头和上半身。
 
 从合并模型出发（`models/<对象>/<work>/` 里带 `static_mesh.npz` 的那个），
-在复合拓扑上继续训：躯干段按归属冻结几何，只学颜色/不透明度。
+在复合拓扑上继续训：躯干段按归属冻结几何/形变基，只学颜色/不透明度。
 
 用法::
 
@@ -16,8 +16,7 @@
 `unified.pipeline.run`，编排逻辑在 `src/live3dgsavatar/unified/pipeline.py`。
 
 不支持（会明确报错）：`--layer`、`--stage hard_surface`、`--repair-dir`、
-`--densify`。新视角监督强制关闭 —— 它按 FLAME 表面判定溢出，会把躯干当成
-溢出。原因见 `docs/UNIFIED.md`。
+`--mask surface`。原因见 `docs/UNIFIED.md`。
 """
 
 from __future__ import annotations
@@ -43,11 +42,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="静态子网格 npz；默认取 work 目录里的 static_mesh.npz")
     g.add_argument("--no-freeze-static", action="store_true",
                    help="不冻结躯干段几何与形变基（A/B 基线，默认冻结）")
+    g.add_argument("--freeze-head", action="store_true",
+                   help="E1：整块冻结 avatar 初始化的头（几何/颜色/不透明度/基）")
+    g.add_argument("--loss-domain", choices=("full", "inside", "outside"),
+                   default=None,
+                   help="训练损失的像素域；outside=只训 surface 外（E1）")
     g.add_argument("--free-static-geometry", action="store_true",
                    help="躯干段的几何（xyz/scaling/rotation）可继续学；"
                         "形变基仍冻结（静态几何不能跟头动）")
     g.add_argument("--no-ownership", action="store_true",
-                   help="不用渲染导出的逐像素归属（退回读区域掩码的 Stage 0 口径）")
+                   help="不用渲染导出的逐像素归属（退回数据侧区域掩码，实验口径）")
     g.add_argument("--ownership-scale", type=float, default=None,
                    help="归属图分辨率比例（默认 0.5；1=全分辨率）")
     g.add_argument("--region-coefs", type=float, nargs=3, default=None,
@@ -68,8 +72,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from live3dgsavatar.config import load_config
+    from live3dgsavatar.pipeline import apply_recipe, load_recipe
 
     cfg = load_config()
+    if args.recipe:
+        apply_recipe(cfg, load_recipe(args.recipe))
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")

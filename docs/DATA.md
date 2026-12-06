@@ -32,10 +32,8 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
 2. 用 U2Net 逐段估人像 bbox，取全片 p90 头宽作为稳定裁剪尺度；
    方形窗口跟随头心移动，默认 `head_factor=2.75`、顶部保留 8% margin。
 
-   ⚠️ **不要为了把肩臂收全而放大 `head_factor`**：user1 上试过 3.4（裁剪 727→899 px）
-   并把输出提到 640² 以保住头部像素，纯头 base 仍从 22.45 掉到 21.74（头区
-   31.70 → 31.15）—— 面部占画面的比例变小，细节就回不来了。要补肩部侧面数据，
-   应换更宽的采集/更高分辨率，而不是在后期加宽取景。
+   ⚠️ **不要为了把肩臂收全而放大 `head_factor`**：放大会降低面部占画面的比例，
+   细节回不来。要补肩部侧面数据，应换更宽的采集/更高分辨率，而不是后期加宽取景。
    窗口超出原图宽度时用背景色补成方形（不做非等比缩放），头顶和脖子
    下方留出空白，不把画幅硬切到脖子；
 3. 输出 `input/`（裁好的 RGB，供 RDF 跟踪）与 `images/`（裁好并抠图的 RGBA）；
@@ -48,7 +46,7 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
    `0.02 <= alpha < 1` 的 RGB 用最近的不透明前景色替换
    （`live3dgsavatar.data.rgba.clean_edge_rgb`）。只改 RGB，不改 alpha；
    否则软边里会保留采集背景色，黑底 GT 上就是白边。
-   旧数据集可以用 `scripts/clean_dataset_edges.py` 原地重做这一步。
+   已有数据集可以用 `scripts/clean_dataset_edges.py` 原地重做这一步。
 6. 再用 SegFormer 衣服解析去掉 Upper-clothes/Dress，保留脸、头发、脖子和
    露出的胸口；肩部衣服变透明，不额外增加训练 mask。
    模型目录：`data/matting/birefnet_portrait/`、`data/matting/clothes_seg/`。

@@ -83,7 +83,7 @@ def main(argv=None) -> int:
     if region_path.is_file():
         manifest["masks"]["regions"] = {
             "file": region_path.name,
-            "note": "头/颈带/躯干行权重（configs/regions.yaml 控制）"}
+            "note": "头/颈带/躯干行权重（区域损失实验用）"}
 
     repair_dir = data_dir / "repair" / "masks"
     if repair_dir.is_dir():

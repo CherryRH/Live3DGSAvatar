@@ -164,14 +164,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--regions", dest="regions", action="store_true",
                    default=None,
                    help="额外计算分区域指标（头/颈带/躯干，区别于 --region）；"
-                        "默认取 configs/regions.yaml 的 regions.enabled")
+                        "默认取配置的 regions.enabled；未配置时为 false")
     p.add_argument("--no-regions", dest="regions", action="store_false",
                    help="关闭分区域指标")
     p.add_argument("--region-masks", type=Path, default=None,
                    help="区域掩码路径（默认 <数据集>/region_masks.npz）")
     p.add_argument("--mask", choices=("full", "surface"), default=None,
-                   help="指标 mask 口径；缺省读模型的 mask.json（训练时写下"
-                        "的那套），再缺省为 surface。surface = FLAME 支撑面外扩")
+                   help="指标 mask 口径；缺省读模型的 mask.json，"
+                        "复合拓扑没有记录时用 full；纯头缺省 surface")
     p.add_argument("--mask-dilate", type=int, default=None,
                    help="surface mask 外扩像素（缺省用模型记录里的）")
     p.add_argument("--background", type=float, nargs=3, default=None,
@@ -966,8 +966,11 @@ def _metric_mask_spec(args, models, cfg):
     for m in models:
         work = m.get("work_name")
         if work:
-            record = read_mask_record(models_dir / str(cfg.get("subject", ""))
-                                      / work)
+            work_dir = models_dir / str(cfg.get("subject", "")) / work
+            # 复合拓扑（static_mesh）必须看全图；旧模型没有 mask.json 时靠这条。
+            if (work_dir / "static_mesh.npz").is_file():
+                return MaskSpec(kind="full", dilate=12)
+            record = read_mask_record(work_dir)
             if record is not None:
                 dilate = (int(args.mask_dilate) if getattr(args, "mask_dilate", None)
                           else record.dilate)
@@ -1071,6 +1074,7 @@ def main() -> int:
         return 1
 
     from live3dgsavatar.data.scene import load_scene
+    from live3dgsavatar.data.static_layer import resolve_static_mesh
 
     # ⚠️ 必须显式传 `data_dir`：`--dataset` 选的数据集与模型所属对象的
     # subject 不一定同名，而 `load_scene(cfg)` 只按 cfg 的 subject 找数据集 ——
@@ -1117,9 +1121,26 @@ def main() -> int:
             model_share = (images_root / name) if args._multi else images_root
             model_share.mkdir(parents=True, exist_ok=True)
         draw_angle = not args._multi
+        # 每个 work 的复合拓扑可能不同（躯干环数/拟合版本不同）；不能复用
+        # 主模型的 scene。只有静态段面数一致时才复用，否则按本 work 重载。
+        scene_model = scene
+        static_path = resolve_static_mesh(Path(args.plies[k]).parent)
+        cur_static = scene.static
+        cur_faces = 0 if cur_static is None else int(cur_static.num_faces)
+        want_faces = 0
+        if static_path is not None:
+            from live3dgsavatar.data.static_layer import StaticLayer
+
+            want_faces = int(StaticLayer.load(static_path).num_faces)
+        if (static_path is None) != (cur_static is None) or cur_faces != want_faces:
+            cfg.set("work_name", name)
+            scene_model = load_scene(cfg, frames=-1, data_dir=args.data,
+                                     static_mesh=static_path)
         model_images, model_perf, model_showcase = render_core(
-            args, scene, indices, out_root, model_share,
+            args, scene_model, indices, out_root, model_share,
             ply=args.plies[k], draw_angle=draw_angle)
+        if scene_model is not scene:
+            del scene_model
         models.append({
             "work_name": name,
             "model_path": str(args.plies[k]),

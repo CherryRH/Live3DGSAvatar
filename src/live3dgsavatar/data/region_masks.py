@@ -8,7 +8,7 @@
 2. **接缝是躯干空间的一条曲线**。当前数据集都是固定相机，所以直接存
    "每列接缝行号" `rows [N,W]`；运行时用 `core.regions.weights_from_rows`
    变成三个互补区域权重。相机移动时需要改存 3D 环 + 逐帧躯干变换，
-   接口留在 `RegionMasks.from_rows` 之外（见 docs/REGIONS.md）。
+   接口留在 `RegionMasks.from_rows` 之外（见 docs/EVALUATION.md）。
 3. 估算只依赖 `data.garment` 的衣服掩码，不做任何逐帧手工干预；估不出来
    的帧标记 `valid=False`，运行时退化为"整帧都算头"（宁可少切，不乱切）。
 4. **几何依托的 support 优先**：`data/region_support.head_support` 给出逐帧的
@@ -42,7 +42,7 @@ def weights_from_support(support: torch.Tensor) -> RegionWeights:
     collar = torch.zeros_like(head)
     return RegionWeights(head=head, collar=collar, torso=torso)
 
-#: 默认过渡带宽（像素）；与 configs/regions.yaml 的 `regions.band_px` 一致
+#: 默认过渡带宽（像素）；区域损失实验的默认值
 DEFAULT_BAND_PX = 20.0
 
 

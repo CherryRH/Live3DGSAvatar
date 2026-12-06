@@ -257,6 +257,30 @@ def test_static_policy_freezes_torso_rows_only() -> None:
     assert float(avatar.opacity.grad.abs().sum()) > 0.0
 
 
+def test_static_policy_restores_geometry_after_step() -> None:
+    """只清梯度挡不住 Adam：post_step 必须把静态段参数写回。"""
+    avatar = _avatar([0, 0, 1, 1])
+    policy = StaticPolicy(avatar, FaceSplit(flame=1, static=1), enabled=True,
+                          print_fn=lambda _line: None)
+    names = ("xyz", "scaling", "rotation", "xyz_b", "rotation_b", "color_b")
+    before = {name: getattr(avatar, name).detach().clone() for name in names}
+    color_before = avatar.color.detach().clone()
+    with torch.no_grad():
+        for name in names:
+            getattr(avatar, name).add_(1.0)
+        avatar.color.add_(1.0)
+    policy.post_step()()
+    rows = torch.tensor([2, 3])
+    for name in names:
+        param = getattr(avatar, name).detach()
+        if param.ndim == 2:
+            assert torch.allclose(param[rows], before[name][rows])
+        else:
+            assert torch.allclose(param[:, rows], before[name][:, rows])
+    # 颜色仍然可学，快照不覆盖它
+    assert not torch.allclose(avatar.color.detach(), color_before)
+
+
 def test_free_static_geometry_keeps_basis_frozen() -> None:
     """躯干几何可以放开，但形变基必须始终冻结（静态几何不能跟头动）。"""
     avatar = _avatar([0, 0, 1, 1])
@@ -291,3 +315,38 @@ def test_static_policy_warns_when_no_row_is_bound_to_torso() -> None:
     StaticPolicy(avatar, FaceSplit(flame=1, static=1), enabled=True,
                  print_fn=lines.append)
     assert any("没有高斯绑在静态段上" in line for line in lines)
+
+
+def test_mechanisms_disable_old_paths(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    cfg = _cfg(tmp_path)
+    cfg.set("train.pipeline.novel_view.every", 4)
+    cfg.set("train.pipeline.novel_view.spill_weight", 0.05)
+    cfg.set("train.pipeline.lpips_weight", 0.0)
+    cfg.set("train.pipeline.unified.mechanisms", {
+        "l1": True, "ssim": False, "lpips": False, "alpha": True,
+        "geometry_reg": False, "novel_view": False, "repairs": False,
+        "surface_mask": False, "region_masks": False, "head_turn": False,
+    })
+    s = build_unified_settings(_parse(), cfg)
+    assert s.mechanisms.lpips is False
+    assert s.train.nv_enabled is False
+    assert s.train.nv_spill == 0.0 and s.train.nv_hole == 0.0
+    assert s.train.lpips_weight == 0.0
+    assert s.train.regions.enabled is False
+
+
+def test_mechanisms_reject_unsupported(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    cfg = _cfg(tmp_path)
+    cfg.set("train.pipeline.unified.mechanisms", {"novel_view": True})
+    with pytest.raises(SystemExit, match="novel_view"):
+        build_unified_settings(_parse(), cfg)
+
+
+def test_mechanisms_reject_lpips(tmp_path) -> None:
+    _touch_static_mesh(tmp_path)
+    cfg = _cfg(tmp_path)
+    cfg.set("train.pipeline.lpips_weight", 0.01)
+    with pytest.raises(SystemExit, match="LPIPS"):
+        build_unified_settings(_parse(), cfg)

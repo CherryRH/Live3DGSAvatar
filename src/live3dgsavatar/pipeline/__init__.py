@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+from .family import ModelFamily, family_for_recipe, get_family, load_families  # noqa: F401
 from .settings import (TrainSettings, apply_recipe, build_settings,  # noqa: F401
                        load_recipe, resolve_structure_config,
                        snapshot_structure_config)
 
 __all__ = ["TrainSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
-           "load_recipe", "apply_recipe"]
+           "load_recipe", "apply_recipe",
+           "ModelFamily", "family_for_recipe", "get_family", "load_families"]

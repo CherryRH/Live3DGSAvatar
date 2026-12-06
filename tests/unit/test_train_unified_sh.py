@@ -1,8 +1,8 @@
 """统一模型入口脚本与配方（`train_unified.sh` + `configs/train_unified.yaml`）。
 
-这条流水线的关键是**初始权重的来源**：头层必须用一个真实训练好的纯头模型
-（默认 `base`，它是仓库基准配方，也是修复图与 `avatar` 的来源），躯干层用独立
-训练的静态躯干。合并 → 续训 → 装入，一条命令做完。
+这条流水线的关键是**初始权重的来源**：头层用 surface 内训练好的纯头模型
+（默认 `avatar`），躯干层由 torso_asset 初始化。合并 → 续训 → 装入，
+一条命令做完。
 """
 
 from __future__ import annotations
@@ -26,17 +26,23 @@ def _recipe() -> dict:
     return yaml.safe_load(RECIPE.read_text(encoding="utf-8")) or {}
 
 
-def test_recipe_defaults_to_base_head_and_torso_layer() -> None:
+def test_recipe_defaults_to_avatar_head_and_static_torso() -> None:
     data = _recipe()
+    from live3dgsavatar.pipeline import get_family
+
     assert data["recipe"] == "unified"
-    # 头层用仓库基准纯头模型（用户指定：基于 base，avatar 也以 base 为基础）
-    assert data["head_work"] == "base"
-    assert data["torso_work"] == "torso_regions"
+    assert get_family("unified").head == "avatar"
+    # 躯干不再写死 work：默认按当前 work 生成 `<work>_torso`。
+    assert data["torso_work"] is None
+    assert data["torso_rings"] == 0          # 保留完整上半身
+    assert data["torso_tex"] == 256          # 躯干采样 256²
+    assert data["torso_fit"] is True         # 自动拟合每环形状
     assert data["iterations"] > 0
-    assert data["densify"] is True
+    assert data["densify"] is False  # 当前先关 densify，隔离几何问题
+    assert data["tex_size"] >= 384           # 头 512² + 躯干 256² 的容量
     assert len(data["densify_shares"]) == 2
-    # 几何优先的默认：躯干几何可动 + 低学习率（正面 PSNR 换角度稳定性）
-    assert data["free_static_geometry"] is True
+    # 躯干是静态几何：默认冻结 xyz/scaling/rotation。
+    assert data["free_static_geometry"] is False
     assert 0.0 < data["lr_scale"] < 1.0
 
 

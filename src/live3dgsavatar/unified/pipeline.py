@@ -45,12 +45,20 @@ def _reject(args, settings: UnifiedSettings) -> None:
             "几何初始化与硬表面约束是为纯头层准备的")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
-    mask_arg = (getattr(args, "mask", None)
-                or getattr(args, "territory", None))
-    if mask_arg not in (None, "off", "full"):
+    if settings.train.mask.kind != "full":
         raise SystemExit(
-            "[error] 统一模型不接受 --mask surface：躯干是复合拓扑的一段，"
+            "[error] 统一模型必须用 full mask：躯干是复合拓扑的一段，"
             "按 FLAME 网格裁损失会把躯干整段排掉")
+    if (settings.policy.densify.enabled
+            and not (settings.policy.head_freeze
+                     and settings.policy.loss_domain == "outside")):
+        raise SystemExit(
+            "[error] densify 目前只支持 E2（head_freeze=true + "
+            "loss_domain=outside）的 OutsideDensify；旧 H/O 配额会从头抢容量")
+    if settings.mechanisms.geometry_reg and settings.policy.densify.enabled:
+        raise SystemExit(
+            "[error] geometry_reg 与 densify 暂不组合：几何正则的行掩码"
+            "在 O 追加后需要重建，当前未实现；先只开一个")
 
 
 def run(args, cfg) -> int:
@@ -63,6 +71,8 @@ def run(args, cfg) -> int:
     import numpy as np
     import torch
 
+    from live3dgsavatar.data.masks import (FrameMasks, MaskSpec,
+                                           write_mask_record)
     from live3dgsavatar.data.region_masks import RegionMasks
     from live3dgsavatar.data.sources import ManifestSource, PrefetchSource
     from live3dgsavatar.data.static_layer import StaticLayer
@@ -145,7 +155,8 @@ def run(args, cfg) -> int:
                                                 make_render_fn)
     from live3dgsavatar.pipeline.settings import snapshot_structure_config
     from live3dgsavatar.training.objectives import Objective
-    from live3dgsavatar.training.param_mask import OffsetCap
+    from live3dgsavatar.training.param_mask import (COLUMN_PARAMS,
+                                                    OffsetCap, ParamSnapshot)
     from live3dgsavatar.training.plans import ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
 
@@ -194,6 +205,23 @@ def run(args, cfg) -> int:
                           enabled=settings.policy.freeze_static,
                           freeze_geometry=not settings.policy.free_static_geometry)
     print(f"  策略   : {policy.describe()}")
+    if settings.policy.head_freeze:
+        print("  头冻结 : avatar 初始化行整块冻结（几何/颜色/不透明度/基）")
+    print(f"  训练域 : {settings.policy.loss_domain}")
+    geo_reg = None
+    if settings.mechanisms.geometry_reg:
+        from live3dgsavatar.training.geometry_reg import (GeometryRegularizer,
+                                                          GeometrySpec)
+
+        geo_spec = GeometrySpec.from_config(cfg)
+        if not geo_spec.active:
+            raise SystemExit(
+                "[error] unified.mechanisms.geometry_reg=true 但 "
+                "train.pipeline.geometry 没有启用任何项")
+        # 只正则静态段（O）；H 已冻结，且纯头 UV 正则不该改头。
+        geo_reg = GeometryRegularizer(
+            geo_spec, avatar, train_uvs, train_uv_faces, rows=policy.mask)
+        print(f"  躯干正则: {geo_spec.describe()}（只作用于 O）")
     owner_fn = None
     if ownership_on:
         owner_fn = make_ownership(
@@ -201,7 +229,7 @@ def run(args, cfg) -> int:
         print(f"  归属   : 渲染导出（{settings.policy.ownership_scale:g}× 分辨率，"
               "不读掩码）")
     else:
-        print("  归属   : 数据侧区域掩码（Stage 0 口径）")
+        print("  归属   : 数据侧区域掩码（实验口径）")
     if int(avatar.num_gaussians) and int(avatar.binding_face_id.max()) >= split.total:
         raise SystemExit(
             f"[error] 初始模型的 face_id 最大 {int(avatar.binding_face_id.max())}"
@@ -229,20 +257,29 @@ def run(args, cfg) -> int:
         plan = plan.scaled(train.lr_scale)
 
     objective = Objective.rgba_avatar_defaults()
-    objective.mask_weight = train.mask_weight
+    loss_domain = settings.policy.loss_domain
+    # outside/inside 时只在目标域内算颜色；mask 外的像素不参与。
+    objective.mask_weight = 0.0 if loss_domain != "full" else train.mask_weight
     objective.ssim = train.ssim_weight
     objective.lpips = train.lpips_weight
     objective.lpips_from = train.lpips_from
     objective.alpha = settings.policy.alpha_weight
-    if ownership_on:
+    objective.geometry = 1.0 if geo_reg is not None else 0.0
+    if settings.torso_loss.enabled:
+        objective.torso_l1 = float(settings.torso_loss.l1)
+        objective.torso_ssim = float(settings.torso_loss.ssim)
+    if ownership_on and loss_domain == "full":
         # 只有头和躯干两块：归属概率在交界处自己淡出，没有独立颈带
         objective.region_l1 = settings.policy.region_coefs
         # SSIM 留在整幅图上：区域 SSIM 需要二值 mask，与"连续归属"不是一回事
         objective.region_ssim = "image"
+    elif ownership_on:
+        # inside/outside 已经按 surface 切域；不再叠 layer 区域损失。
+        objective.region_l1 = (0.0, 0.0, 0.0)
     elif region_masks is not None:
         objective.region_l1 = train.regions.loss
         objective.region_ssim = train.regions.ssim
-    terms = [f"L1（背景权重 {train.mask_weight:.2f}）"]
+    terms = [f"L1（域 {loss_domain}）"]
     if ownership_on:
         coefs = settings.policy.region_coefs
         terms.append(f"regions(头/躯干 {coefs[0]:g}/{coefs[2]:g}，归属由渲染导出)")
@@ -256,6 +293,11 @@ def run(args, cfg) -> int:
         terms.append(f"ssim {train.ssim_weight:g}")
     if train.lpips_weight > 0:
         terms.append(f"lpips {train.lpips_weight:g}")
+    if geo_reg is not None:
+        terms.append("geometry(O)")
+    if settings.torso_loss.enabled:
+        terms.append(f"torso单独监督(L1 {settings.torso_loss.l1:g}"
+                     f"/SSIM {settings.torso_loss.ssim:g})")
     print(f"  损失   : {' + '.join(terms)}")
     # 新视角监督：注意它判"表面外"用的是 `train_faces`，而统一模型的
     # `train_faces` 是**复合面表**（FLAME + 静态段）—— 所以躯干本来就在表面内，
@@ -268,13 +310,29 @@ def run(args, cfg) -> int:
     else:
         print("  新视角 : 关闭")
 
+    domain_masks = None
+    if loss_domain != "full":
+        domain_masks = FrameMasks.ensure(
+            Path(train.data_dir), MaskSpec(kind="surface",
+                                           dilate=int(train.mask.dilate)))
+        if domain_masks is None:
+            raise SystemExit(
+                "[error] loss_domain != full 需要 surface_masks.npz")
     setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=nv_on,
                         nv_every=train.nv_every, nv_spill=train.nv_spill,
                         nv_hole=0.0, nv_margin=train.nv_margin,
                         nv_alpha_min=train.nv_alpha_min,
                         nv_alpha_max=train.nv_alpha_max,
                         nv_yaws=tuple(float(v) for v in train.nv_yaws),
-                        ownership=owner_fn)
+                        ownership=owner_fn,
+                        geometry=geo_reg,
+                        torso_rows=(policy.mask
+                                    if settings.torso_loss.enabled else None),
+                        torso_l1=(float(settings.torso_loss.l1)
+                                  if settings.torso_loss.enabled else 0.0),
+                        torso_ssim=(float(settings.torso_loss.ssim)
+                                    if settings.torso_loss.enabled else 0.0),
+                        loss_domain=loss_domain, domain_masks=domain_masks)
     forwards = ForwardBundle.from_setup(setup)
 
     last_eval: dict[str, float] = {}
@@ -314,31 +372,77 @@ def run(args, cfg) -> int:
                                       workers=train.workers,
                                       depth=max(2, train.workers * 2))
     print(f"  取数   : 预取 {train.workers} 线程（批 {train.batch_size}）")
+    print("  机制   : L1 + alpha + ownership；训练损失无整幅 ssim/lpips；"
+          "选模仍用组合分；novel-view/repairs/region-masks = off")
 
     # ---- 每步之后：先冻结（梯度分配），再按配额腾挪名额（容量分配） ----
     static_hook = policy.post_step()
+    head_hook = None
+    if settings.policy.head_freeze:
+        # MLP 是头/躯干共享的；不钉死它，O 的梯度会改掉头的形变。
+        mlp_params = list(avatar.weight_module.parameters())
+        mlp_values = [p.detach().clone() for p in mlp_params]
+        head_pins = []
+        head_n = -1
+
+        def _snapshot_head():
+            nonlocal head_n, head_pins
+            head_rows = ~policy.mask
+            if not bool(head_rows.any()):
+                raise SystemExit("[error] head_freeze 但没有头行")
+            head_pins = [
+                ParamSnapshot(avatar, head_rows,
+                              ("xyz", "scaling", "rotation", "opacity", "color")),
+                ParamSnapshot(avatar, head_rows, COLUMN_PARAMS, axis=1),
+            ]
+            head_n = int(avatar.num_gaussians)
+
+        def head_hook():
+            if int(avatar.num_gaussians) != head_n:
+                # OutsideDensify 只追加 O；头行索引不变，但列参数长度变了，
+                # 快照必须按新集合重建。
+                _snapshot_head()
+            for pin in head_pins:
+                pin()
+            for p, value in zip(mlp_params, mlp_values):
+                p.data.copy_(value)
+
+        _snapshot_head()
     cap = OffsetCap(settings.policy.offset_cap_mm / 1000.0)
     if cap.enabled:
         print(f"  偏移上限: {settings.policy.offset_cap_mm:g} mm（每步投影）")
     quota = None
     dens = settings.policy.densify
     if dens.enabled:
-        from live3dgsavatar.unified.densify import QuotaDensify
+        if settings.policy.head_freeze and loss_domain == "outside":
+            from live3dgsavatar.unified.densify import OutsideDensify
 
-        quota = QuotaDensify(
-            avatar, split, scene=scene, camera=camera, glctx=glctx,
-            every=dens.every, budget=dens.budget, shares=dens.shares,
-            alpha=dens.alpha, prune_opacity=dens.prune_opacity,
-            prune_usage_frac=dens.prune_usage_frac, scale=0.7,
-            jitter=dens.jitter, mode=dens.mode, capacity=dens.capacity,
-            max_offset=dens.max_offset_m)
-        whose = ("自动" if dens.shares is None
-                 else f"{dens.shares[0]:.0%}/{dens.shares[1]:.0%}")
-        print(f"  加密   : 每 {dens.every} 步按区域配额腾挪（预算 {dens.budget}，"
-              f"配额 {whose}，容量 {quota.capacity}）")
+            quota = OutsideDensify(
+                avatar, split, scene=scene, camera=camera, glctx=glctx,
+                every=dens.every, budget=dens.budget,
+                capacity=dens.capacity, max_offset=dens.max_offset_m,
+                mode=dens.mode, jitter=dens.jitter)
+            print(f"  加密   : 每 {dens.every} 步只增长 O（+{dens.budget}，"
+                  f"容量 {quota.capacity}）；H 不参与")
+        else:
+            from live3dgsavatar.unified.densify import QuotaDensify
+
+            quota = QuotaDensify(
+                avatar, split, scene=scene, camera=camera, glctx=glctx,
+                every=dens.every, budget=dens.budget, shares=dens.shares,
+                alpha=dens.alpha, prune_opacity=dens.prune_opacity,
+                prune_usage_frac=dens.prune_usage_frac, scale=0.7,
+                jitter=dens.jitter, mode=dens.mode, capacity=dens.capacity,
+                max_offset=dens.max_offset_m)
+            whose = ("自动" if dens.shares is None
+                     else f"{dens.shares[0]:.0%}/{dens.shares[1]:.0%}")
+            print(f"  加密   : 每 {dens.every} 步按区域配额腾挪（预算 "
+                  f"{dens.budget}，配额 {whose}，容量 {quota.capacity}）")
 
     def _post_step():
         cap(avatar)
+        if head_hook is not None:
+            head_hook()
         if static_hook is not None:
             static_hook()
         if quota is not None:
@@ -372,12 +476,19 @@ def run(args, cfg) -> int:
                                  report=report, val_hook=ckpt.val_hook,
                                  timing=ckpt.timing)
     name = train.work
+    extra_files = [static_path,
+                   write_mask_record(train.out_dir, train.mask,
+                                     dataset=train.subject)]
+    for extra_name in ("torso_asset.npz", "torso_fit.json"):
+        extra = Path(static_path).parent / extra_name
+        if extra.is_file():
+            extra_files.append(extra)
     try:
         promote_run(out_dir=train.out_dir, report_path=report_path,
                     target=train.models_dir / train.subject / name,
                     subject=train.subject, name=name,
                     structure_config=model_cfg,
-                    extra_files=(static_path,))
+                    extra_files=tuple(extra_files))
     except FileNotFoundError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

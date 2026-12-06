@@ -5,14 +5,9 @@
 - **归属**：这个高斯属于头，还是属于躯干？
 - **梯度分配**：知道归属之后，哪些参数的梯度不该被更新？
 
-今天只有最硬的一种归属 —— **静态附着**：高斯绑在哪个面上，就属于那一段
-子网格。复合拓扑把静态段排在 FLAME 面之后，所以
-`face_id >= n_flame_faces` 就是躯干。这条路不需要任何逐像素推理，是
-Stage 0 已验证的版本（见 `docs/UNIFIED.md`）。
-
-Stage 1 会用**逐像素归属**（从渲染反推 `est_weight`）做区域配额加密与自适应
-梯度均衡；那套东西作为新的归属实现接进来，**不改**这里的调用方式：编排层
-只认 `post_step` 一个回调。
+归属用最硬的一种事实 —— **静态附着**：高斯绑在哪个面上，就属于那一段子网格。
+复合拓扑把静态段排在 FLAME 面之后，所以 `face_id >= n_flame_faces` 就是躯干。
+逐像素归属（渲染导出）只用于损失归一化与配额，不改变这里的参数冻结规则。
 
 归属落在**参数层**，不动图像：不改 alpha、不改损失、不改合成权重。因此它是
 可关闭的（`--no-freeze-static`），A/B 时两条路走同一份数据与超参。
@@ -25,7 +20,8 @@ from dataclasses import dataclass
 import torch
 
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ROW_PARAMS,
-                                                RowFreezer, static_rows)
+                                                ParamSnapshot, RowFreezer,
+                                                static_rows)
 
 
 @dataclass(frozen=True)
@@ -58,6 +54,9 @@ class FaceSplit:
 class StaticPolicy:
     """静态段只学颜色/不透明度。
 
+    冻结是**精确**的：每步先清静态段梯度，再把构造时拍下的几何/基参数写回。
+    只清梯度挡不住 Adam —— 更新已经发生，动量还会继续推。
+
     Args:
         avatar: 高斯模型
         split: 复合拓扑的面表切分
@@ -78,6 +77,8 @@ class StaticPolicy:
         self.enabled = bool(enabled)
         self.freeze_geometry = bool(freeze_geometry)
         self._freezer = None
+        self._snapshots: list[ParamSnapshot] = []
+        self._snapshot_n = -1
         self._print = print_fn
         if not self.enabled:
             self._print("  静态段 : 不冻结（--no-freeze-static，A/B 基线）")
@@ -88,6 +89,7 @@ class StaticPolicy:
                                    row_names=row_names,
                                    on_rebuild=self._report)
         self.mask  # noqa: B018  —— 触发首次统计打印
+        self._rebuild_snapshots(avatar)
 
     # ------------------------------------------------------------ 归属 --
     def _mask_fn(self, avatar) -> torch.Tensor:
@@ -117,9 +119,35 @@ class StaticPolicy:
         self._print(f"  静态段 : {k}/{n} 个高斯绑在躯干上（{ratio:.0%}，{what}）")
 
     # ------------------------------------------------------ 梯度分配 --
+    def _rebuild_snapshots(self, avatar) -> None:
+        """把静态段的几何/基拍成快照；行数变化（加密/剪枝）后重建。"""
+        rows = self.mask
+        self._snapshots = []
+        if self.freeze_geometry:
+            self._snapshots.append(
+                ParamSnapshot(avatar, rows, ROW_PARAMS, axis=0))
+        self._snapshots.append(
+            ParamSnapshot(avatar, rows, COLUMN_PARAMS, axis=1))
+        self._snapshot_n = int(avatar.num_gaussians)
+
     def post_step(self):
-        """每步优化之后清除静态段梯度；未启用时返回 None。"""
-        return None if self._freezer is None else self._freezer
+        """每步优化之后：清梯度 + **写回快照**。
+
+        只清梯度不够：Adam 的这一步已经把参数推走，动量还会继续推。静态段
+        要的是"一格都不动"，所以快照写回才是真正的冻结。行数变化（densify
+        追加 O）后按新集合重建快照。
+        """
+        if self._freezer is None:
+            return None
+
+        def _freeze() -> None:
+            self._freezer()
+            if int(self.avatar.num_gaussians) != self._snapshot_n:
+                self._rebuild_snapshots(self.avatar)
+            for snap in self._snapshots:
+                snap()
+
+        return _freeze
 
     def describe(self) -> str:
         return (f"归属=静态附着（FLAME {self.split.flame} 面 / "

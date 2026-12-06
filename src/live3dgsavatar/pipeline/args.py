@@ -173,11 +173,11 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    default=None,
                    help="启用头/颈带/躯干区域化训练（读 datasets/<对象>/region_masks.npz）")
     p.add_argument("--no-regions", dest="regions", action="store_false",
-                   help="关闭区域化训练（覆盖 configs/regions.yaml）")
+                   help="关闭区域化训练（实验路径）")
     p.add_argument("--region-masks", type=Path, default=None,
                    help="区域掩码路径（默认 <数据集>/region_masks.npz）")
     p.add_argument("--region-band-px", type=float, default=None,
-                   help="接缝过渡带宽度（像素；默认取 configs/regions.yaml）")
+                   help="接缝过渡带宽度（像素；默认 20）")
 
     p.add_argument("--no-spill", action="store_true",
                    help="关闭新视角 spill（原版无几何监督基线）")

@@ -1,12 +1,8 @@
-"""统一模型训练（一个高斯集，头 + 上半身）。
+"""统一模型训练（一个高斯集，头 + 静态躯干）。
 
-与 `scripts/train.py` 的分工：那里是**分层**路线（纯头层 / 独立躯干层，各自
-一套拓扑与区域掩码，最后 2D 合成或合并成一个 work）；这里是**统一**路线 ——
-一开始就在复合拓扑上训一个集合，靠"归属 + 梯度分配"控制谁学什么。
-
-共用的是库（`data/` 数据源与拓扑、`core/` 渲染与绑定、`training/` 目标函数
-与训练循环、`pipeline/` 设置与存档报告）；不共用的只有"编排"这一段，因为
-两者的取舍确实不同（例如统一模型不能用新视角 spill，也不能整头旋转躯干）。
+`scripts/train.py` 只训练纯头家族（rgb/base/avatar）；本包在复合拓扑上训练
+一个集合，靠"绑定归属 + 梯度分配"控制头/躯干各学什么。两者共用数据、渲染、
+训练循环和参数解析，只在编排与拓扑上分开。
 
 | 模块 | 作用 | 需要 GPU |
 |---|---|---|
@@ -18,12 +14,15 @@
 from __future__ import annotations
 
 from .policy import FaceSplit, StaticPolicy
-from .settings import (UnifiedPolicy, UnifiedSettings,
-                       build_unified_settings, resolve_static_mesh)
+from .settings import (HairSettings, UnifiedMechanisms, UnifiedPolicy,
+                       UnifiedSettings, build_unified_settings,
+                       resolve_static_mesh)
 
 __all__ = [
     "FaceSplit",
     "StaticPolicy",
+    "HairSettings",
+    "UnifiedMechanisms",
     "UnifiedPolicy",
     "UnifiedSettings",
     "build_unified_settings",

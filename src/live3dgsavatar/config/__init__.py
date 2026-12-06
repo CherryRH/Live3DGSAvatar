@@ -248,7 +248,6 @@ def _resolve_path(value: Any, field: str) -> Any:
 def load_config(
     config_dir: Path | str | None = None,
     files: Iterable[str] = ("system.yaml", "render.yaml", "train.yaml",
-                            "regions.yaml",
                             "local.yaml", "local.example.yaml"),
     env: bool = True,
 ) -> Config:

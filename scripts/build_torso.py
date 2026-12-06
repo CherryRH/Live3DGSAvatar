@@ -144,9 +144,9 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
             fz = neck_fz + (dfront - neck_fz) * u
             bz = neck_bz + (dback - neck_bz) * u
         else:
-            # 到达肩宽后**保持宽度**（GT 里大臂甚至比肩更宽），不再向下收
+            # 肩点之后按 u 向胸宽收；默认 chest=shoulder 时保持不变。
             u = (s - shoulder_at) / max(1e-6, 1.0 - shoulder_at)
-            hx = shoulder
+            hx = shoulder + (chest - shoulder) * u
             fz = dfront
             bz = dback
         ring_k = np.empty_like(P)

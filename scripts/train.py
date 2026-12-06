@@ -69,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
     settings = build_settings(args, cfg)
+    from live3dgsavatar.pipeline import get_family
+    if not get_family(settings.family).head_only:
+        raise SystemExit(
+            f"[error] {settings.family} 不是纯头家族；头 + 躯干请走 "
+            "scripts/train_unified.py")
     subject, work = settings.subject, settings.work
     # work 写回配置：`load_scene` 按 (subject, work) 找拓扑与静态段，续训已有
     # 版本时必须跟"这次训的 work"一致（合并模型的复合拓扑走 train_unified.py）。
@@ -453,16 +458,14 @@ def main(argv: list[str] | None = None) -> int:
                     avatar.xyz.data.mul_(f)
             print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
-    # mask 口径：默认 surface（只在 FLAME 支撑面内算），网格外（衣服/背景）不看。
-    # 解析结果会写进模型目录（mask.json），验证/评测脚本读同一份，不再各写一套。
-    from live3dgsavatar.data.masks import FrameMasks, MaskSpec, write_mask_record
+    # mask 口径由家族决定（base/avatar=surface，rgb=full），解析一次并写进
+    # 模型目录的 mask.json；验证/评测脚本读同一份，不再各写一套。
+    from live3dgsavatar.data.masks import FrameMasks, write_mask_record
 
-    mask_spec = MaskSpec.resolve(args, cfg)
+    mask_spec = settings.mask
     territory = mask_spec.enabled
     territory_dilate = int(mask_spec.dilate)
-    mask_cfg = cfg.get("train.pipeline.mask", {}) or {}
-    mask_out = float(args.mask_out if getattr(args, "mask_out", None) is not None
-                     else mask_cfg.get("outside_alpha", 0.0))
+    mask_out = float(settings.outside_alpha)
     masker = FrameMasks.ensure(data_dir, mask_spec) if territory else None
     if masker is not None:
         print(f"  mask    : {mask_spec.describe()}（{len(masker)} 帧，"

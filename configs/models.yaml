@@ -1,0 +1,45 @@
+# 模型家族（唯一来源）
+#
+# 每个入口只训练一个家族；家族决定：
+#   kind  : head = 只有 FLAME 头；unified = 头 + 躯干（+ 可选 hair）
+#   mask  : 损失/指标默认口径。head 模型用 surface（只对头负责），
+#           unified 用 full（躯干在 FLAME 外，必须看到衣服）
+#   torso : none | static（复合拓扑里的静态段）| free（自由高斯）
+#   hair  : none | optional（预留；当前不训练）
+#   head  : unified 的默认初始头层
+#
+# 具体参数仍由 configs/train.yaml + configs/train_<family>.yaml 提供；
+# 这里只固定“模型是什么”，不记录实验数值。
+
+families:
+  rgb:
+    kind: head
+    mask: full
+    torso: none
+    hair: none
+
+  base:
+    kind: head
+    mask: surface
+    torso: none
+    hair: none
+
+  avatar:
+    kind: head
+    mask: surface
+    torso: none
+    hair: none
+
+  unified:
+    kind: unified
+    mask: full
+    head: avatar
+    torso: static
+    hair: optional
+
+  growth:
+    kind: unified
+    mask: full
+    head: avatar
+    torso: free
+    hair: none

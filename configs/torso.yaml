@@ -11,3 +11,21 @@ torso:
                            # user1 的衣领/肩线就在颈根下方几厘米，0.10 ≈ 4.2 cm
   profile: smooth          # smooth / linear：宽度沿深度的过渡
   cap_bottom: false        # 底部是否封口（高斯渲染不需要）
+
+  # 躯干形状拟合（`scripts/init_torso.py --fit`）：
+  # 用多帧前景 ∩ 躯干区域，估计每环半宽/中心/深度，再生成静态网格。
+  # 环数保持完整上半身（不按可见区域裁），覆盖不足交给采样/加密。
+  fit:
+    enabled: true
+    frames: 96              # 等间隔抽样帧数
+    min_frames: 8           # 一个环至少多少帧观测才采用中位数
+    min_pixels: 256         # 躯干 mask 少于此像素的帧跳过
+    band_px: 2              # 行带半高，抑制单行锯齿
+    smooth: 0.5             # 环间平滑 sigma；0=不平滑
+    mode: full              # full=整行（含肩/袖）；component=离中心最近的连通块
+    min_scale: 0.5          # 相对模板的宽度下限
+    max_scale: 1.35         # 相对模板的宽度上限（防止把手臂当躯干）
+    depth_scale_min: 0.7    # 前后深度相对模板的缩放范围
+    depth_scale_max: 1.3
+    max_center_m: 0.08      # 环中心相对模板的最大偏移
+    max_offset_px: 60       # component 模式下离投影中心的最大像素距离

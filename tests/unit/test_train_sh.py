@@ -29,8 +29,23 @@ def test_train_sh_is_base_only() -> None:
     assert "repair" not in body
 
 
-def test_train_avatar_accepts_base_model() -> None:
+def test_train_avatar_uses_repair_work_not_init() -> None:
     body = (REPO_ROOT / "train_avatar.sh").read_text()
-    assert "--base|--base-name" in body
-    assert '--work-name "$BASE_NAME"' in body
-    assert '$MODELS/$BASE_NAME/model.ply' in body
+    assert "--repair-work|--base|--base-name" in body
+    assert '--work-name "$REPAIR_WORK"' in body
+    assert '$MODELS/$REPAIR_WORK/model.ply' in body
+    # 初始化仍从 UV 开始；--repair-work 只影响修复图来源。
+    assert "scripts/init_uv.py" in body
+
+
+def test_base_disc_uses_model_template() -> None:
+    body = (REPO_ROOT / "train_base.sh").read_text()
+    assert "--disc" in body
+    assert "configs/model.yaml" in body
+
+
+def test_avatar_can_warm_start_without_reinit() -> None:
+    body = (REPO_ROOT / "train_avatar.sh").read_text()
+    assert "--init-work" in body
+    assert "$INIT_SRC" in body
+    assert "不再二次初始化" in body

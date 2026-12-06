@@ -31,8 +31,9 @@ from ..core.render.faceid import face_id_map
 from ..core.types import Camera, Mesh
 from ..training.forward import ForwardOptions, forward_avatar
 from ..training.geometry import hard_surface_terms
-from ..training.losses import (alpha_hole_loss, outside_alpha_loss,
-                               surface_bg_alpha_loss, surface_spill_loss)
+from ..training.losses import (alpha_hole_loss, local_ssim_loss,
+                               outside_alpha_loss, surface_bg_alpha_loss,
+                               surface_spill_loss, weighted_l1)
 
 __all__ = ["RenderSetup", "SurfaceMaskCache", "ForwardBundle",
            "make_render_fn"]
@@ -73,8 +74,17 @@ class RenderSetup:
     territory_dilate: int = 12
     #: mask 外 alpha 压到 0 的权重（0 = 不压；见 `Objective.mask_out`）
     mask_out: float = 0.0
+    #: 训练损失的像素域：full | inside | outside。inside/outside 需要
+    #: `domain_masks`（SurfaceMasks）逐帧取 FLAME 支撑面。
+    loss_domain: str = "full"
+    domain_masks: object | None = None
     #: base 的 UV 正则（`training/geometry_reg.py`）；None = 关闭。
     geometry: object | None = None
+    #: 单独监督的行（unified 的静态躯干 O）；None = 关闭单独监督。
+    torso_rows: object | None = None
+    #: 单独监督的权重：只在 `loss_mask`（E1 的 outside 域）内算。
+    torso_l1: float = 0.0
+    torso_ssim: float = 0.0
     #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
     #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
     #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
@@ -238,6 +248,23 @@ def make_render_fn(
                 None if weight is None else weight.to(device), cam, bg,
                 options=fwd.base_train,
                 target_image=batch.image.to(device)).out
+            if setup.loss_domain != "full" and setup.domain_masks is not None:
+                # E1：按 surface 把训练域切成 inside/outside。只在各自域内
+                # 算颜色，alpha 目标也同域；H 冻结时 outside 只训 O。
+                surf = torch.cat([
+                    setup.domain_masks.mask(
+                        int(batch.indices[i]) if getattr(batch, "indices", None)
+                        is not None else int(i)
+                    ).to(device)
+                    for i in range(int(batch.mesh.shape[0]))
+                ], dim=0)
+                fg = batch.mask.to(device).bool()
+                if setup.loss_domain == "outside":
+                    dom = fg & ~surf
+                else:
+                    dom = fg & surf
+                out.loss_mask = dom
+                out.alpha_target = dom
             if setup.territory and surfaces is not None:
                 # 地盘：FLAME 支撑面外扩后 ∩ 前景。网格外不再进损失（含 alpha），
                 # 头层的容量只能花在头上；衣服交给统一/生长路线。
@@ -254,6 +281,27 @@ def make_render_fn(
                 # 表面内 base 没画到的颈部/胸口没有颜色监督，若 alpha 还逼它
                 # 不透明，就会长出一圈灰白色的"围脖"。
                 out.alpha_target = out.loss_mask
+            if (setup.torso_rows is not None
+                    and (setup.torso_l1 > 0 or setup.torso_ssim > 0)):
+                # 单独渲 O（不经过 H），只在 E1 的 outside 域内监督。
+                # 目的不是换合成方式，而是让躯干的结构/感知项不经过头层。
+                torso = forward_avatar(
+                    avatar, rasterizer, mesh,
+                    None if weight is None else weight.to(device), cam, bg,
+                    options=ForwardOptions(build_graph=True,
+                                           rows=setup.torso_rows)).out
+                target = batch.image.to(device)
+                tmask = getattr(out, "loss_mask", None)
+                if tmask is None:
+                    tmask = batch.mask.to(device).bool()
+                else:
+                    tmask = tmask.to(device).bool()
+                if setup.torso_l1 > 0:
+                    out.torso_l1_loss = weighted_l1(
+                        torso.color, target, tmask, 0.0)
+                if setup.torso_ssim > 0:
+                    out.torso_ssim_loss = local_ssim_loss(
+                        torso.color, target, tmask)
             if (setup.mask_out > 0 and getattr(out, "loss_mask", None) is not None):
                 out.mask_out_loss = outside_alpha_loss(
                     out.alpha, out.loss_mask)

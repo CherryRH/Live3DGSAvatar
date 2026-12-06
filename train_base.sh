@@ -13,6 +13,7 @@
 # 用法：
 #   bash train_base.sh --subject biden                 # work-name 默认 base
 #   bash train_base.sh --subject biden --force
+#   bash train_base.sh --subject biden --disc               # 圆盘初始化（configs/model.yaml）
 #   bash train_base.sh --subject biden -- --iterations 8000
 #
 # 产物：models/<对象>/base/
@@ -27,6 +28,7 @@ usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 WORK="base"
+DISC=0
 FORCE=0
 RUN_EVAL=1
 EXTRA=()
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --subject)   SUBJECT="${2:-}"; shift 2 ;;
     --work-name|--promote-name) WORK="${2:-}"; shift 2 ;;
+    --disc)      DISC=1; shift ;;
     --force)     FORCE=1; shift ;;
     --no-eval)   RUN_EVAL=0; shift ;;
     -h|--help)   usage ;;
@@ -43,9 +46,12 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$SUBJECT" ]] || { echo "[error] 需要 --subject" >&2; exit 2; }
 
-echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（配方 configs/train_base.yaml）"
+MODEL_ARGS=()
+(( DISC )) && MODEL_ARGS=(--model-config configs/model.yaml)
+echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（配方 configs/train_base.yaml；disc $DISC）"
 "${PY_RUN[@]}" scripts/train.py \
   --subject "$SUBJECT" --work-name "$WORK" --stage base --recipe base \
+  "${MODEL_ARGS[@]}" \
   $( (( FORCE )) && echo "--force" ) "${EXTRA[@]}"
 
 echo "[base] 完成：models/$SUBJECT/$WORK"

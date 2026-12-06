@@ -111,7 +111,10 @@ class MaskSpec:
         if cfg is not None:
             block = cfg.get("train.pipeline.mask", {}) or {}
             if block:
-                spec = cls.from_dict(block)
+                # `kind` 缺省时沿用家族给的默认，不能被 `from_dict` 的
+                # surface 兜底悄悄改掉（rgb 的 full、unified 的 full 都靠这条）。
+                spec = cls(kind=str(block.get("kind", base.kind)),
+                           dilate=int(block.get("dilate", base.dilate)))
                 raw = getattr(args, "mask_dilate", None) if args is not None else None
                 if raw is not None:
                     spec = cls(kind=spec.kind, dilate=int(raw))

@@ -101,3 +101,18 @@ def test_uv_diffusion_can_smooth_pose_color_residual():
     assert torch.allclose(rgb[0, 2], torch.tensor([1.0, 0.0, 0.0]))
     assert torch.allclose(rgb[0, 1], torch.tensor([1.0, 0.0, 0.0]))
     assert torch.allclose(rgb[0, 0], rgb[0, 1])
+
+
+def test_uv_diffusion_respects_row_scope():
+    """rows=False 的 texel 不能被扩散改色（unified 的 H 冻结）。"""
+    avatar, uvs, uv_faces = _linear_avatar()
+    spec = GeometrySpec(enabled=True, neighbors=2, uv_diffuse=1.0,
+                        uv_diffuse_start=1000, uv_diffuse_steps=1,
+                        uv_diffuse_every=500)
+    reg = GeometryRegularizer(
+        spec, avatar, uvs, uv_faces,
+        seen=torch.tensor([True, True, False]),
+        rows=torch.tensor([True, True, False]))
+    before = avatar.color.detach().clone()
+    assert reg.maybe_diffuse(avatar, 1000) == 0
+    assert torch.allclose(avatar.color.detach(), before)

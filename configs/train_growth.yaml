@@ -1,0 +1,14 @@
+# 生长模型配方：纯头 + 从颈根环长出的自由躯干（实验路线）。
+# 主线和默认目标见 docs/MODELS.md；这里只放“出生”参数。
+recipe: growth
+family: growth
+iterations: 3000
+growth:
+  ring_step_mm: 8.0
+  ring_spacing_mm: 10.0
+  ring_margin_mm: 4.0
+  max_rings: 64
+  birth_opacity: 0.7
+  anchor_mm: 10.0
+  alpha_weight: 0.1
+  ref_frames: 8

@@ -297,6 +297,8 @@ class Trainer:
                            ("domain_torso", "domain_torso_loss"),
                            ("neck_spill", "neck_spill_loss"),
                            ("mask_out", "mask_out_loss"),
+                           ("torso_l1", "torso_l1_loss"),
+                           ("torso_ssim", "torso_ssim_loss"),
                            ("geometry", "geometry_loss")):
             value = getattr(out, attr, None)
             if callable(value):

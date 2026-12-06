@@ -8,7 +8,7 @@
 # 用法：
 #   bash train_growth.sh --subject user1                      # work-name 默认 growth
 #   bash train_growth.sh --subject user1 --work-name g1
-#   bash train_growth.sh --subject user1 --init-work base --iterations 3000
+#   bash train_growth.sh --subject user1 --init-work avatar --iterations 3000
 #   bash train_growth.sh --subject user1 --force -- --seed 1
 #   bash train_growth.sh --subject user1 -- --anchor-mm 6 --ring-step-mm 6
 #
@@ -24,8 +24,8 @@ usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 WORK="growth"
-INIT_WORK="base"
-ITER="${ITER:-3000}"
+INIT_WORK=""
+ITER="${ITER:-}"
 FORCE=0
 RUN_EVAL=1
 PASSTHRU=()
@@ -43,11 +43,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n "$SUBJECT" ]] || { echo "[error] 需要 --subject" >&2; exit 2; }
+eval "$("${PY_RUN[@]}" scripts/show_recipe.py --name growth --shell)"
+eval "$("${PY_RUN[@]}" scripts/show_family.py --name growth --shell)"
+INIT_WORK="${INIT_WORK:-$FAMILY_HEAD}"
+ITER="${ITER:-$RECIPE_ITERATIONS}"
 
 INIT_DIR="models/$SUBJECT/$INIT_WORK"
 [[ -f "$INIT_DIR/model.ply" ]] || {
   echo "[error] 头层模型不存在：$INIT_DIR" >&2
-  echo "        生长路线从**纯头**模型出发：bash train_base.sh --subject $SUBJECT" >&2
+  echo "        生长路线从**纯头**模型出发：先训练 avatar 或 base" >&2
   exit 2
 }
 [[ -f "$INIT_DIR/static_mesh.npz" ]] && {
@@ -57,7 +61,7 @@ INIT_DIR="models/$SUBJECT/$INIT_WORK"
 
 info() { echo "[growth] $*"; }
 info "生长：$INIT_DIR → models/$SUBJECT/$WORK（$ITER 步）"
-ARGS=(--subject "$SUBJECT" --work-name "$WORK"
+ARGS=(--subject "$SUBJECT" --work-name "$WORK" --recipe growth
       --init-ply "$INIT_DIR/model.ply"
       --model-config "$INIT_DIR/config.yaml"
       --iterations "$ITER"

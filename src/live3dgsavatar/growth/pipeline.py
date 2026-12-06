@@ -115,6 +115,7 @@ def run(args, cfg) -> int:
     from live3dgsavatar.core.io.ply import save_ply
     from live3dgsavatar.core.render import SimpleRasterizer, make_glctx
     from live3dgsavatar.core.types import Camera, Mesh
+    from live3dgsavatar.data.masks import write_mask_record
     from live3dgsavatar.data.region_masks import RegionMasks
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.data.sources import ManifestSource, PrefetchSource
@@ -361,7 +362,9 @@ def run(args, cfg) -> int:
         promote_run(out_dir=train.out_dir, report_path=report_path,
                     target=Path(train.models_dir) / train.subject / name,
                     subject=train.subject, name=name,
-                    structure_config=train.model_cfg)
+                    structure_config=train.model_cfg,
+                    extra_files=(write_mask_record(
+                        train.out_dir, train.mask, dataset=train.subject),))
     except (FileExistsError, FileNotFoundError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

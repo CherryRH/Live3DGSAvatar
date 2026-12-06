@@ -33,11 +33,14 @@ class ForwardOptions:
         build_graph: 是否保留计算图（训练 True，验证/评测 False）。
         frontface: 是否剔除背面高斯（几何初始化/排查时可用）。
         clamp_max_scale: 切向尺度硬上限（米）；``None`` 表示不裁。
+        rows: 可选 ``[N]`` bool；只把这些行送进光栅化（用于单独监督一部分
+            高斯，例如只渲躯干）。``None`` 表示全部。
     """
 
     build_graph: bool = False
     frontface: bool = False
     clamp_max_scale: float | None = None
+    rows: object | None = None
 
 
 @dataclass
@@ -61,12 +64,25 @@ def forward_avatar(avatar: "GaussianAvatar", rasterizer: "SimpleRasterizer",
     from ..core.render.frontface import frontface_gaussians
 
     opts = options or ForwardOptions()
-    if opts.frontface or opts.clamp_max_scale is not None:
+    if (opts.frontface or opts.clamp_max_scale is not None
+            or opts.rows is not None):
+        from ..core.types import GaussianSet
+
         gs = avatar.deform(mesh, weight)
         if opts.clamp_max_scale is not None:
             gs.scaling = gs.scaling.clamp(max=float(opts.clamp_max_scale))
         if opts.frontface:
             gs = frontface_gaussians(gs, camera, mesh, avatar.binding_face_id)
+        if opts.rows is not None:
+            rows = opts.rows.to(gs.xyz.device).bool()
+            if int(rows.numel()) != int(gs.num_gaussians):
+                raise ValueError(
+                    f"ForwardOptions.rows 长度 {int(rows.numel())} 与高斯数 "
+                    f"{int(gs.num_gaussians)} 不一致")
+            gs = GaussianSet(
+                xyz=gs.xyz[:, rows], rotation=gs.rotation[:, rows],
+                scaling=gs.scaling[:, rows], opacity=gs.opacity[:, rows],
+                color=gs.color[:, rows], space=gs.space)
         out = render_gaussians(gs, rasterizer, camera, background,
                                target_image=target_image,
                                build_graph=opts.build_graph)

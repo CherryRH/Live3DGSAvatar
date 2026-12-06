@@ -1,5 +1,7 @@
-# base 配方：rgb + spill/alpha + skin_offset/UV 扩散（参数唯一来源）。
+# base：各向同性初始化 + 高 lr + spill/alpha + 近表面/UV 颜色正则。
+# 参数唯一来源是这里；train_base.sh 只传 --recipe base。
 recipe: base
+family: base
 model_config: configs/model_rgb.yaml
 xyz_lr: null
 ssim_weight: 0.1
@@ -12,9 +14,6 @@ repair_schedule: none
 repair_final_weight: 0.2
 merge_tex: null
 
-# base 的默认 UV 正则：只在 base 打开，rgb/avatar 保持 0。
-# 这里只写 base 真正启用的项；其余通用项由 train.yaml 的默认 0 兜底。
-# 参数唯一来源是这里；train_base.sh 只传 --recipe base。
 geometry:
   enabled: true
   neighbors: 4

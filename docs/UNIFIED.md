@@ -1,213 +1,168 @@
-# 统一模型（一个高斯集，单次训练）
+# 统一模型（unified）
 
-目标：**头 + 躯干是一个模型**，不再有区域掩码、两个网络、加权合成。
-当前的"分层 + 掩码"路线把区域变成了**硬约束**（不许在这里画、必须在那里画），
-任何掩码误差都会直接伤到正常区域（实测：几何 support 只改了 4% 像素，头区掉
-3.6 dB）。统一模型里"归属"只影响**损失权重与分裂预算**，从不禁止高斯画哪里。
+目标与阶段见 `docs/MODELS.md` §3–§4。本文件只写实现与使用方式，不记录实验结果。
 
-## 1. 底座（已具备）
+## 1. 拓扑
 
-| 能力 | 位置 |
-|---|---|
-| 复合拓扑（FLAME + 静态躯干，一次光栅化、真深度） | `data/static_layer.py`、`data/layer_merge.py`、`scene.load_scene(static_mesh=)` |
-| 统一集合的分裂/剪枝 | `core/avatar.py: split_unified / prune_unified` |
-| 逐高斯屏幕贡献 `est_weight[B,N]`、`radii[B,N]` | `core/types.RenderOutput`（训练态就有） |
-| 区域归一化损失（每块自己分母） | `training/objectives.py: _region_l1` |
-| 逐像素/逐样本权重 | `weight_map` / `sample_weight` |
-| 分区指标 | `quality.regions` |
-| 官方口径评测（uint8 + 中位数） | `scripts/eval_work.py` |
+`unified` = FLAME 头 + 静态躯干，接成一套复合拓扑：
 
-训练一个统一模型：
+- 顶点：`[FLAME 顶点] ++ [躯干顶点]`；
+- 面表 / UV 面表同步偏移；躯干顶点逐帧恒定，所以躯干天然静止；
+- 高斯：头段绑 FLAME，躯干段绑静态段（`face_id >= n_flame_faces`），一次光栅化，
+  层间遮挡由深度排序决定；
+- 躯干段在合并时清零 `xyz_b/rotation_b/color_b`，训练时始终冻结形变基。
 
-```bash
-# 一条命令：合并「纯头模型 + 独立躯干层」→ 复合拓扑续训 → 装入
-bash train_unified.sh --subject <对象>                  # 默认 work-name unified
-bash train_unified.sh --subject <对象> --head-work rgb_a # 换头层（默认 base）
-bash train_unified.sh --subject <对象> -- --no-densify   # 关掉配额加密
+`train_unified.sh` 先合并头模型与躯干模型，再在复合拓扑上续训；合并产物落在
+`models/<对象>/<work>_init/`，保留 `static_mesh.npz`。
+
+## 2. 机制开关
+
+统一模型默认只启用：full mask、L1、alpha、ownership、静态段冻结。
+`geometry_reg` 与 `unified.torso_loss` 是显式实验开关，默认关闭；其余机制置
+true 会直接报错，避免和 H/O 解耦实验混在一起：
+
+| 机制 | 当前 | 原因 |
+|---|---|---|
+| `ssim` | off | 当前 SSIM 是整幅图，会跨 H/O 传梯度；区域 SSIM 以后再做 |
+| `lpips` | off | 感知项不由 H/O 解耦实验承担 |
+| `geometry_reg` | off | 开启时只对 O 做 `train.pipeline.geometry`；是几何先验实验，不替代静态冻结 |
+| `novel_view` | off | 按 FLAME 表面判溢出，和无表面约束的 O 冲突 |
+| `repairs` | off | unified 不混修复图 |
+| `surface_mask` | off | unified 必须 full |
+| `region_masks` | off | 用 ownership，不读数据侧区域权重 |
+| `head_turn` | off | unified 按整体旋转 |
+| 选模组合分 | 保留 | SSIM/LPIPS 只在验证时用于选 checkpoint，不进入梯度 |
+
+## 2.1 E1：H 冻结 + O-only
+
+E1 的配置：
+
+```yaml
+unified:
+  head_freeze: true
+  loss_domain: outside
 ```
 
-头层默认用 **`base`**：它是仓库的基准纯头配方（各向同性初始化 + 高 lr +
-`nv_spill` + alpha 0.2），也是修复图与 `avatar` 的来源。合并产物落在
-`models/<对象>/<work>_init/`（保留初始权重，A/B 时能回看"未训"那一档），
-续训结果装入 `models/<对象>/<work>/`。配方在 `configs/train_unified.yaml`。
+- H 整块冻结（几何/颜色/不透明度/基）；
+- O 的几何/形变基默认也**精确冻结**：每步写回 `ParamSnapshot`，不是只清梯度
+  （Adam 的一步已经改过参数，动量还会继续推）；加密追加 O 行后快照按新集合重建；
+- 只在 surface 外的 O 内算 L1，alpha 目标同样只在 O；
+- O 在 surface 内的 alpha 被压向 0；
+- 不做 densify（旧配额会重排 H/O，E1 禁用）。
 
-**入口分两套，库只有一套**。`scripts/train.py` 是**纯头层**（`--layer all|head`，
-也是统一模型的对照基线），统一模型走 `scripts/train_unified.py`：
+## 3. 归属与损失
 
-| 模块 | 作用 |
-|---|---|
-| `unified/settings.py` | 在通用 `TrainSettings` 上只加"静态网格 + 策略" |
-| `unified/policy.py` | 归属（`face_id ≥ FLAME 面数`）→ 梯度分配（冻结躯干几何与基） |
-| `unified/ownership.py` | 逐像素归属：再渲一遍，把标签当颜色画 |
-| `unified/densify.py` | 区域配额：剪掉没在画的，把名额分给残差大的区 |
-| `unified/pipeline.py` | 编排：复合拓扑 → 数据源 → 渲染 → 训练 → 收尾 |
+- **归属是静态附着**：由 `face_id` 决定，不读区域掩码；渲染导出的逐像素归属只用于
+  区域损失归一化和配额，不改变图像、不禁止高斯画任何像素。
+- **区域损失**：头 / 躯干各自归一化，避免衣服面积稀释头部；颈带恒 0，交界处靠
+  归属概率淡出。
+- **alpha 监督**：直接向 GT 前景回归，压掉漂到轮廓外的高斯。
+- **视角**：统一模型按整体旋转（相机绕模型中心），不是头转；GUI / `render_test`
+  / 新视角监督共用 `tracking/view_turn.py` 的判据。
 
-共用的是库：`data/`（数据源、静态段、复合拓扑）、`core/`（渲染、绑定）、
-`training/`（目标函数、循环、`param_mask`）、`pipeline/`（参数、设置、渲染、
-评测、存档与报告）。**共享层不得反向依赖 `unified/`**（有测试守着）。
+E2 的 densify 使用 `OutsideDensify`：只按 O 的残差 split，H 不参与。
+当前默认**关闭 densify**，先用 E1 的静态 O 隔离纹理/几何问题；验证后再开，
+`tex_size` 要留出 O 的增长空间。
 
-分开的理由：统一模型有四处与纯头层**相反**的取舍 —— 视角按整体旋转而不是
-头转（见 §3.1）、暂关新视角监督（spill 按 FLAME 表面判溢出，躯干在表面外）、
-不做几何初始化、不做修复图混采。这些都在 `unified/pipeline.py` 里显式
-拒绝，而不是在同一份 `main` 里堆 `if`；Stage 1 的策略实验因此不会碰到
-rgb/base/avatar 三条已验证的配方。
+## 3.1 E2：OutsideDensify
 
-## 2. 四个部件（已实现）
+E2 在 E1 基础上打开：
 
-### 2.1 归属：静态附着 + 渲染导出
+```yaml
+tex_size: 384
+densify: true
+```
 
-- **每个高斯一个附着标签**（head-bound / torso-bound），由绑定面决定 —— 事实，不学。
-- **逐像素归属由渲染导出**（`unified/ownership.py`）：再渲一遍，把标签当颜色画，
-  `own(x) = Σα_i(x)·label_i / Σα_i(x)`。交界处两边各画一半，所以它**天然是软的**，
-  不需要接缝行号，也不需要 20px 过渡带。
-  实现细节：光栅化器把 SH 直流映射成 `rgb = SH_C0·dc + 0.5`，所以标签要先编码成
-  `(label−0.5)/SH_C0`，混完再除 alpha 才是概率。半分辨率够用（+20% 单步耗时）。
-- 铁律：归属只决定（a）损失归一化的分母、（b）分裂/剪枝配额，**永不禁止**任何
-  高斯画任何像素。
+`OutsideDensify` 每轮只对 O 做残差 split，H 的行数不变；容量由 `tex_size`
+提供，不再用旧的 H/O 配额腾挪。E2 初版没有 O prune，后续需要补。
 
-### 2.2 梯度分配
+### 3.2 躯干几何正则与单独监督（实验）
 
-1. **区域归一化**（已有）：头不会被躯干的面积稀释。
-2. **静态段冻结**（`unified/policy.py` → `training/param_mask.py`）：躯干段
-   `xyz/scaling/rotation` 与三个形变基的梯度清零，只留颜色/不透明度。
-   这是唯一必须的"硬"约束，且落在**参数层**，不在图像层。
-3. **自适应区域加权**（待做）。⚠️ 不要指望"区域 lr"：Adam 的更新量是 `m/√v`，
-   **与梯度尺度无关** —— 按行缩放梯度几乎不改变步长。真正能改的是损失权重与容量。
+两个开关都只影响 O，不改变归属或合成：
 
-### 2.3 动态分裂/剪枝：区域配额
+- `unified.mechanisms.geometry_reg=true`：用 `train.pipeline.geometry` 建
+  `GeometryRegularizer`，但 `rows` 限定为 `policy.mask`（静态段）。UV 邻接对
+  只保留两端都在 O 的 pair；`offset_smooth/scale_smooth/normal_align/scale_soft`
+  等项都只作用在 O 上。要求 `train.pipeline.geometry` 至少有一项非零。
+- `unified.torso_loss.enabled=true`：单独渲一张 O-only 图（不经过 H），再在
+  E1 的 outside 域内加 L1/SSIM。只允许 `head_freeze=true` +
+  `loss_domain=outside`；`l1/ssim` 是独立权重，默认关。
 
-UV 图已经满了（207809 / 456² = 207936），所以加密不是**加量**而是**腾挪**
-（`unified/densify.py`）：
+这两项只改变优化目标，不改变静态冻结。几何正则不能代替精确冻结：它约束
+邻域平滑/尺度，不保证偏移和尺度不漂；单独监督也不保证覆盖率或初始化正确。
+`geometry_reg` 与 `densify` 不能同时开：O 追加行后几何正则的行掩码需要重建，
+当前未实现，入口会直接拒绝。
 
-- **谁在画**：窗口内累加 `est_weight`（光栅化时就有），得到逐高斯贡献
-- **哪里画错了**：本批次像素残差 → 逐面误差
-- 每轮：剪掉过配额区域里贡献最低的高斯 → 把名额按配额分给残差最大的面
+## 4. 躯干
 
-总量不变，所以这一步等价于"把容量从头/躯干之间重新分配"。整套残差加密会把躯干
-段推得发毛（肩上的白色拉丝），刻意不做。
+躯干来自 `torso_asset.npz`，但不再直接使用通用模板：`train_unified.sh` 默认
+运行 `scripts/init_torso.py --fit`，先拟合一版人物躯干，再合并/续训。
 
-### 2.4 抑制漂浮高斯
+- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计半宽、中心、
+  前后深度；参数在 `configs/torso.yaml` 的 `torso.fit`，每环结果写进资产 meta
+  和 work 里的 `torso_fit.json`；
+- **高度**：默认 `torso_rings: 0`，保留资产完整上半身（20 环），不按画面裁。
+  下方不可见的环仍保留，避免轻微晃动/俯仰时露出底面；具体高斯覆盖区域以后
+  再做自适应，不先改环数；
+- **采样**：`torso_tex: 256`（256²），`tex_size: 384` 给“头 512² + 躯干 256²”
+  留合并容量；容量不够时再考虑加密/局部 UV densify；
+- **产物**：拟合/生成在 `models/<对象>/<work>_torso/`；合并写到
+  `<work>_init/static_mesh.npz`、`torso_asset.npz`、`torso_fit.json`；训练收尾
+  会把这些一起装进最终 work；
+- **渲染**：GUI / `render_test` / `eval_work` 载入 work 的 `static_mesh.npz`，
+  不需要知道拟合细节；`torso_asset.npz` 只用于复现/重新生成。
 
-**症状**：肩部与脸部外围有一圈漂浮的高斯，颜色是背景色（紫/绿噪点）。
+躯干默认**精确冻结**几何，只学颜色/不透明度。`free_static_geometry=true` 只作为
+实验，不应作为默认（静态躯干的形状不应由损失随意推动）。
 
-**成因**（实测，不是猜）：`xyz` 是切空间**偏移**，base 阶段没有任何上限；损失
-又是整幅 L1（`mask_weight=1`）。于是被推到轮廓外的高斯会**学到背景色** —— 它的
-L1 反而在下降，训练因此奖励这种漂移。纯头模型实测：偏移中位数 16 mm、p99 57 mm、
-最大 161 mm；47% 的高斯离表面 >2 mm。这一层在合并时原样带进了统一模型。
+精确冻结只解决“漂移”，不解决“覆盖”：固定几何上的高斯密度/尺度由初始化和
+`tex_size` 决定；若仍有漏光/条纹，先补采样或做受控的 O 加密，而不是重新放开几何。
 
-**两个放大因素**：`--densify` 的分裂候选默认允许 80 mm 偏移，而漂到外面的高斯
-残差最大 —— 于是越分越飘（实测头段 p99 52 → 73 mm，可见 alpha 落在前景外的比例
-20% → 39%）。所以 `unified/densify.py` 现在用 `max_offset_m`（默认 8 mm）挡掉它们。
+领口归属见 `docs/MODELS.md` §5。头层若包含布料高斯，合并后会出现“头层领口跟头走、
+静态躯干领口不动”的冲突；这是当前阶段要解决的质量问题，不是颈部裂缝。
 
-**第三个手段：新视角 spill**（`novel_view.spill_weight`，默认 0.05）。它判"表面外"
-用的是 `train_faces`，而统一模型的 `train_faces` 是**复合面表** —— 躯干在表面内不
-受罚，罚的是模型轮廓之外的那层薄雾。采样视角按 §3.1 整体旋转，与前端一致。
+## 5. 头发（预留）
 
-**解法**：给 alpha 直接监督（`alpha_weight: 0.1`，统一模型默认开）。轮廓外的高斯
-会被推向 0 不透明度，而不是被鼓励去画背景。实测续训 600 步：
+`configs/train_unified.yaml` 的 `unified.hair` 只声明接口：
 
-| 指标 | 之前 | 之后 |
-|---|---:|---:|
-| 可见 alpha 落在前景外的比例 | 28.9% | **6.3%** |
-| 离轮廓 >65 px 的漂浮孤岛 | 23.7k px | **0** |
-| LPIPS（越低越好） | 0.19 | **0.10** |
-| 整体 PSNR | 22.17 | 22.18 |
-| 头区 PSNR | 31.59 | 31.21 |
+```yaml
+hair:
+  enabled: false
+  mode: rigid
+```
 
-即：漂浮被压掉、感知质量翻倍、整体 PSNR 不变，代价是头区 −0.38（alpha 项会把
-头发那圈软边收掉一点）。另外 `--offset-cap-mm` 可以在**从 UV 初始化开始训**时
-直接把偏移限制在半径内（每步投影）；对已经漂过的模型不要用，会一次拉回很多。
+`enabled=true` 会被拒绝。实现需要：
 
-## 3. 风险与对策
+1. head-rigid 绑定：世界位置由头姿变换驱动，但不吃表情基；
+2. 独立的容量/初始化，不能占用 FLAME 的 UV texel；
+3. 头姿之外的新视角监督或修复图监督（否则轮廓外没有观测）。
 
-| 风险 | 证据 | 对策 |
-|---|---|---|
-| 梯度失衡：头把躯干的梯度吃掉 | 2026-11-26：体层单独 19.9 dB，联合只有 15.0 dB | 区域归一化（已有）+ 基梯度置零（已接）；区域 lr 与自适应均衡待做 |
-| 容量/texel 密度不匹配 | 头 tex 256/各向同性 0.8mm vs 躯干 tex 384/盘状 1.8×0.5mm | 躯干改 free 高斯，或按需求分 UV 面积 |
-| 头姿串到躯干 | 基若不冻结，躯干会随头转 | 躯干基梯度置零（已接）；**视角**也不走姿态驱动，见 §6 |
-| 新视角 spill 把躯干判成溢出 | ~~spill 用 FLAME 表面掩码~~（判据其实是 `train_faces`，统一模型是复合面表，躯干在表面内） | 已开：罚的只是模型轮廓外的薄雾；采样视角按 §3.1 整体旋转 |
-| 轮廓外漂浮高斯"画背景" | 偏移无上限 + 整幅 L1；实测前景外 alpha 29% | alpha 监督 0.1（默认开，§2.4）；分裂候选限 8 mm |
+## 6. E0 诊断
 
-## 3.1 视角语义（与纯头区分）
+不训练，只测当前 unified 的 H/O 归属：
 
-统一模型的 yaw/pitch 是**整体旋转**（相机绕整模型中心转），不是头转 —— 躯干是
-静态几何，只转头会把躯干留在原地，看到的是"头在肩上扭"而不是模型侧面。
-判据与实现只有一处（`tracking/view_turn.py`），GUI / `render_test` /
-新视角监督共用；纯头模型仍是头转（与 GT 语义一致）。详见 `docs/TRAINING.md` §9。
+```bash
+python scripts/eval_unified_e0.py --subject user1 --work unified_avatar6 --frames 100
+```
 
-网格视图（`Session.mesh_view_png`）走同一处判定，不允许自己再判一次：
+输出 `output/diag/e0/<work>/e0.json`：
 
-- 复合拓扑：整体旋转（相机绕转），躯干直接画模型自己的静态段（`scene.static`）
-  —— **不再叠** `torso.obj`，两份几何三角化/口径不同，叠上去就是两圈对不上的
-  领口，看起来像"躯干没跟着转"；
-- 纯头模型：头转，`torso.obj` 覆盖层整块跟着**转完之后**的颈根环走（Kabsch），
-  领口和脖子始终同姿态。
+- `psnr_full_S` / `psnr_full_O`：完整模型在 surface 内/外的质量；
+- `psnr_H_S` / `psnr_O_O`：H-only 在 S、O-only 在 O 的质量；
+- `alpha_H_out` / `alpha_O_in`：越界 alpha；
+- `solid_H_out` / `solid_O_in`：越界实心比例；
+- `overlap`：H/O alpha 重叠。
 
-## 4. 分阶段与门槛
+这些指标用于判断 H/O 是否真的互补；不进入训练损失。
 
-口径：100 帧留出集，`scripts/eval_work.py`（uint8 + 每帧中位数，与
-`eval_layered.py` 同一套）。
+## 7. 参数与入口
 
-| 阶段 | 内容 | 通过门槛 | 实测 |
-|---|---|---|---|
-| **0** | 接着训：绑定沿用 PLY、区域归一化、躯干只学外观 | ≥ 20.38（合并模型单次渲染） | **22.09 ✓** |
-| **1** | 逐像素归属由渲染导出（不读掩码）+ 区域配额加密 | 头区 ≥ 31.5 且躯干区 ≥ 19.5 | **31.59 / 19.59 ✓**（整体 22.17） |
-| **1.5** | 用**最好的纯头模型**当合并初始（而不是旧的 `head_regions`） | 整体 ≥ 22.5 | **22.81 ± 0.17 ✓**（base-init，2 seed） |
-| **2** | 自由高斯躯干（不占 UV）+ 领口加权 + 自适应区域加权 | 整体 ≥ 23.5 且 σ ≤ 0.15 | 待做 |
-| 3（可选） | — | 接缝真要管时再考虑焊接 + 颈椎蒙皮 |
+- 家族定义：`configs/models.yaml`（mask、拓扑、扩展）；
+- 统一模型配方：`configs/train_unified.yaml`（躯干来源、步数、加密、策略）；
+- 头层默认：`configs/models.yaml` 的 `unified.head`（avatar）；
+- 通用参数：`configs/train.yaml`；
+- 入口：`bash train_unified.sh --subject <对象>`；
+- 评测：`eval_work.py` 会读模型目录的 `mask.json`；统一模型写 `full`。
 
-## 5. 参考数值
-
-⚠️ **同一把尺子才算数**。下表走 `scripts/eval_work.py` / `eval_layered.py`
-（uint8 量化 + 每帧 PSNR 取中位数，100 帧留出集）。此前文档里"统一模型 21.74 /
-头 30.04"来自 `float + 均值` 的临时脚本，与分层的 21.65 / 31.82 **不可比**。
-
-| 方案（`models/user1/<work>`） | 整体 | 头区 | 颈带 | 躯干区 | LPIPS |
-|---|---:|---:|---:|---:|---:|
-| `base`（纯头基准） | 22.45 | 31.70 | 14.88 | 19.84 | 0.076 |
-| `unified_init`（合并未训） | 22.98 | 31.63 | 15.44 | 20.46 | 0.195 |
-| **`unified`（当前默认：几何可动 + lr×0.25）** | 22.59 | **31.82** | 14.78 | 19.91 | **0.047** |
-| `unified_psnr`（冻结几何，lr 1.0） | **22.75** | 31.80 | 14.71 | **20.17** | 0.054 |
-
-角度稳定性（±45° 整体旋转，无 GT，看几何是否站得住）：
-
-| work | 整体 PSNR | +45 轮廓外 alpha | +45 薄雾 | +45 锐度 | −45 轮廓外 | −45 锐度 |
-|---|---:|---:|---:|---:|---:|---:|
-| `unified`（几何可动 + lr×0.25） | 23.38 | **0.154** | **0.046** | 4.23 | **0.171** | **5.42** |
-| `unified_psnr`（冻结几何） | **23.88** | 0.183 | 0.065 | 4.29 | 0.181 | 5.21 |
-| 几何可动 + lr 1.0（已清理） | 23.64 | 0.170 | 0.052 | **4.35** | 0.179 | 5.19 |
-
-**取舍**：放开躯干几何 + 低学习率，正面 PSNR 让 0.16 dB，换来 ±45° 轮廓外
-alpha −16%、薄雾 −29%、LPIPS 0.054 → 0.047。按"感知与几何合理性优先"取了它
-当默认；要看正面 PSNR 就切 `unified_psnr`。
-
-注：躯干层的初始化**本来就是盘状**（`torso_regions`：切向 1.8 mm / 法向 0.5 mm），
-所以 avatar 配方的"盘状初始化"这一半在统一模型里已经成立；avatar 式的低 lr
-体现在上面的 `lr×0.25`（整组），头层仍用各向同性 0.8 mm 的 `base`。
-
-**模型命名约定**：`unified` = 当前默认/最优；`unified_psnr` = 正面 PSNR 更高的
-对照；`unified_init` = 合并后的初始权重（A/B 用）；`base` = 纯头基准；
-`layered` / `head_regions` / `torso_regions` = 分层路线的历史产物与合并来源。
-
-**结论**：
-
-1. **整体与躯干**：base-init 22.81 ± 0.17 vs 纯头 base 22.45 —— +0.36 / +0.30
-   （躯干 20.14–20.37 vs 19.84）。LPIPS 0.055–0.058 vs 0.076（−25%）。
-2. **头区与颈带**：头区打平（31.64–31.89 vs 31.70），颈带打平（14.65–15.06 vs
-   14.88）。头区的上限就是头模型自己（`head_regions` 单独评 31.76），换拓扑、
-   加容量都动不了它 —— 实测容量 60k→73k 只 +0.05 dB。
-3. **初始权重决定上限**：同一个算法，旧 init（`head_regions`）22.08 → 新 init
-   （base / rgb_a 合并）22.8–22.9。之前"统一模型打不过纯头"不是架构问题，是
-   初始的头模型本身就弱 0.4 dB。
-4. **方差不小**：3 个 seed 是 22.76 / 23.24 / 22.78（σ≈0.27）。任何"超越"的结论
-   都要 mean − 2σ 仍然为正，单次跑不能下结论。
-5. 纯头模型的 SSIM 略高（0.778 vs 0.772），但锐度低得多（4.90 vs 6.61），
-   且它在 ±45° 视角变化下锐度掉到 2.97（统一模型整体旋转后 3.97）—— 因为纯头
-   模型的"躯干"是随头一起转的 2D 高斯云，没有静态几何。
-6. **alpha 监督是当前的 PSNR/感知交换点**：未训的合并模型 22.98 PSNR 但
-   LPIPS 0.195（管子那层薄雾）；开 alpha 0.1 训 5.5k 步后 LPIPS 0.055，PSNR
-   反而降到 22.69–22.94。即"更干净"是用 PSNR 换来的 —— 下一步应扫 alpha 权重
-   （或退火），目标是 PSNR 不降且 LPIPS ≤ 0.08。
-
-遗留：肩部的白色拉丝来自躯干模型本身（合并前就有）。alpha 监督把它压掉了大半
-（LPIPS 0.19 → 0.06），但颈带仍是全图最弱的一区（14.9，方差也最大）。
+`regions` 的区域损失是实验路径；统一模型默认用渲染导出的 ownership，不读
+`region_masks.npz`。区域掩码仍可用于评测的区域指标。

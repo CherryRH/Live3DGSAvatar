@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from live3dgsavatar.pipeline.settings import TrainSettings, build_settings
@@ -60,6 +60,11 @@ class UnifiedPolicy:
     """
 
     freeze_static: bool = True
+    #: E1：整块冻结 avatar 初始化来的头（几何/颜色/不透明度/基）。
+    head_freeze: bool = False
+    #: 训练损失的像素域：full | inside | outside。
+    #: outside = 只在 surface 外算颜色，用于 H 冻结、只训 O 的 E1。
+    loss_domain: str = "full"
     #: 允许躯干的几何（xyz/scaling/rotation）继续学。形变基仍然冻结 ——
     #: 躯干是静态几何，跟着头姿动就穿帮。用于对比"管子能不能长成更立体的形状"。
     free_static_geometry: bool = False
@@ -77,6 +82,53 @@ class UnifiedPolicy:
 
 
 @dataclass(frozen=True)
+class UnifiedMechanisms:
+    """统一模型显式启用的机制。
+
+    默认只保留：L1、alpha、ownership、静态段冻结、full mask。
+    geometry_reg 是实验开关（只对 O）；novel-view/repair/surface-mask/
+    data-region 关闭，避免和 H/O 解耦实验混在一起；`hair` 另见 HairSettings。
+    """
+
+    l1: bool = True
+    ssim: bool = False
+    lpips: bool = False
+    alpha: bool = True
+    geometry_reg: bool = False
+    novel_view: bool = False
+    repairs: bool = False
+    surface_mask: bool = False
+    region_masks: bool = False
+    head_turn: bool = False
+
+
+@dataclass(frozen=True)
+class TorsoLossSettings:
+    """躯干单独监督：只渲 O，再在 outside 域内算 L1/SSIM。
+
+    与整幅 L1 的区别是梯度不经过头层（H 已冻结，但 O-only 渲染也去掉了
+    H 在边缘的 spill）；用于验证"单独监督躯干"是否能改善布料纹理。
+    """
+
+    enabled: bool = False
+    l1: float = 1.0
+    ssim: float = 0.0
+
+
+@dataclass(frozen=True)
+class HairSettings:
+    """头发的扩展点（当前只声明，不参与训练）。
+
+    hair 必须跟头姿、但不跟表情基；这需要独立的 head-rigid 绑定，不能复用
+    FLAME 绑定（FLAME 绑定会被表情驱动），也不能复用 detached（世界坐标，
+    根本不跟头）。在实现之前保持 ``enabled=False``，避免“看起来支持”。
+    """
+
+    enabled: bool = False
+    mode: str = "rigid"
+
+
+@dataclass(frozen=True)
 class UnifiedSettings:
     """一次统一模型训练的全部输入。"""
 
@@ -84,6 +136,9 @@ class UnifiedSettings:
     #: 复合拓扑里的静态子网格（`static_mesh.npz`）；None 表示没找到
     static_mesh: Path | None = None
     policy: UnifiedPolicy = field(default_factory=UnifiedPolicy)
+    hair: HairSettings = field(default_factory=HairSettings)
+    mechanisms: UnifiedMechanisms = field(default_factory=UnifiedMechanisms)
+    torso_loss: TorsoLossSettings = field(default_factory=TorsoLossSettings)
 
     def require_static_mesh(self) -> Path:
         """没有静态网格就不是"统一模型" —— 明确报错，别静默退化成纯头。"""
@@ -144,21 +199,92 @@ def _resolve_alpha(args, block: dict, fallback: float) -> float:
 
 def build_unified_settings(args, cfg) -> UnifiedSettings:
     """解析设置；把 work 写回 `cfg`，后续 `load_scene` 才认同一个拓扑。"""
+    cfg.set("train.family", "unified")
     train = build_settings(args, cfg)
     # 场景拓扑必须跟这次训的 work 一致（这里 work 目录本身就带 static_mesh.npz，
     # 模型结构也从它取），不写回去 render/评测侧会按别的 work 载拓扑。
     cfg.set("work_name", train.work)
-    block = cfg.get(UNIFIED_KEY, {}) or {}
+    block = dict(cfg.get(UNIFIED_KEY, {}) or {})
+    # 加密参数的顶层块由配方提供（shell 也要读），统一模型只消费它。
+    top_dens = cfg.get("train.pipeline.densify", {}) or {}
+    if isinstance(top_dens, bool):
+        top_dens = {"enabled": top_dens}
+    merged_dens = dict(top_dens)
+    merged_dens.update(block.get("densify", {}) or {})
+    block["densify"] = merged_dens
     mesh = resolve_static_mesh(models_dir=train.models_dir,
                                subject=train.subject, work=train.work,
                                explicit=getattr(args, "static_mesh", None))
 
     coefs = getattr(args, "region_coefs", None) or block.get("region_coefs")
     ownership = bool(block.get("ownership", True))
+    head_freeze = bool(getattr(args, "freeze_head", False)
+                       or block.get("head_freeze", False))
+    loss_domain = str(getattr(args, "loss_domain", None)
+                      or block.get("loss_domain", "full"))
+    if loss_domain not in ("full", "inside", "outside"):
+        raise SystemExit(
+            f"[error] loss_domain 只能是 full/inside/outside，实际 {loss_domain!r}")
     if getattr(args, "no_ownership", False):
         ownership = False
+    hair_block = block.get("hair", {}) or {}
+    hair = HairSettings(enabled=bool(hair_block.get("enabled", False)),
+                       mode=str(hair_block.get("mode", "rigid")))
+    if hair.enabled:
+        raise SystemExit(
+            "[error] hair.enabled=true 目前没有实现：需要 head-rigid 绑定"
+            "（跟头姿、不跟表情基），不能复用 FLAME 绑定或 detached")
+
+    mech_block = block.get("mechanisms", {}) or {}
+    mech = UnifiedMechanisms(
+        l1=bool(mech_block.get("l1", True)),
+        ssim=bool(mech_block.get("ssim", False)),
+        lpips=bool(mech_block.get("lpips", False)),
+        alpha=bool(mech_block.get("alpha", True)),
+        geometry_reg=bool(mech_block.get("geometry_reg", False)),
+        novel_view=bool(mech_block.get("novel_view", False)),
+        repairs=bool(mech_block.get("repairs", False)),
+        surface_mask=bool(mech_block.get("surface_mask", False)),
+        region_masks=bool(mech_block.get("region_masks", False)),
+        head_turn=bool(mech_block.get("head_turn", False)),
+    )
+    for key in ("ssim", "lpips", "novel_view", "repairs",
+                "surface_mask", "region_masks", "head_turn"):
+        if bool(getattr(mech, key)):
+            raise SystemExit(
+                f"[error] unified.mechanisms.{key}=true 当前阶段不启用；"
+                "先在 E0/E1 中把 H/O 解耦跑通")
+    torso_block = block.get("torso_loss", {}) or {}
+    torso_loss = TorsoLossSettings(
+        enabled=bool(torso_block.get("enabled", False)),
+        l1=float(torso_block.get("l1", 1.0)),
+        ssim=float(torso_block.get("ssim", 0.0)))
+    if torso_loss.enabled and not (head_freeze and loss_domain == "outside"):
+        raise SystemExit(
+            "[error] unified.torso_loss 目前只支持 E1（head_freeze=true + "
+            "loss_domain=outside）")
+    if not mech.l1 or not mech.alpha:
+        raise SystemExit(
+            "[error] unified 当前必须保留 l1/alpha；"
+            "否则实验变量无法和 H/O 解耦区分")
+    if train.regions.enabled:
+        raise SystemExit(
+            "[error] unified 当前不使用数据侧区域掩码（--regions）；"
+            "归属由 ownership 提供")
+    if train.lpips_weight > 0:
+        raise SystemExit(
+            "[error] unified 当前不启用 LPIPS；请把 lpips 权重置 0")
+
+    # 关闭旧路径的变量：novel-view/lpips/data-region 一律不进入 unified。
+    # 选模仍用组合分（SSIM/LPIPS 只在验证时算，不进入训练梯度）。
+    train = replace(train, nv_enabled=False, nv_spill=0.0, nv_hole=0.0,
+                    lpips_weight=0.0, ssim_weight=0.0,
+                    regions=replace(train.regions, enabled=False))
+
     policy = UnifiedPolicy(
         freeze_static=not bool(getattr(args, "no_freeze_static", False)),
+        head_freeze=head_freeze,
+        loss_domain=loss_domain,
         free_static_geometry=bool(getattr(args, "free_static_geometry", False)),
         ownership=ownership,
         ownership_scale=float(getattr(args, "ownership_scale", None)
@@ -170,4 +296,5 @@ def build_unified_settings(args, cfg) -> UnifiedSettings:
                             if getattr(args, "offset_cap_mm", None) is not None
                             else block.get("offset_cap_mm", 0.0)),
         densify=_densify_settings(block, args))
-    return UnifiedSettings(train=train, static_mesh=mesh, policy=policy)
+    return UnifiedSettings(train=train, static_mesh=mesh, policy=policy,
+                           hair=hair, mechanisms=mech, torso_loss=torso_loss)

@@ -46,7 +46,7 @@ MODEL_CFG="${RECIPE_MODEL_CONFIG:-configs/model_rgb.yaml}"
 info "RGBAvatar 基线：$SUBJECT/$WORK（各向同性球、L1+SSIM 0.1、黑底、无 spill/alpha/修复图）"
 
 "${PY_RUN[@]}" scripts/train.py \
-  --subject "$SUBJECT" --work-name "$WORK" --stage base \
+  --subject "$SUBJECT" --work-name "$WORK" --stage base --recipe rgb \
   --model-config "$MODEL_CFG" \
   --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" --nv-hole-weight 0 \

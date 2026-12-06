@@ -99,6 +99,9 @@ class Objective:
     mask_out: float = 0.0
     # base UV/offset 正则（权重已由 GeometryRegularizer 内部乘好，这里给 1.0）
     geometry: float = 0.0
+    # 躯干单独监督（O-only 渲一张图，再在 outside 域内算 L1/SSIM）
+    torso_l1: float = 0.0
+    torso_ssim: float = 0.0
     # alpha 项是否全图监督（不看 loss_mask）。mask 只该收窄光度项：
     # 一旦 alpha 也被关进 mask，网格外的高斯就拿不到任何梯度、永远飘着。
     alpha_global: bool = True

@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="导出训练配方参数")
     p.add_argument("--name", required=True,
-                   choices=("rgb", "base", "avatar", "unified"))
+                   choices=("rgb", "base", "avatar", "unified", "growth"))
     p.add_argument("--shell", action="store_true")
     args = p.parse_args(argv)
     import yaml

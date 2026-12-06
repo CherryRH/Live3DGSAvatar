@@ -23,6 +23,9 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..data.masks import MaskSpec
+from .family import get_family
+
 __all__ = ["TrainSettings", "RegionsSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
            "load_recipe", "apply_recipe"]
@@ -95,7 +98,7 @@ LAYER_REGION_LOSS: dict[str, tuple[float, float, float]] = {
 
 @dataclass(frozen=True)
 class RegionsSettings:
-    """头/颈带/躯干区域化（`configs/regions.yaml`）。"""
+    """头/颈带/躯干区域化（实验路径；默认参数在代码里）。"""
 
     enabled: bool = False
     #: 本层口径：`head`（FLAME 头）/ `all`（单模型）
@@ -122,6 +125,9 @@ class TrainSettings:
     target_name: str
     model_cfg: Path
     init_path: Path | None
+    family: str
+    mask: MaskSpec
+    outside_alpha: float
 
     # ---- 阶段与步数 ----
     stage: str
@@ -213,6 +219,13 @@ def _pick(args, name: str, cfg, key: str, default, cast):
 #: 配方 YAML 的顶层键 → 训练配置点路径。`configs/train_<recipe>.yaml`
 #: 是参数唯一来源；配方里的 `geometry` 整块直接覆盖 `train.pipeline.geometry`。
 _RECIPE_TO_CFG = {
+    "family": "train.family",
+    "unified": "train.pipeline.unified",
+    "densify": "train.pipeline.densify.enabled",
+    "densify_every": "train.pipeline.densify.every",
+    "densify_count": "train.pipeline.densify.budget",
+    "densify_shares": "train.pipeline.densify.shares",
+    "growth": "train.pipeline.growth",
     "stage": "train.pipeline.stage",
     "ssim_weight": "train.pipeline.ssim_weight",
     "lpips_weight": "train.pipeline.lpips_weight",
@@ -238,8 +251,12 @@ def load_recipe(name: str) -> dict:
 def apply_recipe(cfg, recipe: dict) -> None:
     """把配方 YAML 合并进 cfg；CLI 仍可覆盖具体项。"""
     for key, path in _RECIPE_TO_CFG.items():
-        if key in recipe and recipe[key] is not None:
-            cfg.set(path, recipe[key])
+        if key not in recipe or recipe[key] is None:
+            continue
+        # avatar 的 `densify` 是子配置（由 shell 展开成 CLI），不是开关。
+        if key == "densify" and isinstance(recipe[key], dict):
+            continue
+        cfg.set(path, recipe[key])
     if isinstance(recipe.get("geometry"), dict):
         cfg.set("train.pipeline.geometry", recipe["geometry"])
 
@@ -281,6 +298,14 @@ def build_settings(args, cfg) -> TrainSettings:
     stage = str(_pick(args, "stage", cfg, "train.pipeline.stage", "base", str))
     if stage not in ("base", "hard_surface"):
         raise SystemExit(f"[error] 未知训练阶段：{stage!r}")
+
+    # 家族是架构事实（拓扑/mask/扩展），不是实验参数；入口只声明名字。
+    family_name = str(cfg.get("train.family", "base") or "base")
+    family = get_family(family_name)
+    if stage == "hard_surface" and not family.head_only:
+        raise SystemExit(
+            f"[error] {family.name} 是统一模型家族，不接受 --stage hard_surface；"
+            "几何初始化只属于纯头层")
 
     init_path = (Path(args.init_ply).expanduser()
                  if args.init_ply is not None else None)
@@ -413,6 +438,20 @@ def build_settings(args, cfg) -> TrainSettings:
         args, "repair_final_weight", avatar_section,
         "repair_final_weight", 0.2, float))
 
+    # mask 口径：家族默认 > 配置覆盖 > 命令行覆盖。统一模型必须 full。
+    mask_block = cfg.get("train.pipeline.mask", {}) or {}
+    mask_default = MaskSpec(kind=family.mask,
+                            dilate=int(mask_block.get("dilate", 12)))
+    mask_spec = MaskSpec.resolve(args, cfg, default=mask_default)
+    if family.kind == "unified" and mask_spec.kind != "full":
+        raise SystemExit(
+            f"[error] {family.name} 必须用 full mask：躯干在 FLAME 网格外，"
+            "surface 会把它整段排除")
+    outside_alpha = float(
+        getattr(args, "mask_out", None)
+        if getattr(args, "mask_out", None) is not None
+        else mask_block.get("outside_alpha", 0.1))
+
     mask_weight = float(_pick(args, "mask_weight", cfg,
                               "train.pipeline.mask_weight", 1.0, float))
     ssim_weight = float(_pick(args, "ssim_weight", cfg,
@@ -459,6 +498,7 @@ def build_settings(args, cfg) -> TrainSettings:
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
         models_dir=models_dir, target_name=args.promote_name or work,
         model_cfg=model_cfg, init_path=init_path,
+        family=family.name, mask=mask_spec, outside_alpha=outside_alpha,
         layer=layer,
         stage=stage, iterations=iterations, batch_size=batch_size,
         blend_start=blend_start, test_ratio=test_ratio, eval_every=eval_every,

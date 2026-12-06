@@ -1,9 +1,8 @@
 #!/usr/bin/env python
-"""用**官方指标**评一个 work（单次渲染，不需要第二个模型）。
+"""用**官方指标**评一个 work（单次渲染）。
 
-`scripts/eval_layered.py` 评的是"两个模型 + 2D 合成"，指标走
-`evaluation.protocol`（uint8 量化 + 每帧 PSNR 取中位数）。统一模型只有一个
-模型，但必须用**同一把尺子**才能和分层路线比 —— 这个脚本就是那把尺子。
+指标走 `evaluation.protocol`（uint8 量化 + 每帧 PSNR 取中位数）；纯头与
+统一/生长模型共用同一把尺子，差异只在 mask 口径（见 docs/EVALUATION.md）。
 
 用法::
 
@@ -31,14 +30,14 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description="用一个模型评留出集（官方指标）")
     p.add_argument("--subject", required=True)
     p.add_argument("--work", required=True, help="模型版本名（models/<对象>/<work>）")
-    p.add_argument("--frames", type=int, default=100,
-                   help="评测帧数（留出集里等间隔取；0=全部）")
+    p.add_argument("--frames", type=int, default=-1,
+                   help="评测帧数；-1/0=全部留出集（默认），N=等间隔取 N 帧")
     p.add_argument("--test-ratio", type=float, default=0.3)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--region-masks", type=Path, default=None)
     p.add_argument("--mask", choices=("full", "surface"), default=None,
-                   help="指标 mask 口径；缺省读模型目录的 mask.json"
-                        "（训练时写下的那套），再缺省为 surface")
+                   help="指标 mask 口径；缺省读模型目录的 mask.json，"
+                        "没有则按拓扑推断（有躯干=full，纯头=surface）")
     p.add_argument("--mask-dilate", type=int, default=None,
                    help="surface mask 外扩像素（缺省用模型记录里的）")
     p.add_argument("--lpips-frames", type=int, default=30,
@@ -108,8 +107,12 @@ def main(argv=None) -> int:
         step = max(1, len(ids) // args.frames)
         ids = ids[::step][: args.frames]
 
-    # mask 口径：模型记录 > 命令行 > 默认 surface。和训练/验证同一把尺子。
-    spec = read_mask_record(model_dir) or MaskSpec()
+    # mask 口径：模型记录 > 命令行 > 按拓扑推断。
+    # 复合拓扑（static_mesh）或自由躯干（detached）必须评全图前景；
+    # 纯头模型才默认 surface。旧模型没有 mask.json 时这条兜底尤其重要。
+    has_body = static is not None or int(getattr(avatar, "num_detached", 0)) > 0
+    spec = (read_mask_record(model_dir)
+            or MaskSpec(kind="full" if has_body else "surface"))
     if args.mask is not None:
         spec = MaskSpec(kind=args.mask, dilate=spec.dilate)
     if args.mask_dilate is not None:
