@@ -134,6 +134,14 @@ densify: true
 领口归属见 `docs/MODELS.md` §5。头层若包含布料高斯，合并后会出现“头层领口跟头走、
 静态躯干领口不动”的冲突；这是当前阶段要解决的质量问题，不是颈部裂缝。
 
+### 4.3 SMPL-X 躯干（实验）
+
+`scripts/build_smplx_torso.py` 用 SMPL-X 的躯干区域（pelvis/spine/chest/neck
+权重，排除头/腿/手臂主导顶点）在多个水平高度取 x/z 范围，生成 30 边竖直管；
+环 0 仍焊到 FLAME 颈环。SMPL-X rest template 只提供形状先验，**不是**按人物
+拟合的 body shape：默认 neutral/female 的肩宽/胸廓与 user1 衣服不一定匹配，
+必须先拟合 betas/pose 或至少按躯干轮廓校正，否则训练会明显变差。
+
 ### 4.2 竖直管、颈环焊接与骨骼（重做中）
 
 重做方向不再是"先拟合旧管再拉直"，而是：
