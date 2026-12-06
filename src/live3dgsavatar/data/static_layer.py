@@ -43,6 +43,8 @@ class StaticLayer:
         uvs: `[Vuv,2]`
         uv_faces: `[F,3]`，与 `faces` 逐面对应
         poses: 可选的逐帧仿射 `[N,4,4]`（`torso_pose.npz`）；None = 静止
+        weld_indices: 可选，把前 `weld_count` 个顶点焊到 FLAME 顶点索引
+        weld_count: 需要焊接的顶点数（通常是颈环 `ring_n`）；0 = 不焊
     """
 
     verts: np.ndarray
@@ -50,6 +52,8 @@ class StaticLayer:
     uvs: np.ndarray
     uv_faces: np.ndarray
     poses: np.ndarray | None = None
+    weld_indices: np.ndarray | None = None
+    weld_count: int = 0
 
     def __post_init__(self) -> None:
         self.verts = np.asarray(self.verts, np.float32)
@@ -74,6 +78,18 @@ class StaticLayer:
             if self.poses.ndim != 3 or self.poses.shape[1:] != (4, 4):
                 raise ValueError(
                     f"poses 应为 [N,4,4]，实际 {self.poses.shape}")
+        self.weld_count = int(self.weld_count)
+        if self.weld_count < 0 or self.weld_count > int(self.verts.shape[0]):
+            raise ValueError(
+                f"weld_count={self.weld_count} 超出顶点数 {self.verts.shape[0]}")
+        if self.weld_count > 0:
+            if self.weld_indices is None:
+                raise ValueError("weld_count>0 时必须给 weld_indices")
+            self.weld_indices = np.asarray(self.weld_indices, np.int64)
+            if self.weld_indices.shape != (self.weld_count,):
+                raise ValueError(
+                    f"weld_indices 应为 [{self.weld_count}]，"
+                    f"实际 {self.weld_indices.shape}")
 
     @property
     def num_verts(self) -> int:
@@ -111,12 +127,19 @@ class StaticLayer:
         v_off = int(frames[0]["mesh"].shape[0])
         uv_off = int(uvs.shape[0])
         device = frames[0]["mesh"].device
+        w = int(self.weld_count)
         for pos, fr in enumerate(frames):
             idx = int(fr.get("index", pos))
-            sv = torch.from_numpy(self.vertices_for(idx)).to(device)
+            sv = torch.from_numpy(self.vertices_for(idx)[w:]).to(device)
             fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
-        faces2 = torch.cat(
-            [faces, torch.from_numpy(self.faces).to(device) + v_off], dim=0)
+        # 几何面：前 w 个顶点焊到 FLAME 索引；其余追加到复合网格末尾。
+        local = torch.from_numpy(self.faces).to(device)
+        mapped = torch.where(
+            local < w,
+            torch.from_numpy(self.weld_indices).to(device)[local.clamp_max(max(w - 1, 0))]
+            if w > 0 else local,
+            local - w + v_off)
+        faces2 = torch.cat([faces, mapped], dim=0)
         uv_faces2 = torch.cat(
             [uv_faces, torch.from_numpy(self.uv_faces).to(uv_faces.device) + uv_off],
             dim=0)
@@ -127,8 +150,12 @@ class StaticLayer:
     def save(self, path: Path | str) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(path, verts=self.verts, faces=self.faces,
-                            uvs=self.uvs, uv_faces=self.uv_faces)
+        payload = dict(verts=self.verts, faces=self.faces,
+                       uvs=self.uvs, uv_faces=self.uv_faces,
+                       weld_count=np.int32(self.weld_count))
+        if self.weld_indices is not None:
+            payload["weld_indices"] = self.weld_indices
+        np.savez_compressed(path, **payload)
         return path
 
     @classmethod
@@ -147,7 +174,10 @@ class StaticLayer:
                 with np.load(pose_path) as p:
                     poses = p["matrices"] if "matrices" in p.files else None
             return cls(verts=d["verts"], faces=d["faces"], uvs=d["uvs"],
-                       uv_faces=d["uv_faces"], poses=poses)
+                       uv_faces=d["uv_faces"], poses=poses,
+                       weld_indices=(d["weld_indices"] if "weld_indices" in d
+                                     else None),
+                       weld_count=int(d["weld_count"]) if "weld_count" in d else 0)
 
 
 def resolve_static_mesh(work_dir: Path | str | None) -> Path | None:

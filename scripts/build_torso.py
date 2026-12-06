@@ -42,6 +42,8 @@ def parse_args(argv=None):
                    help="用哪一帧的网格建躯干（默认 |yaw|+|pitch| 最小的训练帧）")
     p.add_argument("--save-template", action="store_true",
                    help="把本次结果存为 data/torso_template.obj 供所有数据集共用")
+    p.add_argument("--no-template", action="store_true",
+                   help="忽略共用模板，按当前帧重建竖直管（重做躯干时用）")
     return p.parse_args(argv)
 
 
@@ -126,6 +128,7 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
     drop = float(tcfg.get("drop", 0.16))
     shoulder_at = max(0.05, min(float(tcfg.get("shoulder_at", 0.40)), 1.0))
     profile = str(tcfg.get("profile", "smooth"))
+    transition = max(0, int(tcfg.get("transition_rings", 4)))
 
     # 脖子环的半径尺度：用该环在 x 方向的半宽和 z 方向的前后半深
     neck_hx = float(np.abs(P[:, 0] - c[0]).max())
@@ -154,8 +157,17 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
             ca, sa = np.cos(ang[i]), np.sin(ang[i])
             ring_k[i, 0] = c[0] + hx * ca
             ring_k[i, 2] = c[2] + (fz if sa >= 0 else bz) * sa
-            # 沿脖子环自身的斜率下滑（保证接缝处与脖子严丝合缝）
-            ring_k[i, 1] = P[i, 1] - drop * s
+            # 先确定竖直管：环平面水平，y 由颈环中心均匀下降。
+            ring_k[i, 1] = c[1] - drop * s
+        if transition > 0 and s <= float(transition) / max(rings, 1) + 1e-9:
+            # 竖直管的上端焊到 FLAME 颈环：前几环从颈环的倾斜/不规则形状
+            # 平滑过渡到水平圆环；环 0 本身保持 FLAME 顶点。
+            wt = float(s) / (float(transition) / max(rings, 1))
+            wt = wt * wt * (3.0 - 2.0 * wt)
+            ring_k[:, 0] = (1.0 - wt) * P[:, 0] + wt * ring_k[:, 0]
+            ring_k[:, 2] = (1.0 - wt) * P[:, 2] + wt * ring_k[:, 2]
+            ring_k[:, 1] = ((1.0 - wt) * (P[:, 1] + (ring_k[0, 1] - c[1]))
+                            + wt * (c[1] - drop * s))
         verts.append(ring_k)
     verts = np.concatenate(verts, axis=0)
 
@@ -255,7 +267,7 @@ def main(argv=None) -> int:
     F = F[(F < 5023).all(axis=1)]
     template = ROOT / "data" / "torso_template.obj"
     template_meta = ROOT / "data" / "torso_template_meta.json"
-    if template.is_file() and not args.save_template:
+    if template.is_file() and not args.save_template and not args.no_template:
         # 共用模板：按脖子环做刚体对齐到当前数据集
         from live3dgsavatar.tracking.pose_drive import _kabsch
         tV, tF = load_obj(template)

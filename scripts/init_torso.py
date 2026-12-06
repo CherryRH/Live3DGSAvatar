@@ -70,6 +70,7 @@ def main(argv=None) -> int:
     from live3dgsavatar.data.torso_align import (TorsoAlignSettings,
                                                  estimate_torso_pose)
     from live3dgsavatar.data.torso_fit import TorsoFitSettings, fit_torso_asset
+    from live3dgsavatar.data.torso_rig import RIG_NAME, TorsoRig
 
     cfg = load_config()
     cfg.set("subject", args.subject)
@@ -119,6 +120,7 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     # 合并时必须用同一份 asset（否则 face_id 会指到另一套几何）。
     asset.save(out / "torso_asset.npz")
+    TorsoRig.from_asset(asset).save(out / RIG_NAME)
     if fit_report is not None:
         import json
 

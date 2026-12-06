@@ -77,7 +77,9 @@ class Scene:
         if self.static is None:
             return verts
         layer = self.static
-        sv = torch.from_numpy(layer.verts).to(verts.device, verts.dtype)
+        w = int(getattr(layer, "weld_count", 0))
+        sv = torch.from_numpy(layer.vertices_for(None)[w:]).to(
+            verts.device, verts.dtype)
         return torch.cat([verts, sv.unsqueeze(0).expand(verts.shape[0], -1, -1)],
                          dim=1)
 

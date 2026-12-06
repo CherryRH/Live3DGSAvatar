@@ -73,6 +73,8 @@ def _load(ply: Path):
 def main(argv=None) -> int:
     args = parse_args(argv)
 
+    import numpy as np
+
     from live3dgsavatar.config import load_config, resolve_data_dir
     from live3dgsavatar.core.io import save_ply
     from live3dgsavatar.data.layer_merge import merge_avatar_pair
@@ -92,8 +94,13 @@ def main(argv=None) -> int:
     torso = _load(torso_dir / "model.ply")
     asset_path = args.torso_asset or (Path(resolve_data_dir(cfg)) / "torso_asset.npz")
     asset = TorsoAsset.load(asset_path)
+    neck = (asset.meta or {}).get("neck_ring_indices")
+    welded = neck is not None and len(neck) == int(asset.ring_n)
     static = StaticLayer(verts=asset.verts, faces=asset.faces,
-                         uvs=asset.uvs, uv_faces=asset.uv_faces)
+                         uvs=asset.uvs, uv_faces=asset.uv_faces,
+                         weld_indices=(np.asarray(neck, np.int64)
+                                       if welded else None),
+                         weld_count=(int(asset.ring_n) if welded else 0))
     n_flame_faces = _flame_face_count(cfg, head)
 
     merged = merge_avatar_pair(head, torso, n_flame_faces=n_flame_faces,
@@ -109,7 +116,8 @@ def main(argv=None) -> int:
     import shutil
 
     shutil.copyfile(asset_path, out / "torso_asset.npz")
-    for extra in ("torso_fit.json", "torso_pose.npz", "torso_align.json"):
+    for extra in ("torso_fit.json", "torso_pose.npz", "torso_align.json",
+                  "torso_rig.npz"):
         src = Path(asset_path).parent / extra
         if src.is_file():
             shutil.copyfile(src, out / extra)
@@ -137,6 +145,7 @@ def main(argv=None) -> int:
         "torso_verts": static.num_verts,
         "static_mesh": STATIC_MESH_NAME,
         "torso_asset": str(asset_path),
+        "weld_count": int(static.weld_count),
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print(f"合并完成：{out}")

@@ -15,7 +15,7 @@ family: unified
 torso_work: null
 torso_rings: 0
 torso_tex: 256
-torso_fit: true
+torso_fit: false
 
 # 合并产物落在 models/<对象>/<work>_init/，便于 A/B 回看未训权重。
 init_suffix: _init

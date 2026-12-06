@@ -480,7 +480,8 @@ def run(args, cfg) -> int:
                    write_mask_record(train.out_dir, train.mask,
                                      dataset=train.subject)]
     for extra_name in ("torso_asset.npz", "torso_fit.json",
-                       "torso_pose.npz", "torso_align.json"):
+                       "torso_pose.npz", "torso_align.json",
+                       "torso_rig.npz"):
         extra = Path(static_path).parent / extra_name
         if extra.is_file():
             extra_files.append(extra)

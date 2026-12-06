@@ -169,7 +169,8 @@ class ManifestSource:
         if self.static is not None:
             n = self._mesh.shape[0]
             # 逐帧仿射（`torso_pose.npz`）在这里落地；没有 pose 时就是常量。
-            sv = np.stack([np.asarray(self.static.vertices_for(i), np.float32)
+            w = int(getattr(self.static, "weld_count", 0))
+            sv = np.stack([np.asarray(self.static.vertices_for(i)[w:], np.float32)
                            for i in range(n)])
             self._mesh = np.concatenate([self._mesh, sv], axis=1)
         self._n_all = self._mesh.shape[0]
