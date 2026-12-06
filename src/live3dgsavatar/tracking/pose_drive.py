@@ -48,7 +48,7 @@ class PoseDriver:
     """把数据集某一帧的头姿转 `dyaw/dpitch`，返回可直接渲染的 mesh/weight。"""
 
     def __init__(self, data_dir: Path, flame_dir: Path | str | None = None,
-                 device: str = "cpu", neck_skin: bool = False) -> None:
+                 device: str = "cpu", neck_skin: bool = True) -> None:
         from .tracked import RDF_TRACKING_FILE
 
         self.data_dir = Path(data_dir)
@@ -59,7 +59,8 @@ class PoseDriver:
             self.mesh = torch.from_numpy(d["mesh"].copy()).float()
             self.weight = torch.from_numpy(d["blend_weight"].copy()).float()
         self.device = torch.device(device)
-        #: True = 用 FLAME 的 root/neck 权重做颈部蒙皮；False = 旧版整头刚性转。
+        #: True = FLAME 原生颈部 LBS（neck 关节转、root 不动、jaw/eyes 作为
+        #: neck 的子节点只继承旋转）；False = 旧版整头刚性转（保留 A/B 对照）。
         self.neck_skin = bool(neck_skin)
 
         # FLAME 只用来拿 LBS 权重（拓扑）与（可选的）颈关节位置，不参与顶点重建。
@@ -89,6 +90,7 @@ class PoseDriver:
                 self._x = self._identity = None   # 帧数对不上就退回几何兜底
 
         self._joint: dict[int, torch.Tensor] = {}
+        self._rig_cache: dict[int, tuple] = {}
         self._body: dict[tuple[int, int], tuple[torch.Tensor, torch.Tensor]] = {}
         self._cache: dict[tuple[int, float, float], TurnedFrame] = {}
 
@@ -150,27 +152,49 @@ class PoseDriver:
         self._joint[int(idx)] = J
         return J
 
-    def _joint_from_rdf(self, idx: int) -> torch.Tensor | None:
-        """用 RDF 的 identity/exp 算颈关节，再用刚体映射落到数据集坐标。"""
+    def world_rig(self, idx: int):
+        """数据集世界坐标里的 FLAME 5 joint 变换 `(R, t, J5)`。
+
+        `R,t` 把 FLAME 的 posed/rest 空间刚体映射到烘焙 mesh；`J5` 是
+        FLAME rest 空间里的 5 个关节。颈部 LBS 用 `R @ J5 + t` 作为世界关节。
+        """
+        key = int(idx)
+        hit = self._rig_cache.get(key)
+        if hit is not None:
+            return hit
         try:
-            p = split_pose(self._x[idx:idx + 1])
-            # 关节 0 是**颈根**（头转的旋转中心）；关节 1 是颅骨中心。
-            # 用 [1] 会让整个头绕颅骨中心公转，脖子底部被甩离躯干（评审发现的脱节）。
-            neck_j = self.flame.joints(
-                self._identity[None], self._x[idx:idx + 1, :100])[0][0]
-            head = (rotvec_to_matrix(p["global"])
-                    @ rotvec_to_matrix(p["neck"]))[0]
-            jaw = rotvec_to_matrix(p["jaw"]).double()
-            eyes = torch.stack([rotvec_to_matrix(p["eye_l"]),
-                                rotvec_to_matrix(p["eye_r"])], dim=1).double()
-            v = self.flame.forward(
-                self._identity[None].double(),
-                self._x[idx:idx + 1, :100].double(), head.double()[None],
-                jaw, eyes, None)[0].float()
-            R, t = _kabsch(v, self.mesh[idx])
-            return (R @ neck_j.float() + t).float()
+            if self._x is not None:
+                p = split_pose(self._x[idx:idx + 1].float())
+                g = rotvec_to_matrix(p["global"].double())
+                nk = rotvec_to_matrix(p["neck"].double())
+                jw = rotvec_to_matrix(p["jaw"].double())
+                el = rotvec_to_matrix(p["eye_l"].double())
+                er = rotvec_to_matrix(p["eye_r"].double())
+                J5 = self.flame.joints(
+                    self._identity[None], self._x[idx:idx + 1, :100])[0]
+                v = self.flame.forward(
+                    self._identity[None].double(),
+                    self._x[idx:idx + 1, :100].double(), nk.double(),
+                    jw, torch.stack([el, er], dim=1).double(), None,
+                    g.double())[0].float()
+            else:
+                J5 = self.flame.joints(
+                    torch.zeros(1, 300), torch.zeros(1, 100))[0]
+                v = self.flame.v_template.float()
+            R, t = _kabsch(v[:5023], self.mesh[idx][:5023])
         except Exception:
             return None
+        out = (R, t, J5.float())
+        self._rig_cache[key] = out
+        return out
+
+    def _joint_from_rdf(self, idx: int) -> torch.Tensor | None:
+        """颈根（FLAME joint 0）在数据集坐标里的位置。"""
+        rig = self.world_rig(int(idx))
+        if rig is None:
+            return None
+        R, t, J5 = rig
+        return (R @ J5[0] + t).float()
 
     def _joint_from_weights(self, idx: int) -> torch.Tensor:
         """兜底：取"头/胸权重各半"的过渡带质心当关节锚点。"""
@@ -180,34 +204,40 @@ class PoseDriver:
             return self.mesh[idx][band].mean(dim=0)
         return self.mesh[idx].mean(dim=0)
 
-    def _skinned_turn(self, v: torch.Tensor, J: torch.Tensor,
-                      D: torch.Tensor) -> torch.Tensor:
-        """`v' = R(w·D) (v-J) + J`，`w` 为 FLAME 的 head 权重。
+    def _neck_lbs(self, v: torch.Tensor, D: torch.Tensor,
+                  idx: int) -> torch.Tensor:
+        """FLAME 原生 neck 蒙皮：只转 bone1，root 固定，jaw/eyes 局部单位阵。
 
-        `w=0` 的颈根/胸口保持不动；`w=1` 的头随 D 刚性转；中间按权重扭转。
+        与 `FlameModel.forward(neck=R)` 一致（差异仅 posedirs，约 0.5 mm）。
+        `D` 是 neck 关节的世界增量旋转；`v` 是烘焙 mesh（含牙齿）。
         """
-        w = self.head_weight.to(dtype=v.dtype, device=v.device).clamp(0.0, 1.0)
-        if float(w.max()) <= 1e-6:
+        rig = self.world_rig(int(idx))
+        if rig is None:
             return v.clone()
-        tr = float(D.diagonal().sum())
-        cos = max(-1.0, min(1.0, 0.5 * (tr - 1.0)))
-        angle = float(torch.acos(torch.tensor(cos, dtype=torch.float64)))
-        if angle < 1e-7:
-            return v.clone()
-        axis = torch.tensor(
-            [float(D[2, 1] - D[1, 2]), float(D[0, 2] - D[2, 0]),
-             float(D[1, 0] - D[0, 1])], dtype=torch.float64)
-        axis = axis / max(2.0 * float(torch.sin(torch.tensor(angle))), 1e-9)
-        a = (torch.tensor(angle, dtype=torch.float64) * w.double())
-        K = torch.zeros(3, 3, dtype=torch.float64)
-        K[0, 1], K[0, 2] = -axis[2], axis[1]
-        K[1, 0], K[1, 2] = axis[2], -axis[0]
-        K[2, 0], K[2, 1] = -axis[1], axis[0]
-        eye = torch.eye(3, dtype=torch.float64)
-        sin = torch.sin(a)[:, None, None]
-        cosw = torch.cos(a)[:, None, None]
-        R = eye[None] + sin * K[None] + (1.0 - cosw) * (K @ K)[None]
-        out = torch.einsum("vij,vj->vi", R, (v - J)) + J
+        R, t, J5 = rig
+        dtype = torch.float64
+        R = R.to(dtype)
+        t = t.to(dtype)
+        Jw = (R @ J5.to(dtype).T).T + t
+        parents = self.flame.parents.long()
+        rots = torch.eye(3, dtype=dtype).repeat(5, 1, 1)
+        rots[1] = D.to(dtype)          # neck；jaw/eyes 局部 I，只继承
+        # 层级局部变换
+        T = torch.eye(4, dtype=dtype).repeat(5, 1, 1)
+        rel = Jw.clone()
+        rel[1:] -= Jw[parents[1:]]
+        T[:, :3, :3] = rots
+        T[:, :3, 3] = rel
+        for j in range(1, 5):
+            T[j] = T[int(parents[j])] @ T[j]
+        A = T.clone()
+        for j in range(5):
+            A[j, :3, 3] -= T[j, :3, :3] @ Jw[j]
+        vh = torch.cat([v.to(dtype), torch.ones(len(v), 1, dtype=dtype)], 1)
+        W = self.flame.lbs_weights.to(dtype)
+        out = torch.zeros_like(v.to(dtype))
+        for j in range(5):
+            out += W[:, j:j + 1] * (vh @ A[j].T)[:, :3]
         return out.to(v.dtype)
 
     # ------------------------------------------------------------ 转头 --
@@ -236,10 +266,8 @@ class PoseDriver:
         else:
             J = self.joint(int(idx)).double()
             if self.neck_skin:
-                # 颈部蒙皮：颈根（root 权重）不动，颈段按 FLAME 的 head 权重
-                # 逐顶点扭转，头/下巴/眼睛跟着转。只焊躯干顶环时，这一项让
-                # 颈段自己变形，而不是整颗头绕颈根甩出去。
-                verts = self._skinned_turn(v, J, D)
+                # FLAME 原生 neck LBS：bone1 转、root 固定、jaw/eyes 只继承。
+                verts = self._neck_lbs(v, D, int(idx))
             else:
                 # 与 RDF 的 global 一致：整头绕颈根刚性旋转，所有顶点一起转。
                 verts = (D @ (v - J).T).T + J

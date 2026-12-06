@@ -434,10 +434,7 @@ def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
 
         if view_turn.is_body_rotation(scene):
             return None
-        driver = PoseDriver(
-            Path(args.data), device="cpu",
-            neck_skin=bool(getattr(getattr(scene, "static", None),
-                                   "skin_weights", None) is not None))
+        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=True)
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -505,10 +502,7 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         import nvdiffrast.torch as dr
 
-        driver = PoseDriver(
-            Path(args.data), device="cpu",
-            neck_skin=bool(getattr(getattr(scene, "static", None),
-                                   "skin_weights", None) is not None))
+        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=True)
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -820,15 +814,12 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     if data_dir is not None and not body:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         try:
-            driver = PoseDriver(
-                Path(data_dir),
-                neck_skin=bool(getattr(getattr(scene, "static", None),
-                                       "skin_weights", None) is not None))
+            driver = PoseDriver(Path(data_dir), neck_skin=True)
         except Exception:
             driver = None
 
     # 上下按绝对值对齐：GT/-15/-30/-45/-60 与 0/+15/+30/+45/+60
-    yaws = (-15.0, -30.0, -45.0, -60.0, 0.0, 15.0, 30.0, 45.0, 60.0)
+    yaws = (-30.0, -60.0, -90.0, 0.0, 30.0, 60.0, 90.0, 15.0, 45.0)
     images = []
     for yaw in yaws:
         draw_gs = gs

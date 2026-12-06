@@ -4,12 +4,11 @@
 
 - **纯头模型**（拓扑只有 FLAME + 牙齿）：yaw/pitch 是**头转** —— 相机不动，
   顶点绕颈关节转（`PoseDriver.turn`），与数据集 GT 的语义一致。
-- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：旧版是**整体旋转**
-  —— 相机绕模型中心转。现在躯干顶部有蒙皮带（`StaticLayer.skin_weights`）：
-  yaw/pitch 改为**骨骼旋转/头转** —— 头绕颈关节转、躯干不转、颈段按 FLAME
-  权重变形，焊带跟着颈环走。没有蒙皮带的旧复合模型仍退回整体旋转。
-- 判据：`scene.static is not None` 且 `static.skin_weights is not None`
-  ⇒ `HEAD`（骨骼旋转）；否则有静态段 ⇒ `BODY`。GUI
+- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：**骨骼旋转/头转**
+  —— 相机不动，头/颈按 FLAME 的 neck LBS 转（`PoseDriver.turn`），
+  静态躯干保持参考帧位置不动。只有“自由躯干/生长模型”才整体旋转。
+- 判据：`scene.static is not None` ⇒ `HEAD`；`scene.body_rotation` ⇒ `BODY`。
+  GUI
 （`app/session.py`）、渲染测试（`scripts/render_test.py`）、新视角监督
 （`pipeline/render.py`）都从这里取语义，不允许各自再写一份 `if`。
 """
@@ -34,11 +33,9 @@ def rotation_scope(scene) -> str:
     - `scene.static is not None`：复合拓扑（合并模型，躯干是静态子网格）；
     - `scene.body_rotation`：生长模型（没有静态子网格，躯干是自由高斯）。
     """
-    static = getattr(scene, "static", None)
-    if static is not None:
-        # 有蒙皮带：头/颈按骨骼转，躯干保持；没有蒙皮带：整体旋转。
-        return HEAD if getattr(static, "skin_weights", None) is not None \
-            else BODY
+    if getattr(scene, "static", None) is not None:
+        # 复合拓扑：头/颈按骨骼转，静态躯干保持不动。
+        return HEAD
     return BODY if bool(getattr(scene, "body_rotation", False)) else HEAD
 
 
@@ -51,9 +48,8 @@ def mark_body(scene, avatar) -> None:
 
 
 def skinned_torso(scene) -> bool:
-    """静态段顶部是否带蒙皮带（决定 turn 是否做颈部蒙皮）。"""
-    static = getattr(scene, "static", None)
-    return static is not None and getattr(static, "skin_weights", None) is not None
+    """兼容旧调用：复合拓扑一律用 neck LBS（不再依赖蒙皮字段）。"""
+    return getattr(scene, "static", None) is not None
 
 
 def is_body_rotation(scene) -> bool:

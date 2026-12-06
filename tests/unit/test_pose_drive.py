@@ -28,13 +28,13 @@ def _flame_dir() -> Path | None:
     return None
 
 
-def _driver() -> PoseDriver:
+def _driver(neck_skin: bool = True) -> PoseDriver:
     flame = _flame_dir()
     if not (DATASET / "render_inputs.npz").is_file():
         pytest.skip("缺少 datasets/bala（仅本地可用）")
     if flame is None:
         pytest.skip("缺少 FLAME 资产")
-    return PoseDriver(DATASET, flame_dir=flame)
+    return PoseDriver(DATASET, flame_dir=flame, neck_skin=neck_skin)
 
 
 def test_turn_zero_is_identity() -> None:
@@ -58,7 +58,7 @@ def test_turn_is_rigid_about_neck_root() -> None:
     - 颈根带也随整头转，位移与头骨同量级（不是蒙皮那样≈0）；
     - 头骨顶点整体转出去。
     """
-    driver = _driver()
+    driver = _driver(neck_skin=False)
     idx = driver.base_index()
     mesh = driver.mesh[idx]
     turned = driver.turn(idx, 60.0, 0.0)
@@ -112,3 +112,42 @@ def test_head_weight_covers_teeth() -> None:
     assert driver.head_weight.shape[0] == 5083
     teeth = driver.head_weight[-60:]
     assert float(teeth.min()) > 0.5
+
+
+def test_neck_lbs_keeps_root_fixed_and_chin_rigid() -> None:
+    """FLAME 原生 neck LBS：root 不动、头/下巴/眼睛刚性，且≈forward(neck=R)。"""
+    driver = _driver(neck_skin=True)
+    idx = driver.base_index()
+    mesh = driver.mesh[idx]
+    turned = driver.turn(idx, 60.0, 0.0)
+    w = driver.head_weight
+    root = w < 0.2          # 颈根/胸
+    head = w > 0.99         # 脸/下巴/眼睛/头
+    root_move = float((turned.mesh[root] - mesh[root]).norm(dim=-1).mean())
+    head_move = float((turned.mesh[head] - mesh[head]).norm(dim=-1).mean())
+    assert root_move < 0.015, f"颈根移动 {root_move:.4f} m（应≈0）"
+    assert head_move > 0.05, f"头/脸移动 {head_move:.3f} m"
+
+    # 与原生 FlameModel.forward(neck=R) 对比（差异只应来自 posedirs）。
+    # 没有 RDF 的资产走 rest→baked Kabsch 兜底，跳过原生对比。
+    if driver._x is None:
+        return
+    from live3dgsavatar.core.deform.rigid import kabsch
+    from live3dgsavatar.tracking.param_map import (rotvec_to_matrix,
+                                                   split_pose)
+    flame = driver.flame
+    x = driver._x[idx:idx + 1].float()
+    p = split_pose(x)
+    nk = rotvec_to_matrix(p["neck"].double())
+    g = rotvec_to_matrix(p["global"].double())
+    jw = rotvec_to_matrix(p["jaw"].double())
+    el = rotvec_to_matrix(p["eye_l"].double())
+    er = rotvec_to_matrix(p["eye_r"].double())
+    v = flame.forward(
+        driver._identity[None].double(), x[:, :100].double(), nk,
+        jw, torch.stack([el, er], dim=1), None, g)[0].float()
+    R, t = kabsch(v[:5023], mesh[:5023])
+    native = (v[:5023] @ R.T + t)
+    diff = (turned.mesh[:5023] - native).norm(dim=-1)
+    assert float(diff.mean()) < 0.002, f"与原生 neck 转头平均差 {float(diff.mean()):.4f} m"
+    assert float(diff.max()) < 0.01

@@ -39,16 +39,22 @@ def _project(verts: torch.Tensor, w2c: torch.Tensor, K: torch.Tensor):
 
 def test_scope_follows_topology_only() -> None:
     assert rotation_scope(_scene()) == HEAD
-    assert rotation_scope(_scene(static=SimpleNamespace(num_faces=2))) == BODY
+    # 复合拓扑：头/颈按骨骼转、静态躯干不动 → HEAD
+    assert rotation_scope(_scene(static=SimpleNamespace(num_faces=2))) == HEAD
     assert not is_body_rotation(_scene())
-    assert is_body_rotation(_scene(static=SimpleNamespace(num_faces=2)))
+    assert not is_body_rotation(_scene(static=SimpleNamespace(num_faces=2)))
+    # 自由躯干/生长模型才整体旋转
+    scene = _scene()
+    scene.body_rotation = True
+    assert rotation_scope(scene) == BODY
+    assert is_body_rotation(scene)
 
 
-def test_head_turn_is_disabled_when_torso_is_static() -> None:
+def test_head_turn_enabled_for_static_torso() -> None:
     driver = object()
     assert head_turn_enabled(_scene(), driver) is True
     assert head_turn_enabled(_scene(static=SimpleNamespace(num_faces=2)),
-                             driver) is False
+                             driver) is True
     assert head_turn_enabled(_scene(), None) is False
 
 
