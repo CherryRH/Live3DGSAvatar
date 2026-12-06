@@ -99,11 +99,25 @@ def main(argv=None) -> int:
     # 动，遮住头层的领口。默认 false。
     welded = (bool((asset.meta or {}).get("weld", False))
               and neck is not None and len(neck) == int(asset.ring_n))
+    # 蒙皮带：前 K 环按权重跟随当帧 FLAME 颈环，把焊接位移摊到多环上；
+    # 躯干其余部分保持静止。与 weld 互斥（weld 只适合实验的单环刚性）。
+    skin_bands = int((asset.meta or {}).get("skin_band_rings", 0) or 0)
+    skin = None
+    if (skin_bands > 0 and neck is not None
+            and len(neck) == int(asset.ring_n) and not welded):
+        ring_n = int(asset.ring_n)
+        k = np.arange(asset.verts.shape[0], dtype=np.float64) // ring_n
+        t = np.clip(1.0 - k / float(skin_bands), 0.0, 1.0)
+        w = (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+        skin = dict(skin_weights=w,
+                    skin_head_indices=np.asarray(neck, np.int64),
+                    skin_ref=np.asarray(asset.verts[:ring_n], np.float64))
     static = StaticLayer(verts=asset.verts, faces=asset.faces,
                          uvs=asset.uvs, uv_faces=asset.uv_faces,
                          weld_indices=(np.asarray(neck, np.int64)
                                        if welded else None),
-                         weld_count=(int(asset.ring_n) if welded else 0))
+                         weld_count=(int(asset.ring_n) if welded else 0),
+                         **(skin or {}))
     n_flame_faces = _flame_face_count(cfg, head)
 
     merged = merge_avatar_pair(head, torso, n_flame_faces=n_flame_faces,
@@ -149,6 +163,7 @@ def main(argv=None) -> int:
         "static_mesh": STATIC_MESH_NAME,
         "torso_asset": str(asset_path),
         "weld_count": int(static.weld_count),
+        "skin_band_rings": int(skin_bands) if skin is not None else 0,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print(f"合并完成：{out}")

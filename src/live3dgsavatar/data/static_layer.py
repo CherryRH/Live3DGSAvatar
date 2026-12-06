@@ -45,6 +45,11 @@ class StaticLayer:
         poses: 可选的逐帧仿射 `[N,4,4]`（`torso_pose.npz`）；None = 静止
         weld_indices: 可选，把前 `weld_count` 个顶点焊到 FLAME 顶点索引
         weld_count: 需要焊接的顶点数（通常是颈环 `ring_n`）；0 = 不焊
+        skin_weights: 可选 `[V]`，每个顶点跟随颈环的权重（0=静止，1=完全跟随
+            当帧 FLAME 颈环）。非 0 时用 **线性混合蒙皮** 把躯干顶部的位移
+            分摊到多个环上，而不是只焊死第一圈；
+        skin_head_indices: `[ring_n]`，FLAME 颈环顶点索引（与 `skin_ref` 同序）；
+        skin_ref: `[ring_n,3]`，资产参考帧的颈环位置。
     """
 
     verts: np.ndarray
@@ -54,6 +59,9 @@ class StaticLayer:
     poses: np.ndarray | None = None
     weld_indices: np.ndarray | None = None
     weld_count: int = 0
+    skin_weights: np.ndarray | None = None
+    skin_head_indices: np.ndarray | None = None
+    skin_ref: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.verts = np.asarray(self.verts, np.float32)
@@ -90,24 +98,78 @@ class StaticLayer:
                 raise ValueError(
                     f"weld_indices 应为 [{self.weld_count}]，"
                     f"实际 {self.weld_indices.shape}")
+        if self.skin_weights is not None:
+            self.skin_weights = np.asarray(self.skin_weights, np.float32)
+            if self.skin_weights.shape != (self.verts.shape[0],):
+                raise ValueError(
+                    f"skin_weights 应为 [{self.verts.shape[0]}]，"
+                    f"实际 {self.skin_weights.shape}")
+            if self.skin_weights.min(initial=0.0) < -1e-6 or \
+                    self.skin_weights.max(initial=0.0) > 1.0 + 1e-6:
+                raise ValueError("skin_weights 必须在 [0,1]")
+            if self.skin_head_indices is None or self.skin_ref is None:
+                raise ValueError(
+                    "skin_weights 非空时必须给 skin_head_indices/skin_ref")
+            self.skin_head_indices = np.asarray(
+                self.skin_head_indices, np.int64)
+            self.skin_ref = np.asarray(self.skin_ref, np.float64)
+            if (self.skin_head_indices.ndim != 1
+                    or self.skin_ref.shape != (self.skin_head_indices.size, 3)):
+                raise ValueError(
+                    "skin_head_indices/skin_ref 形状不匹配："
+                    f"{self.skin_head_indices.shape} / {self.skin_ref.shape}")
+            if self.weld_count > 0:
+                raise ValueError("skin 与 weld 不能同时启用")
 
     @property
     def num_verts(self) -> int:
         return int(self.verts.shape[0])
 
     @property
+    def skinned(self) -> bool:
+        return self.skin_weights is not None
+
+    @property
     def num_faces(self) -> int:
         return int(self.faces.shape[0])
 
-    def vertices_for(self, index: int | None = None) -> np.ndarray:
-        """取第 `index` 帧的静态顶点；无 poses/越界时返回参考形状。"""
+    def vertices_for(self, index: int | None = None, head=None) -> np.ndarray:
+        """取第 `index` 帧的静态顶点；无 poses/越界时返回参考形状。
+
+        `head`（`[V,3]` 或 `[B,V,3]`，FLAME 当帧/目标头网格）非空且
+        `skin_weights` 存在时，按 `skin_ref -> head[skin_head_indices]` 的
+        逐列位移做线性混合蒙皮；返回形状与 `head` 的 batch 维度一致。
+        """
         if self.poses is None or index is None:
-            return self.verts
-        i = int(index)
-        if i < 0 or i >= int(self.poses.shape[0]):
-            return self.verts
-        m = self.poses[i]
-        return (self.verts @ m[:3, :3].T + m[:3, 3]).astype(np.float32)
+            base = self.verts
+        else:
+            i = int(index)
+            if i < 0 or i >= int(self.poses.shape[0]):
+                base = self.verts
+            else:
+                m = self.poses[i]
+                base = (self.verts @ m[:3, :3].T + m[:3, 3]).astype(
+                    np.float32)
+        if self.skin_weights is None or head is None:
+            return base
+        return self._skin(base, head)
+
+    def _skin(self, base: np.ndarray, head) -> np.ndarray:
+        """把颈环位移按 `skin_weights` 分摊到躯干顶点。"""
+        h = np.asarray(head, dtype=np.float64)
+        squeeze = h.ndim == 2
+        if squeeze:
+            h = h[None]
+        if h.ndim != 3 or h.shape[-1] != 3:
+            raise ValueError(f"head 应为 [V,3] 或 [B,V,3]，实际 {h.shape}")
+        n = int(self.skin_head_indices.size)
+        cur = h[:, self.skin_head_indices, :]              # [B,n,3]
+        ref = self.skin_ref.astype(h.dtype)
+        delta = cur - ref[None]                            # [B,n,3]
+        cols = (np.arange(base.shape[0]) % n).astype(np.int64)
+        out = (base[None] + self.skin_weights[None, :, None]
+               * delta[:, cols, :]).astype(base.dtype)
+        return out[0] if squeeze else out
 
     # ------------------------------------------------------------- 拼接 --
     def append_to(self, frames: list[dict], faces, uvs, uv_faces):
@@ -130,8 +192,14 @@ class StaticLayer:
         w = int(self.weld_count)
         for pos, fr in enumerate(frames):
             idx = int(fr.get("index", pos))
-            sv = torch.from_numpy(self.vertices_for(idx)[w:]).to(device)
-            fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
+            if self.skinned:
+                head = fr["mesh"].detach().cpu().numpy()
+                sv = torch.from_numpy(
+                    self.vertices_for(idx, head=head)).to(device)
+                fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
+            else:
+                sv = torch.from_numpy(self.vertices_for(idx)[w:]).to(device)
+                fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
         # 几何面：前 w 个顶点焊到 FLAME 索引；其余追加到复合网格末尾。
         local = torch.from_numpy(self.faces).to(device)
         mapped = torch.where(
@@ -155,6 +223,10 @@ class StaticLayer:
                        weld_count=np.int32(self.weld_count))
         if self.weld_indices is not None:
             payload["weld_indices"] = self.weld_indices
+        if self.skin_weights is not None:
+            payload["skin_weights"] = self.skin_weights
+            payload["skin_head_indices"] = self.skin_head_indices
+            payload["skin_ref"] = self.skin_ref
         np.savez_compressed(path, **payload)
         return path
 
@@ -177,7 +249,13 @@ class StaticLayer:
                        uv_faces=d["uv_faces"], poses=poses,
                        weld_indices=(d["weld_indices"] if "weld_indices" in d
                                      else None),
-                       weld_count=int(d["weld_count"]) if "weld_count" in d else 0)
+                       weld_count=(int(d["weld_count"])
+                                   if "weld_count" in d else 0),
+                       skin_weights=(d["skin_weights"]
+                                     if "skin_weights" in d else None),
+                       skin_head_indices=(d["skin_head_indices"]
+                                          if "skin_head_indices" in d else None),
+                       skin_ref=(d["skin_ref"] if "skin_ref" in d else None))
 
 
 def resolve_static_mesh(work_dir: Path | str | None) -> Path | None:

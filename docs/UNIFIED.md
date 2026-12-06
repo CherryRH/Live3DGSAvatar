@@ -140,31 +140,13 @@ densify: true
 领口归属见 `docs/MODELS.md` §5。头层若包含布料高斯，合并后会出现“头层领口跟头走、
 静态躯干领口不动”的冲突；这是当前阶段要解决的质量问题，不是颈部裂缝。
 
-### 4.3 SMPL-X 躯干（实验）
+### 4.3 SMPL-X 躯干（已放弃）
 
-`scripts/build_smplx_torso.py` 用 SMPL-X 的躯干区域（pelvis/spine/chest/neck
-权重，排除头/腿/手臂主导顶点）在多个水平高度取 x/z 范围，生成 30 边竖直管；
-环 0 仍焊到 FLAME 颈环。SMPL-X rest template 只提供形状先验，**不是**按人物
-拟合的 body shape：默认 neutral/female 的肩宽/胸廓与 user1 衣服不一定匹配，
-必须先拟合 betas/pose 或至少按躯干轮廓校正，否则训练会明显变差。
-
-### 4.2 竖直管、颈环焊接与骨骼（实验，默认关）
-
-竖直管和焊接保留为实验开关，默认路径是“模板截面 + 每环轮廓拟合 + 静态顶环”：
-
-1. 由 FLAME 颈环中心确定竖直管（环平面水平、z 不随高度漂移）；
-2. 前 `transition_rings` 环从 FLAME 颈环的倾斜/不规则形状平滑过渡到水平管；
-   生成模板时默认 `transition_rings=0`，肩部不被过渡收窄；
-3. `StaticLayer.weld_count/weld_indices` 支持把顶环焊到 FLAME 顶点，但
-   `torso.weld=false` 时**不焊**；焊接只改拓扑，不改变 H/O 的 `face_id` 归属；
-4. `torso_rig.npz` 保存 `spine → chest → neck` 三关节和逐顶点权重，供后续
-   "躯干跟随身体、颈部跟随头"的实验使用；当前渲染不消费。
-
-实测焊接会让躯干顶环跟着 FLAME 胸口切口移动，抢掉头层已经学好的领口；
-竖直管 + 固定顶环的静态版本在 front 指标上不差、领口更干净。固定管仍然不能
-替代完整身体姿态模型；若需要大幅身体运动，下一步应转 SMPL-X 并拟合
-betas/pose，而不是继续加手写环。
-
+SMPL-X 的躯干曾作为后备（pelvis/spine/chest/neck 权重、rest template 截面）。
+该路线已放弃：SMPL-X 与 FLAME 的网格规格/关节数不同（SMPL-X 10475 顶点、
+55 关节；本项目 FLAME 5023 顶点 + 60 牙齿、5 关节），无法直接衔接；相关脚本、
+`data/smplx` 和依赖都已移除。后续只在 FLAME 扩展骨架上做焊接/蒙皮，
+见 `docs/ISSUES.md`。
 
 ## 5. 头发（预留）
 

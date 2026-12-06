@@ -153,3 +153,77 @@ def test_merge_rejects_mismatched_basis() -> None:
     except ValueError:
         return
     raise AssertionError("基维度不一致应报错")
+
+
+# ------------------------------------------------------------ 蒙皮带 --
+
+def _skinned_layer() -> StaticLayer:
+    """2 圈 × 4 列的小管子：ring0 权重 1，ring1 权重 0。"""
+    n, rings = 4, 1
+    verts = []
+    for r in range(rings + 1):
+        for i in range(n):
+            ang = 2.0 * np.pi * i / n
+            verts.append([0.1 * np.cos(ang), -0.02 * r, 0.1 * np.sin(ang)])
+    v = np.asarray(verts, np.float32)
+    faces = np.array([[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+                      [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+                     np.int32)
+    return StaticLayer(verts=v, faces=faces, uvs=np.zeros((len(v), 2),
+                                                          np.float32),
+                       uv_faces=faces.copy(),
+                       skin_weights=np.array([1.0, 1.0, 1.0, 1.0,
+                                              0.0, 0.0, 0.0, 0.0],
+                                             np.float32),
+                       skin_head_indices=np.arange(4, dtype=np.int64),
+                       skin_ref=v[:4].copy())
+
+
+def test_skin_moves_top_ring_and_keeps_bottom() -> None:
+    layer = _skinned_layer()
+    head = layer.verts[:4].copy()
+    head[:, 0] += 0.05
+    out = layer.vertices_for(None, head=head)
+    assert np.allclose(out[:4], head)
+    assert np.allclose(out[4:], layer.verts[4:])
+    # batch 形式
+    out_b = layer.vertices_for(None, head=np.stack([head, head]))
+    assert out_b.shape == (2, 8, 3)
+    assert np.allclose(out_b[0], out)
+
+
+def test_skin_roundtrip(tmp_path) -> None:
+    layer = _skinned_layer()
+    path = layer.save(tmp_path / STATIC_MESH_NAME)
+    back = StaticLayer.load(path)
+    assert back.skinned
+    assert np.allclose(back.skin_weights, layer.skin_weights)
+    assert np.array_equal(back.skin_head_indices, layer.skin_head_indices)
+    assert np.allclose(back.skin_ref, layer.skin_ref)
+
+
+def test_skin_append_to_offsets_faces() -> None:
+    layer = _skinned_layer()
+    frames = [{"mesh": torch.zeros(5, 3), "blend_weight": torch.zeros(3)}]
+    faces = torch.tensor([[0, 1, 2]])
+    uvs = torch.zeros(3, 2)
+    uvf = torch.tensor([[0, 1, 2]])
+    faces2, uvs2, uv_faces2 = layer.append_to(frames, faces, uvs, uvf)
+    assert int(frames[0]["mesh"].shape[0]) == 5 + layer.num_verts
+    assert torch.equal(faces2[1:],
+                       torch.from_numpy(layer.faces).long() + 5)
+    assert int(uvs2.shape[0]) == 3 + int(layer.uvs.shape[0])
+
+
+def test_skin_and_weld_are_exclusive() -> None:
+    layer = _skinned_layer()
+    try:
+        StaticLayer(verts=layer.verts, faces=layer.faces, uvs=layer.uvs,
+                    uv_faces=layer.uv_faces, weld_count=4,
+                    weld_indices=np.arange(4),
+                    skin_weights=layer.skin_weights,
+                    skin_head_indices=layer.skin_head_indices,
+                    skin_ref=layer.skin_ref)
+    except ValueError:
+        return
+    raise AssertionError("skin 与 weld 同时启用应报错")

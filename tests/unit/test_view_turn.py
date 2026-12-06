@@ -52,6 +52,16 @@ def test_head_turn_is_disabled_when_torso_is_static() -> None:
     assert head_turn_enabled(_scene(), None) is False
 
 
+def test_skinned_torso_uses_head_turn_semantics() -> None:
+    """有蒙皮带的躯干：头绕颈转、躯干不转，语义回到 HEAD。"""
+    skinned = SimpleNamespace(num_faces=2,
+                              skin_weights=torch.zeros(8))
+    scene = _scene(static=skinned)
+    assert rotation_scope(scene) == HEAD
+    assert not is_body_rotation(scene)
+    assert head_turn_enabled(scene, object()) is True
+
+
 def test_orbit_camera_is_identity_at_zero() -> None:
     scene = _scene()
     verts = torch.randn(16, 3) * 0.05

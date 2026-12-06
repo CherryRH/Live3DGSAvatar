@@ -434,7 +434,10 @@ def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
 
         if view_turn.is_body_rotation(scene):
             return None
-        driver = PoseDriver(Path(args.data), device="cpu")
+        driver = PoseDriver(
+            Path(args.data), device="cpu",
+            neck_skin=bool(getattr(getattr(scene, "static", None),
+                                   "skin_weights", None) is not None))
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -502,7 +505,10 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         import nvdiffrast.torch as dr
 
-        driver = PoseDriver(Path(args.data), device="cpu")
+        driver = PoseDriver(
+            Path(args.data), device="cpu",
+            neck_skin=bool(getattr(getattr(scene, "static", None),
+                                   "skin_weights", None) is not None))
         glctx = dr.RasterizeCudaContext()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -814,7 +820,10 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     if data_dir is not None and not body:
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         try:
-            driver = PoseDriver(Path(data_dir))
+            driver = PoseDriver(
+                Path(data_dir),
+                neck_skin=bool(getattr(getattr(scene, "static", None),
+                                       "skin_weights", None) is not None))
         except Exception:
             driver = None
 
@@ -826,7 +835,9 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         mesh_use = mesh
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
-            mesh_t = _mesh_from_head(scene, turned.mesh.unsqueeze(0).cuda())
+            # 头转只返回 FLAME 顶点；复合拓扑要把（蒙皮后的）躯干接回去。
+            mesh_full = scene.append_static(turned.mesh.unsqueeze(0).cuda())
+            mesh_t = _mesh_from_head(scene, mesh_full)
             mesh_use = mesh_t
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())

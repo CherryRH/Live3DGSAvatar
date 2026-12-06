@@ -4,11 +4,12 @@
 
 - **纯头模型**（拓扑只有 FLAME + 牙齿）：yaw/pitch 是**头转** —— 相机不动，
   顶点绕颈关节转（`PoseDriver.turn`），与数据集 GT 的语义一致。
-- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：yaw/pitch 是**整体旋转**
-  —— 相机绕模型中心转，等价于模型绕自身中心转。躯干是静态几何，只转头会把
-  它留在原地，看到的是"头在肩上扭"，而不是模型侧面。
-
-判据只有拓扑：`scene.static is not None` ⇒ 复合拓扑。GUI
+- **复合拓扑模型**（FLAME + 静态躯干，即合并模型）：旧版是**整体旋转**
+  —— 相机绕模型中心转。现在躯干顶部有蒙皮带（`StaticLayer.skin_weights`）：
+  yaw/pitch 改为**骨骼旋转/头转** —— 头绕颈关节转、躯干不转、颈段按 FLAME
+  权重变形，焊带跟着颈环走。没有蒙皮带的旧复合模型仍退回整体旋转。
+- 判据：`scene.static is not None` 且 `static.skin_weights is not None`
+  ⇒ `HEAD`（骨骼旋转）；否则有静态段 ⇒ `BODY`。GUI
 （`app/session.py`）、渲染测试（`scripts/render_test.py`）、新视角监督
 （`pipeline/render.py`）都从这里取语义，不允许各自再写一份 `if`。
 """
@@ -19,7 +20,7 @@ from live3dgsavatar.core.camera import orbit_w2c
 from live3dgsavatar.core.types import Camera
 
 __all__ = ["BODY", "HEAD", "head_turn_enabled", "is_body_rotation",
-           "mark_body", "orbit_camera", "rotation_scope"]
+           "mark_body", "orbit_camera", "rotation_scope", "skinned_torso"]
 
 HEAD = "head"
 BODY = "body"
@@ -33,8 +34,11 @@ def rotation_scope(scene) -> str:
     - `scene.static is not None`：复合拓扑（合并模型，躯干是静态子网格）；
     - `scene.body_rotation`：生长模型（没有静态子网格，躯干是自由高斯）。
     """
-    if getattr(scene, "static", None) is not None:
-        return BODY
+    static = getattr(scene, "static", None)
+    if static is not None:
+        # 有蒙皮带：头/颈按骨骼转，躯干保持；没有蒙皮带：整体旋转。
+        return HEAD if getattr(static, "skin_weights", None) is not None \
+            else BODY
     return BODY if bool(getattr(scene, "body_rotation", False)) else HEAD
 
 
@@ -44,6 +48,12 @@ def mark_body(scene, avatar) -> None:
         return
     if int(getattr(avatar, "num_detached", 0)) > 0:
         scene.body_rotation = True
+
+
+def skinned_torso(scene) -> bool:
+    """静态段顶部是否带蒙皮带（决定 turn 是否做颈部蒙皮）。"""
+    static = getattr(scene, "static", None)
+    return static is not None and getattr(static, "skin_weights", None) is not None
 
 
 def is_body_rotation(scene) -> bool:

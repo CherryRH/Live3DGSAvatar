@@ -170,8 +170,16 @@ class ManifestSource:
             n = self._mesh.shape[0]
             # 逐帧仿射（`torso_pose.npz`）在这里落地；没有 pose 时就是常量。
             w = int(getattr(self.static, "weld_count", 0))
-            sv = np.stack([np.asarray(self.static.vertices_for(i)[w:], np.float32)
-                           for i in range(n)])
+            if getattr(self.static, "skin_weights", None) is not None:
+                # 蒙皮带：用当帧 FLAME 头网格的颈环位移驱动躯干顶部。
+                sv = np.stack([
+                    np.asarray(
+                        self.static.vertices_for(i, head=self._mesh[i]),
+                        np.float32) for i in range(n)])
+            else:
+                sv = np.stack([
+                    np.asarray(self.static.vertices_for(i)[w:], np.float32)
+                    for i in range(n)])
             self._mesh = np.concatenate([self._mesh, sv], axis=1)
         self._n_all = self._mesh.shape[0]
         if self._use_cache:

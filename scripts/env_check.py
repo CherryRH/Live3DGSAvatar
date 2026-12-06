@@ -186,7 +186,6 @@ def main() -> int:
         ("trimesh", "trimesh", True),
         ("fastapi", "fastapi", True),
         ("uvicorn", "uvicorn", True),
-        ("smplx", "smplx", False),
         ("scipy", "scipy", False),
         ("tensorboard", "tensorboard", False),
         ("lpips", "lpips", False),

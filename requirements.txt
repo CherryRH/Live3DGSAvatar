@@ -18,7 +18,6 @@ tqdm==4.70.1
 # ---------- 几何 / 模型加载 ----------
 # chumpy 不列在此处：它缺少 PEP 517 元数据，在 `pip install -r` 的
 # 依赖解析阶段会失败。请用 `pip install chumpy --no-build-isolation` 单独安装。
-smplx==0.1.28
 trimesh==5.1.0
 plyfile==1.1.3
 scipy==1.15.3

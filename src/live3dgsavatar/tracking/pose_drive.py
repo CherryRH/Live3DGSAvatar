@@ -48,7 +48,7 @@ class PoseDriver:
     """把数据集某一帧的头姿转 `dyaw/dpitch`，返回可直接渲染的 mesh/weight。"""
 
     def __init__(self, data_dir: Path, flame_dir: Path | str | None = None,
-                 device: str = "cpu") -> None:
+                 device: str = "cpu", neck_skin: bool = False) -> None:
         from .tracked import RDF_TRACKING_FILE
 
         self.data_dir = Path(data_dir)
@@ -59,6 +59,8 @@ class PoseDriver:
             self.mesh = torch.from_numpy(d["mesh"].copy()).float()
             self.weight = torch.from_numpy(d["blend_weight"].copy()).float()
         self.device = torch.device(device)
+        #: True = 用 FLAME 的 root/neck 权重做颈部蒙皮；False = 旧版整头刚性转。
+        self.neck_skin = bool(neck_skin)
 
         # FLAME 只用来拿 LBS 权重（拓扑）与（可选的）颈关节位置，不参与顶点重建。
         flame_dir = Path(flame_dir) if flame_dir else DEFAULT_FLAME_DIR
@@ -178,6 +180,36 @@ class PoseDriver:
             return self.mesh[idx][band].mean(dim=0)
         return self.mesh[idx].mean(dim=0)
 
+    def _skinned_turn(self, v: torch.Tensor, J: torch.Tensor,
+                      D: torch.Tensor) -> torch.Tensor:
+        """`v' = R(w·D) (v-J) + J`，`w` 为 FLAME 的 head 权重。
+
+        `w=0` 的颈根/胸口保持不动；`w=1` 的头随 D 刚性转；中间按权重扭转。
+        """
+        w = self.head_weight.to(dtype=v.dtype, device=v.device).clamp(0.0, 1.0)
+        if float(w.max()) <= 1e-6:
+            return v.clone()
+        tr = float(D.diagonal().sum())
+        cos = max(-1.0, min(1.0, 0.5 * (tr - 1.0)))
+        angle = float(torch.acos(torch.tensor(cos, dtype=torch.float64)))
+        if angle < 1e-7:
+            return v.clone()
+        axis = torch.tensor(
+            [float(D[2, 1] - D[1, 2]), float(D[0, 2] - D[2, 0]),
+             float(D[1, 0] - D[0, 1])], dtype=torch.float64)
+        axis = axis / max(2.0 * float(torch.sin(torch.tensor(angle))), 1e-9)
+        a = (torch.tensor(angle, dtype=torch.float64) * w.double())
+        K = torch.zeros(3, 3, dtype=torch.float64)
+        K[0, 1], K[0, 2] = -axis[2], axis[1]
+        K[1, 0], K[1, 2] = axis[2], -axis[0]
+        K[2, 0], K[2, 1] = -axis[1], axis[0]
+        eye = torch.eye(3, dtype=torch.float64)
+        sin = torch.sin(a)[:, None, None]
+        cosw = torch.cos(a)[:, None, None]
+        R = eye[None] + sin * K[None] + (1.0 - cosw) * (K @ K)[None]
+        out = torch.einsum("vij,vj->vi", R, (v - J)) + J
+        return out.to(v.dtype)
+
     # ------------------------------------------------------------ 转头 --
 
     def turn(self, idx: int, dyaw: float = 0.0, dpitch: float = 0.0,
@@ -203,8 +235,14 @@ class PoseDriver:
             head = self.head_matrix(int(idx))
         else:
             J = self.joint(int(idx)).double()
-            # 与 RDF 的 global 一致：整头绕颈根刚性旋转，所有顶点一起转。
-            verts = (D @ (v - J).T).T + J
+            if self.neck_skin:
+                # 颈部蒙皮：颈根（root 权重）不动，颈段按 FLAME 的 head 权重
+                # 逐顶点扭转，头/下巴/眼睛跟着转。只焊躯干顶环时，这一项让
+                # 颈段自己变形，而不是整颗头绕颈根甩出去。
+                verts = self._skinned_turn(v, J, D)
+            else:
+                # 与 RDF 的 global 一致：整头绕颈根刚性旋转，所有顶点一起转。
+                verts = (D @ (v - J).T).T + J
             head = (D @ self.head_matrix(int(idx)).double()).float()
             weight[100:106] = torch.from_numpy(
                 matrix_to_rot6d(head.float()).numpy()).float()

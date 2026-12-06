@@ -608,7 +608,9 @@ class Session:
             return self._pose_driver
         try:
             from ..tracking.pose_drive import PoseDriver
-            self._pose_driver = PoseDriver(Path(dirp))
+            from ..tracking import view_turn
+            self._pose_driver = PoseDriver(
+                Path(dirp), neck_skin=view_turn.skinned_torso(self.scene))
         except Exception:
             self._pose_driver = None
         self._pose_driver_dir = Path(dirp)

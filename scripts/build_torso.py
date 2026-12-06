@@ -182,12 +182,16 @@ def build_torso(V: np.ndarray, F: np.ndarray, cfg: dict, preview: Path | None):
         last = rings * n
         faces.append([last + i for i in range(n)][::-1])
 
-    meta = {"neck_ring_indices": [int(i) for i in ring],
+    # ⚠️ ring 顶点已经按方位角排序（`P = P[order]`），meta 里的索引也必须
+    # 用同一个顺序；否则 weld/skin 会把第 i 个躯干顶点绑到错的 FLAME 颈环
+    # 顶点，头一转就把脖子拧成麻花（这是旧资产的实际 bug）。
+    meta = {"neck_ring_indices": [int(ring[int(i)]) for i in order],
             "n_neck": n, "rings": rings,
             "neck_center": [float(x) for x in c],
             # 默认不焊：FLAME 脖颈环是躯干/胸口的切口，不是衬衫领口；把躯干
             # 顶环焊上去会让它跟着头动、盖住头层学到的领口（见 ISSUES）。
             "weld": bool(tcfg.get("weld", False)),
+            "skin_band_rings": int(tcfg.get("skin_band_rings", 0) or 0),
             "params": tcfg}
     if preview is not None:
         _preview(V, F, verts, np.asarray(faces), preview)
@@ -296,6 +300,8 @@ def main(argv=None) -> int:
         meta["frame"] = int(frame)
         meta["neck_ring_indices"] = [int(i) for i in neck]
         meta["weld"] = bool((cfg.get("torso") or {}).get("weld", False))
+        meta["skin_band_rings"] = int(
+            (cfg.get("torso") or {}).get("skin_band_rings", 0) or 0)
         meta["n_neck"] = int(n)
         meta["neck_center"] = [float(x) for x in c]
         print(f"使用共用模板 data/torso_template.obj（对齐 {n} 点脖子环）")

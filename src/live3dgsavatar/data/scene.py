@@ -77,6 +77,18 @@ class Scene:
         if self.static is None:
             return verts
         layer = self.static
+        if getattr(layer, "skin_weights", None) is not None:
+            base = torch.from_numpy(layer.verts).to(verts.device, verts.dtype)
+            w = torch.from_numpy(layer.skin_weights).to(
+                verts.device, verts.dtype)
+            idx = torch.from_numpy(layer.skin_head_indices).to(verts.device)
+            ref = torch.from_numpy(layer.skin_ref).to(verts.device, verts.dtype)
+            delta = verts[:, idx, :] - ref.unsqueeze(0)
+            cols = (torch.arange(layer.num_verts, device=verts.device)
+                    % int(idx.numel()))
+            sv = base.unsqueeze(0) + w.unsqueeze(0).unsqueeze(-1) * delta[
+                :, cols, :]
+            return torch.cat([verts, sv], dim=1)
         w = int(getattr(layer, "weld_count", 0))
         sv = torch.from_numpy(layer.vertices_for(None)[w:]).to(
             verts.device, verts.dtype)
