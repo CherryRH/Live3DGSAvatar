@@ -309,7 +309,13 @@ def fit_torso_asset(asset, data_dir: Path, cfg, *,
     # 中心线：默认竖直向下；y 用模板首尾的均匀下降。
     cy_s = np.linspace(centers[0, 1], centers[-1, 1], rings + 1)
     if settings.centerline == "vertical":
-        cz_s = np.full(rings + 1, centers[0, 2], np.float64)
+        # 取模板中心线的中位深度，而不是颈环深度：颈环在最前，直接拉过去
+        # 会把整根管子推到胸口/脸前。中位深度让上下各让一半，管子竖直。
+        target_z = float(np.median(centers[1:, 2]))
+        t = np.arange(rings + 1, dtype=np.float64) / max(rings, 1)
+        blend_s = max(1, int(settings.blend_rings)) / max(rings, 1)
+        ramp = _smoothstep(np.minimum(1.0, t / max(blend_s, 1e-6)))
+        cz_s = centers[0, 2] + (target_z - centers[0, 2]) * ramp
     else:
         cz_s = _spline(
             _smooth_series(centers[:, 2], settings.smooth), s)
