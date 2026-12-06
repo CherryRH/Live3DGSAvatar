@@ -1,9 +1,19 @@
 #!/usr/bin/env python
-"""用 extended FLAME 的 6 关节 rig 做真正的 LBS 颈部转头。
+"""焊接网格（FLAME 头 + 躯干管）的颈部蒙皮转头预览。
 
-关节 0 是 neck（颈环 88% 权重），关节 1 是 head（其子节点），关节 5 是
-躯干 root；torso 前几环在 neck/root 间混合。之前那张图是手写 y 权重绕
-单点转，不是这套骨骼蒙皮。
+**关键**：扩展 rig 的关节命名有坑：
+
+- `bone0` = FLAME 的 **root**（颈根 J=(0,-0.146,-0.082)），
+- `bone1` = FLAME 的 **neck**（J=(0,-0.009,-0.054)），
+- `bone2/3/4` = jaw / 双眼。
+
+转 `bone0` 等于整颗头绕颈根刚性转（与 `PoseDriver.turn` 完全一致），
+所以看起来"只有整头转、脖子不扭"。真正的转头要转 `bone1`，并且
+jaw/eyes 必须挂在 neck 下（FLAME 原树 `[-1,0,1,1,1]`）；资产里曾写成
+`[5,0,0,0,0,-1]`，那样只转 bone1 会把下巴/眼睛撕开。
+
+脚本会检查父节点，发现旧树就当场修正；这里直接对比
+root 转（旧做法，肩带被剪成斜面）和 neck 转（焊带保持完整）。
 """
 
 from __future__ import annotations
@@ -16,115 +26,108 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+FLAME_TREE = (5, 0, 1, 1, 1, -1)
+
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--mesh", type=Path,
-                   default=REPO_ROOT / "data/shoulder_mesh/flame2023_welded.npz")
-    p.add_argument("--rig", type=Path,
                    default=REPO_ROOT / "data/shoulder_mesh/flame2023_extended.pkl")
     p.add_argument("--out", type=Path,
-                   default=REPO_ROOT / "output/diag/weld_bone_turn.png")
+                   default=REPO_ROOT / "output/diag/weld_neck_turn.png")
     args = p.parse_args(argv)
     import numpy as np
     import cv2
     from PIL import Image, ImageDraw
 
-    from live3dgsavatar.config import load_config
-    from live3dgsavatar.data.scene import load_scene
-
-    with np.load(args.mesh) as z:
-        V = np.asarray(z["verts"], np.float64)
-        F = np.asarray(z["faces"], np.int64)
-    with open(args.rig, "rb") as f:
+    with open(args.mesh, "rb") as f:
         rig = pickle.load(f)
+    V = np.asarray(rig["v_template"], np.float64)
     W = np.asarray(rig["weights"], np.float64)
-    J = np.asarray(rig["J_regressor"] @ rig["v_template"], np.float64)
-    parents = np.asarray(rig["parents"], np.int64)
-    print("weights", W.shape, "joints", np.round(J, 4), "parents", parents)
-    print("neck ring weights", np.round(W[:30].mean(0), 3))
+    F = np.asarray(rig["f"], np.int64)
+    J = np.asarray(rig["J_regressor"], np.float64) @ V
+    parents = np.asarray(rig["parents"], np.int64).copy()
+    if tuple(parents) != FLAME_TREE:
+        print("! parents", parents, "-> repairing to", FLAME_TREE)
+        parents = np.array(FLAME_TREE, np.int64)
 
-    cfg = load_config(); cfg.set("subject", "user1")
-    scene = load_scene(cfg, frames=1, frame_offset=2302, device="cpu",
-                       static_mesh=None)
-    K = scene.K.numpy().astype(np.float64)
-    Rc = scene.R.numpy().astype(np.float64)
-    Tc = scene.T.numpy().astype(np.float64)
-
-    def lbs(bone: int, angle: float):
-        rots = np.tile(np.eye(3), (len(J), 1, 1))
-        a = np.deg2rad(angle)
-        rots[bone] = np.array([[np.cos(a), 0, np.sin(a)],
-                               [0, 1, 0],
-                               [-np.sin(a), 0, np.cos(a)]])
-        Ms = np.tile(np.eye(4), (len(J), 1, 1))
-        for j in range(len(J)):
+    def lbs(rot: dict[int, float]) -> np.ndarray:
+        rots = np.tile(np.eye(3), (6, 1, 1))
+        for b, ang in rot.items():
+            a = np.deg2rad(ang)
+            rots[b] = np.array([[np.cos(a), 0, np.sin(a)],
+                                [0, 1, 0],
+                                [-np.sin(a), 0, np.cos(a)]])
+        Ms = np.tile(np.eye(4), (6, 1, 1))
+        for j in range(6):
             Tj = np.eye(4); Tj[:3, 3] = J[j]
             Tji = np.eye(4); Tji[:3, 3] = -J[j]
             R = np.eye(4); R[:3, :3] = rots[j]
-            local = Tj @ R @ Tji
-            pj = int(parents[j])
-            Ms[j] = (Ms[pj] @ local) if pj >= 0 else local
-        vh = np.concatenate([V, np.ones((len(V), 1))], 1)
+            loc = Tj @ R @ Tji
+            par = int(parents[j])
+            Ms[j] = (Ms[par] @ loc) if par >= 0 else loc
+        vh = np.c_[V, np.ones(len(V))]
         out = np.zeros_like(V)
-        for j in range(len(J)):
+        for j in range(6):
             w = W[:, j]
             if np.any(w > 1e-4):
                 out += w[:, None] * (vh @ Ms[j].T)[:, :3]
         return out
 
-    def yblend(angle):
-        # 旧图用的手写权重，作为对照
-        pivot = V[:30].mean(0); y0 = float(pivot[1]); y1 = y0 - 0.10
-        w = np.ones(len(V))
-        w[5083:] = np.clip((y1 - V[5083:, 1]) / (y1 - y0), 0, 1)
-        w = w * w * (3 - 2 * w)
-        a = np.deg2rad(angle)
-        R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0],
-                      [-np.sin(a), 0, np.cos(a)]])
-        q = V - pivot
-        return V + w[:, None] * (q @ R.T - q)
+    view_yaw = 20.0
+    a = np.deg2rad(view_yaw)
+    Rv = np.array([[np.cos(a), 0, np.sin(a)],
+                   [0, 1, 0],
+                   [-np.sin(a), 0, np.cos(a)]])
 
-    def draw(verts, yaw=0.0, size=620):
-        center = V.mean(0); a = np.deg2rad(yaw)
-        Ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0],
-                       [-np.sin(a), 0, np.cos(a)]])
-        vv = (verts - center) @ Ry.T + center
-        cam = vv @ Rc.T + Tc
-        uv = cam @ K.T; uv = uv[:, :2] / np.clip(cam[:, 2:3], 1e-6, None)
-        xs, ys = uv[:, 0], uv[:, 1]
-        lo = np.array([xs.min(), ys.min()]); hi = np.array([xs.max(), ys.max()])
-        sc = min((size - 20) / (hi[0] - lo[0]), (size - 60) / (hi[1] - lo[1]))
-        pts = np.stack([size / 2 + (xs - (lo[0] + hi[0]) / 2) * sc,
-                        (size - 30) / 2 + (ys - (lo[1] + hi[1]) / 2) * sc], 1)
-        img = np.full((size, size, 3), 245, np.uint8)
-        tri = vv[F]; nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        nrm = nrm / (np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9)
-        depth = cam[F][:, :, 2].mean(1)
-        for fi in np.argsort(depth)[::-1]:
-            f = F[fi]; pp = pts[f].astype(np.int32)
-            sh = float(np.clip(abs(nrm[fi] @ Rc[2]), 0.2, 1.0))
-            c = int(70 + 160 * sh)
+    def draw(verts, crop, size=620):
+        vv = verts @ Rv.T
+        x0, x1, y0, y1 = crop
+        sc = min((size - 30) / (x1 - x0), (size - 30) / (y1 - y0))
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        pts = np.stack([size / 2 + (vv[:, 0] - cx) * sc,
+                        size / 2 - (vv[:, 1] - cy) * sc], 1)
+        img = np.full((size, size, 3), 248, np.uint8)
+        tri = vv[F]
+        nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nrm /= (np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9)
+        light = np.array([0.25, 0.55, 0.80]); light /= np.linalg.norm(light)
+        shade = np.clip(np.abs(nrm @ light), 0.0, 1.0)
+        for fi in np.argsort(tri[:, :, 2].mean(1)):
+            c = int(70 + 160 * (0.3 + 0.7 * shade[fi]))
+            pp = pts[F[fi]].astype(np.int32)
             cv2.fillPoly(img, [pp], (c, c, min(255, c + 5)))
             cv2.polylines(img, [pp], True, (150, 150, 150), 1)
         return img
 
-    tiles = [
-        (draw(V), "rest"),
-        (draw(yblend(60)), "old y-blend +60"),
-        (draw(lbs(0, 30)), "bone0 neck +30"),
-        (draw(lbs(0, 60)), "bone0 neck +60"),
-        (draw(lbs(0, -60)), "bone0 neck -60"),
-        (draw(V, 90), "side +90"),
+    variants = [
+        ("rest", V),
+        ("bone0 root +45\n(shears the shoulder band)", lbs({0: 45})),
+        ("bone1 neck +45\n(FLAME tree)", lbs({1: 45})),
+        ("bone1 neck -45", lbs({1: -45})),
     ]
-    sheet = Image.new("RGB", (620 * len(tiles), 640), (255, 255, 255))
-    for i, (im, label) in enumerate(tiles):
-        pim = Image.fromarray(im); d = ImageDraw.Draw(pim)
-        d.text((8, 6), label, fill=(0, 0, 0))
-        sheet.paste(pim, (i * 620, 20))
+    full = (-0.24, 0.24, -0.55, 0.14)
+    neck = (-0.145, 0.145, -0.32, -0.04)
+
+    sheet = Image.new("RGB", (620 * len(variants), 620 * 2 + 40),
+                      (255, 255, 255))
+    for r, crop in enumerate((full, neck)):
+        for c, (lab, v) in enumerate(variants):
+            im = Image.fromarray(draw(v, crop))
+            d = ImageDraw.Draw(im)
+            d.text((8, 6), lab, fill=(0, 0, 0))
+            sheet.paste(im, (c * 620, r * 630 + 14))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(args.out)
     print("saved", args.out)
+
+    # 焊带/肩带的边拉伸
+    for lab, v in variants[1:]:
+        e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        l0 = np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1)
+        l1 = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1)
+        r = l1 / np.maximum(l0, 1e-9)
+        print(f"edge stretch {lab.splitlines()[0]:>16}: {r.min():.2f} .. {r.max():.2f}")
     return 0
 
 
