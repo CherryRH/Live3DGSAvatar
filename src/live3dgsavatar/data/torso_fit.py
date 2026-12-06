@@ -13,8 +13,9 @@ UV、不碰高斯；拟合结果重新生成 `TorsoAsset`，训练/渲染仍走�
 --------
 - 环 0 是 FLAME 底环，必须保持原样；环 1..R 用水平环（同一环 y 相同），
   通过 `blend_rings` 从颈环的倾斜/不规则形状平滑过渡到水平管，避免颈肩硬折点；
-- 中心线默认竖直（`centerline: vertical`）：颈环中心 x/z 不变，y 均匀下降，
-  避免旧资产“越往下越往后”的倾斜；需要保留旧形状时可切 `template`；
+- 中心线默认沿用模板（`centerline: template`）：颈环 y 倾斜按 `blend_rings`
+  过渡到水平环，x/z 按 `blend_shape_rings` 进入拟合截面；`vertical` 是实验项，
+  强制所有环回到颈环中心 z 会让管子前移，可能遮挡胸/颈；
 - 左右半宽分别拟合；环上的 x 用平滑的非对称半径 `(L+R)/2 + (R-L)/2·cos`
   再乘 `cos`，在 `cos≈0` 处不会出现折点；
 - 未观测环用最近的已观测环外推，环 0 保持模板；
@@ -53,7 +54,7 @@ class TorsoFitSettings:
     #: 左右半宽是否分别拟合；False 时取平均
     asymmetric: bool = True
     #: 中心线：vertical = 颈环中心 x/z 竖直向下；template = 沿用模板中心
-    centerline: str = "vertical"
+    centerline: str = "template"
     #: 颈环 y 倾斜到水平环的过渡环数（0 = 从第 1 环起就是水平环）
     blend_rings: int = 4
     #: 颈环 x/z 形状到管截面的过渡环数；1 = 第 1 环就到达拟合宽度，
@@ -77,7 +78,7 @@ class TorsoFitSettings:
         mode = str(block.get("mode", "full"))
         if mode not in ("full", "component"):
             raise ValueError(f"torso.fit.mode 只能是 full/component，实际 {mode!r}")
-        centerline = str(block.get("centerline", "vertical"))
+        centerline = str(block.get("centerline", "template"))
         if centerline not in ("vertical", "template"):
             raise ValueError(
                 f"torso.fit.centerline 只能是 vertical/template，实际 {centerline!r}")
