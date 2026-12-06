@@ -125,7 +125,7 @@ def main(argv=None) -> int:
         neck_n = -neck_n
     mesh = trimesh.Trimesh(V, F, process=False)
     # 保留平面负侧（身体在下），切掉头
-    neck_origin = neck_c + 0.03 * neck_n
+    neck_origin = neck_c + 0.06 * neck_n
     mesh = trimesh.intersections.slice_mesh_plane(
         mesh, -neck_n, neck_origin, cap=False)
     # 切掉下半身
