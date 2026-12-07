@@ -67,6 +67,10 @@
 
 ## 6. 区域指标
 
-`region_masks.npz` 由 `scripts/make_region_masks.py` 生成，主要用于**评测**的
-区域拆分（头/颈带/躯干）。主线训练不读区域掩码；统一模型的区域归一化用渲染导出的
-ownership。区域损失是实验路径，参数用代码默认；主线不读区域训练权重。
+`region_masks.npz` 由 `build_dataset` 自动生成（缺失时评测会自动补全），用于区域拆分
+（头/颈带/躯干）。训练侧有两套区域语义：
+
+- `growth`：数据侧区域掩码（按图像行），作为区域 L1 的权重；
+- `unified`：渲染导出的 ownership，不读数据侧掩码。
+
+区域权重与接缝参数用代码默认；评测只读 `region_masks.npz`。

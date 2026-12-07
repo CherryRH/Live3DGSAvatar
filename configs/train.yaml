@@ -12,9 +12,9 @@ train:
 
     # 选模/早停指标：PSNR + ssim·SSIM + lpips·(1−LPIPS)。
     selection:
-      ssim: 50.0
-      lpips: 50.0
-      perceptual_frames: 240
+      ssim: 0
+      lpips: 0
+      perceptual_frames: 0
 
     # 步数/批大小/形变基启用步。所有家族共用。
     iterations: 20000
@@ -59,7 +59,9 @@ train:
 
     # 验证/早停/存档。
     eval_every: 500
-    patience: 4
+    # 验证只抽样 N 帧（逐批产出，不会把留出集整份读进内存）。
+    eval_frames: 240
+    patience: 2
     min_delta: 0.05
     save_every: 5000
 

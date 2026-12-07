@@ -1,7 +1,5 @@
 # 模型家族（唯一来源）
 #
-# 2026-12-07: growth 为主线；unified 冻结为 3D 参考（见 docs/ROUTE_DECISION.md）。
-#
 # 每个入口只训练一个家族；家族决定：
 #   kind  : head = 只有 FLAME 头；unified = 头 + 躯干（+ 可选 hair）
 #   mask  : 损失/指标默认口径。head 模型用 surface（只对头负责），
@@ -33,7 +31,6 @@ families:
     hair: none
 
   unified:
-    # 冻结参考：仅用于 3D 对照/复现，不作为主线入口
     kind: unified
     mask: full
     head: avatar
@@ -41,7 +38,6 @@ families:
     hair: optional
 
   growth:
-    # 当前主线：头 + 自由肩/衣领壳（2.5D）
     kind: unified
     mask: full
     head: avatar

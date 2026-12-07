@@ -821,59 +821,55 @@ class Session:
             return uv, z
 
         def draw_mesh(verts, f, color, width=1, cull=True):
+            """向量化裁剪 + 去重边；逐 face 的 Python 循环在大网格上会卡住渲染。"""
+            tris = np.asarray(f, dtype=np.int64)
+            if tris.size == 0:
+                return
             uv, z = project(verts)
-            for face in f:
-                if (z[face] <= 0.01).any():
-                    continue
-                if cull:
-                    v0, v1, v2 = verts[face[0]], verts[face[1]], verts[face[2]]
-                    n = np.cross(v1 - v0, v2 - v0)
-                    c = verts[face].mean(axis=0)
-                    if float(np.dot(n, cam_center - c)) <= 0.0:
-                        continue
-                for i in range(len(face)):
-                    a = uv[face[i]]
-                    b = uv[face[(i + 1) % len(face)]]
-                    draw.line([a[0], a[1], b[0], b[1]], fill=color, width=width)
+            ok = (z[tris] > 0.01).all(axis=1)
+            if cull:
+                v0 = verts[tris[:, 0]]
+                v1 = verts[tris[:, 1]]
+                v2 = verts[tris[:, 2]]
+                n = np.cross(v1 - v0, v2 - v0)
+                c = (v0 + v1 + v2) / 3.0
+                ok &= np.einsum("ij,ij->i", n, cam_center[None, :] - c) > 0
+            tris = tris[ok]
+            if tris.size == 0:
+                return
+            edges = np.concatenate(
+                [tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0)
+            edges = np.unique(np.sort(edges, axis=1), axis=0)
+            for a, b in edges:
+                draw.line([(float(uv[a, 0]), float(uv[a, 1])),
+                           (float(uv[b, 0]), float(uv[b, 1]))],
+                          fill=color, width=width)
 
-        head_faces = faces[(faces < 5023).all(axis=1)] if faces.ndim == 2 else faces
+        # 实际绘制：FLAME（灰）+ 躯干（橙）
+        head_faces = (faces[(faces < 5023).all(axis=1)]
+                      if faces.ndim == 2 else faces)
         draw_mesh(V[:5023], head_faces, (110, 150, 190))
-        # 躯干：复合模型直接画自己的静态段（与渲染同一个管子、同一套顶点）；
-        # 纯头模型才退回 `torso.obj` 覆盖层，并跟着颈根环走。
         n_static = 0 if scene.static is None else int(scene.static.num_verts)
         n_flame = int(V.shape[0]) - n_static
-        tube_faces = (faces[(faces >= n_flame).all(axis=1)]
-                      if n_static > 0 and faces.ndim == 2 else None)
-        if tube_faces is not None and tube_faces.size and torso != "off":
-            draw_mesh(V, tube_faces, (255, 170, 90), width=1, cull=False)
+        if n_static > 0 and faces.ndim == 2:
+            tube_faces = faces[(faces >= n_flame).all(axis=1)]
+            if tube_faces.size and torso != "off":
+                draw_mesh(V, tube_faces, (255, 170, 90), cull=False)
         elif n_static == 0 and torso != "off":
             torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
             if torso_path.is_file():
                 tv, tf = _load_obj_arrays(torso_path)
-                if torso != "static":
-                    meta_path = torso_path.with_name("torso_meta.json")
-                    driver = self._turn_driver()
-                    cur = turned_mesh if turned_mesh is not None else (
-                        None if driver is None
-                        else driver.mesh[fidx].to(self.device))
-                    if meta_path.is_file() and driver is not None and cur is not None:
-                        try:
-                            import json as _json
-                            from live3dgsavatar.tracking.pose_drive import _kabsch
-                            _m = _json.loads(meta_path.read_text())
-                            ring_idx = _m["neck_ring_indices"]
-                            base = int(_m["frame"])
-                            base_ring = driver.mesh[base][ring_idx].double()
-                            cur_ring = cur[ring_idx].double().cpu()
-                            Rb, tb = _kabsch(base_ring, cur_ring)
-                            tv = tv @ Rb.numpy().T + tb.numpy()
-                        except Exception:
-                            pass
-                draw_mesh(tv, tf, (255, 170, 90), width=1, cull=False)
+                draw_mesh(tv, tf, (255, 170, 90), cull=False)
+
         # PIL 默认字体没有中文字形，这里用 ASCII 标出旋转语义（body/head）
+        try:
+            from PIL import ImageFont
+            font = ImageFont.load_default(size=18)
+        except (TypeError, ImportError):
+            font = None
         scope = "body" if body else "head"
-        draw.text((8, 6), f"yaw {vy:+.0f}  pitch {vp:+.0f}  [{scope}]",
-                  fill=(220, 220, 220))
+        draw.text((10, 8), f"yaw {vy:+.0f}  pitch {vp:+.0f}  [{scope}]",
+                  fill=(225, 225, 230), font=font)
         import io
         buf = io.BytesIO()
         img.save(buf, format="PNG")

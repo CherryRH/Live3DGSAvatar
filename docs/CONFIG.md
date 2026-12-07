@@ -1,8 +1,5 @@
 # 配置
 
-> 2026-12-07 起 `growth` 为主线；`unified` 相关配置保留为冻结参考，
-> 不再作为默认入口。决策见 [`ROUTE_DECISION.md`](ROUTE_DECISION.md)。
-
 取值顺序：**命令行 > `configs/local.yaml` > 仓库配置 > 代码兜底**。
 `configs/local.yaml` 只放机器相关项（路径、SyncFix、设备、端口），不入库。
 
@@ -67,7 +64,8 @@ families:
 | `max_frames` | 只取前 N 帧 | 调试用；null=全部 |
 
 `train.pipeline.selection`：`ssim/lpips/perceptual_frames` 控制组合分。
-组合分 = `PSNR + ssim·SSIM + lpips·(1−LPIPS)`。
+组合分 = `PSNR + ssim·SSIM + lpips·(1−LPIPS)`；权重全 0 时退化为 PSNR。
+`perceptual_frames=0` 时验证不计算 SSIM/LPIPS（也跳过 LPIPS 模型加载）。
 
 `train.pipeline.geometry`：UV 邻域几何正则，默认关闭。base 配方启用：
 
@@ -86,10 +84,15 @@ unified 通过 `unified.mechanisms.geometry_reg=true` 复用此块，但 `rows` 
 静态段 O；它是几何先验实验，不替代精确静态冻结。
 
 `configs/torso.yaml` 的 `torso.fit` 是躯干形状拟合参数（帧数、轮廓取法、
-宽度/深度夹紧、环间平滑）；它只影响 `init_torso --fit` 生成的资产，不进入训练循环。
+宽度/深度夹紧、环间平滑）；默认关闭，只影响可选的 `init_torso --fit`，不进入训练循环。
 键：`enabled/frames/min_frames/min_pixels/band_px/smooth/mode/asymmetric/
 centerline/blend_rings/blend_shape_rings/min_scale/max_scale/depth_scale_min/
 depth_scale_max/max_offset_px`。
+
+`configs/torso.yaml` 的 `torso.use_template/use_profile/template` 决定躯干形状来源：
+默认用 `configs/torso_template.npz` 的旧 20 环轮廓按当前颈环 Kabsch 对齐；
+`torso_profile.yaml` 是纯参数化的椭圆后备。`drop/shoulder_at/depth_front/
+depth_back/transition_rings` 只在没有模板/profile 时生效。
 
 `configs/torso.yaml` 的 `torso.align` 是逐帧对齐实验：`enabled/reference_frame/
 min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`，
@@ -127,7 +130,7 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 | `mask/key_threshold/inpaint/max_head_black` | 抠图 |
 | `syncfix_batch/sharpen` | SyncFix 推理 |
 
-### unified（冻结参考）
+### unified
 
 初始头层取 `configs/models.yaml` 的 `unified.head`（avatar）；命令行 `--head-work` 可覆盖。
 
@@ -136,9 +139,9 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 | `torso_work` | 躯干 work；空=按当前 work 生成 `<work>_torso`；显式指定则使用成品 |
 | `torso_rings` | 保留躯干圈数；0=完整上半身（默认） |
 | `torso_tex` | 躯干 UV 边长；默认 256² |
-| `torso_fit` | 是否自动拟合每环形状（参数在 `configs/torso.yaml` 的 `torso.fit`）；默认 true |
+| `torso_fit` | 是否用多帧轮廓重新拟合顶部各环；默认 false（使用 `torso_template.npz`） |
 | `torso.weld` | 是否把躯干顶环焊到 FLAME 边界环；默认 false（见 `docs/ISSUES.md`） |
-| `torso.skin_band_rings` | 实验：顶部骨骼蒙皮带圈数；当前 0（颈部 LBS 在 `PoseDriver` 里，不靠焊带） |
+| `torso.skin_band_rings` | 顶部蒙皮带圈数；默认 4，顶部 4 环按权重跟随当帧 FLAME 颈环 |
 | `render_test --head-turn` | 渲染过程：头/颈按 neck LBS 转 0/30/60/90，躯干静止；不加时 showcase 仍是相机绕转（看 3D） |
 | `torso.transition_rings` | 造模板时颈环到水平管的过渡环数；默认 0，肩部不被收窄 |
 | `tex_size` | 合并后 UV 容量；默认 384（头 512² + 躯干 256²） |
@@ -163,15 +166,20 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 
 `iterations` 在配方顶层；`growth` 块只影响躯干出生：
 `ring_step_mm/ring_spacing_mm/ring_margin_mm/max_rings/birth_opacity/anchor_mm/
-alpha_weight/ref_frames`。
+alpha_weight/ref_frames`。训练固定读取 `datasets/<对象>/region_masks.npz`，
+缺失时入口报错。
 
 ## 4. 区域掩码与区域损失
 
-区域损失是实验路径：`train.py --regions` 或 `train_growth.sh` 会读
-`datasets/<对象>/region_masks.npz`。权重与接缝宽度使用代码默认
-（head/collar/torso = 1.0/0.8/0.6，band 20 px），没有单独的 YAML。
-当前主线 growth 读取区域掩码；unified 参考用 ownership，不读区域掩码；评测的区域指标只读
-`region_masks.npz`。
+`region_masks.npz` 由 `scripts/build_dataset.py` 在建数据集时自动生成
+（参数在 `configs/dataset.yaml` 的 `dataset.regions`），用于：
+
+- `growth` 训练的区域 L1（数据侧，按图像行）；
+- `unified` 不读它，区域归一化用渲染导出的 ownership；
+- 评测的区域指标只读它。
+
+权重与接缝宽度使用代码默认（head/collar/torso = 1.0/0.8/0.6，band 20 px），
+没有单独的 YAML。`train.py --regions` 仍可用于纯头层实验。
 
 ## 5. system.yaml / render.yaml
 

@@ -6,11 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from script_loader import load_script
-
-
 def _load():
-    return load_script("prepare_video.py")
+    from live3dgsavatar.data.build import video
+    return video
 
 
 def test_person_stats_finds_head_band() -> None:

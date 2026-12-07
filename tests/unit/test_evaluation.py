@@ -515,58 +515,6 @@ def test_parse_view_label_roundtrip() -> None:
         parse_view_label("nonsense")
 
 
-def test_summarize_rows_reports_relative_changes() -> None:
-    """比较脚本的汇总：缺口相对变化、锐度相对变化、拟合增量。"""
-    m = load_script("compare_defects.py")
-    rows = [
-        {"label": "a", "hole_base": 0.10, "hole_new": 0.08,
-         "sharp_base": 4.0, "sharp_new": 3.8, "psnr_base": 23.0, "psnr_new": 25.0},
-        {"label": "b", "hole_base": 0.02, "hole_new": 0.02,
-         "sharp_base": 5.0, "sharp_new": 5.0, "psnr_base": 24.0, "psnr_new": 26.0},
-    ]
-    s = m.summarize_rows(rows)
-    assert s["n"] == 2
-    assert s["hole_delta"] == pytest.approx(-0.01)
-    assert s["hole_rel"] == pytest.approx(-0.1667, abs=1e-3)
-    # 相对变化是"均值的比"：4.4/4.5-1 = -2.2%，不是逐视角相对变化的平均
-    assert s["sharp_rel"] == pytest.approx(-0.0222, abs=1e-3)
-    assert s["psnr_delta"] == pytest.approx(2.0)
-
-
-def test_summarize_rows_handles_empty() -> None:
-    m = load_script("compare_defects.py")
-    assert m.summarize_rows([]) == {}
-
-
-def test_erode_shrinks_by_radius() -> None:
-    """比较脚本的腐蚀：每轮收缩 1 px，且不能越界回绕。"""
-    m = load_script("compare_defects.py")
-
-    mask = np.zeros((10, 10), bool)
-    mask[2:9, 2:9] = True                     # 7×7
-    assert int(m._erode(mask, 1).sum()) == 25
-    assert int(m._erode(mask, 2).sum()) == 9
-    # 贴着边界的块：不能因为回绕而"连"到对面
-    corner = np.zeros((10, 10), bool)
-    corner[:2, :2] = True
-    assert int(m._erode(corner, 2).sum()) == 0
-
-
-def test_per_face_texels_matches_binding_scale() -> None:
-    """UV 面积预测的 texel 数应与真实量级一致（口径自检）。"""
-    m = load_script("analyze_uv_density.py")
-    import numpy as np
-
-    # 一个 UV 面积 0.5 的三角形 + 一个零面积三角形
-    uvs = np.array([[0, 0], [1, 0], [0, 1], [0.2, 0.2]], np.float64)
-    uv_faces = np.array([[0, 1, 2], [0, 3, 3]], np.int64)
-    counts = m.per_face_texels(uvs, uv_faces, tex_size=2)
-    assert counts[0] == pytest.approx(0.5 * 4)
-    assert counts[1] == 0.0
-    row = m.summarise(counts, 2)
-    assert row["zero_texel_faces"] == pytest.approx(0.5)
-
-
 def test_refine_weight_map_floor_and_foreground_only() -> None:
     """精修权重：前景内至少给 floor，前景外恒为 0。"""
     from live3dgsavatar.evaluation import refine_weight_map
@@ -616,24 +564,3 @@ def test_greedy_cover_respects_per_key_max() -> None:
     res = greedy_cover(cands, mass, budget=4, per_key_max=1)
     assert len(res.chosen) == 2
     assert {c.key for c in res.chosen} == {"frame0", "frame1"}
-
-
-def test_summarize_rows_tolerates_missing_psnr() -> None:
-    """没有精修图时 psnr 为 None，汇总不能崩。"""
-    from script_loader import load_script
-
-    m = load_script("compare_defects.py")
-    rows = [
-        {"hole_base": 0.10, "hole_new": 0.08, "sharp_base": 4.0,
-         "sharp_new": 3.9, "spike_base": 0.01, "spike_new": 0.009,
-         "outside_base": 0.2, "outside_new": 0.21,
-         "psnr_base": None, "psnr_new": None},
-        {"hole_base": 0.20, "hole_new": 0.19, "sharp_base": 4.5,
-         "sharp_new": 4.4, "spike_base": 0.02, "spike_new": 0.018,
-         "outside_base": 0.3, "outside_new": 0.3,
-         "psnr_base": None, "psnr_new": None},
-    ]
-    s = m.summarize_rows(rows)
-    assert s["n"] == 2
-    assert s["hole_delta"] == pytest.approx(-0.015)
-    assert "psnr_delta" not in s

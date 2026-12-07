@@ -135,5 +135,5 @@ def promote_run(*, out_dir: Path, report_path: Path, target: Path,
     for duplicate in (final_ply, best_ply):
         if duplicate.is_file():
             duplicate.unlink()
-    print(f"  评测：bash eval.sh --subject {subject} --work-name {name}")
+    print(f"  评测：python scripts/render_test.py --subject {subject} --work-name {name} --frame-mode heldout --frames -1")
     return target

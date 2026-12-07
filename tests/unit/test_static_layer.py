@@ -30,6 +30,19 @@ def test_static_layer_roundtrip(tmp_path) -> None:
     assert np.array_equal(layer.uv_faces, back.uv_faces)
 
 
+def test_rig_is_opt_in(tmp_path) -> None:
+    """`torso_rig.npz` 默认不启用：训练侧本来就不应用 rig。"""
+    layer = _layer(verts=6)
+    path = layer.save(tmp_path / STATIC_MESH_NAME)
+    np.savez(tmp_path / "torso_rig.npz",
+             names=np.array(["spine", "chest", "neck"]),
+             joints=np.zeros((3, 3), np.float32),
+             parents=np.array([-1, 0, 1]),
+             weights=np.tile(np.array([1.0, 0.0, 0.0], np.float32), (6, 1)))
+    assert StaticLayer.load(path).rig is None
+    assert StaticLayer.load(path, use_rig=True).rig is not None
+
+
 def test_static_layer_rejects_bad_faces() -> None:
     v = np.zeros((4, 3), np.float32)
     uvs = np.zeros((4, 2), np.float32)

@@ -1,12 +1,11 @@
-# 生长模型（growth，主线）
+# 生长模型（growth）
 
-`growth` 是当前分支的主线：从已收敛的纯头模型出发，用颈根环按图像补出
-肩/衣领自由高斯。`unified` 已冻结为 3D 参考（见
-[`ROUTE_DECISION.md`](ROUTE_DECISION.md)），不作为默认交付。
+`growth` 从已收敛的纯头模型出发，用颈根环按图像向下铺出肩/衣领自由高斯；
+一次渲染，头部保持冻结。
 
 ## 1. 与 unified 的差别
 
-| 环节 | unified（冻结参考） | growth（主线） |
+| 环节 | unified | growth |
 |---|---|---|
 | 头层 | `avatar` | 纯头模型（默认 `avatar`） |
 | 躯干 | 静态子网格 + UV 绑定 | 颈根环铺出的自由高斯 |
@@ -33,9 +32,12 @@
 bash train_growth.sh --subject <对象> --init-work avatar
 ```
 
+区域掩码缺失时训练会自动补全（`data/build/ensure.py`）。
+
 - 头部整块钉死（`ParamSnapshot`，不是只清梯度）；
 - 自由行每步拉回出生点半径内；
 - 形变基列清零；
+- 区域 L1 读 `datasets/<对象>/region_masks.npz`；
 - 新视角监督关闭（spill 的判据是 FLAME 表面，会把躯干判成溢出）；
 - 视角按整体旋转。
 
@@ -46,5 +48,4 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 躯干深度是椭圆外推，不是观测；
 - 接缝按参考姿态对齐，极端头姿仍有缝。
 
-当前版本只做 2.5D 前表面，不追求躯干 3D。若需要稳定的自由视角躯干，应先补
-身体先验与 head-rigid 头发，再评估是否重启 3D 路线，而不是回到静态躯干方案。
+当前实现只做 2.5D 前表面，不追求躯干 3D。

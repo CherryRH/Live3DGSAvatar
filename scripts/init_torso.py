@@ -75,13 +75,19 @@ def main(argv=None) -> int:
     cfg = load_config()
     cfg.set("subject", args.subject)
     data_dir = Path(resolve_data_dir(cfg))
-    asset_path = args.asset or (data_dir / "torso_asset.npz")
-    full = TorsoAsset.load(asset_path)
 
     # 拟合参数属于躯干资产，不属于训练管线；从 configs/torso.yaml 读。
     torso_cfg = yaml.safe_load(
         (REPO_ROOT / "configs" / "torso.yaml").read_text(encoding="utf-8"))
     cfg.set("torso", torso_cfg.get("torso", {}))
+    if args.asset is not None:
+        asset_path = args.asset
+    else:
+        from live3dgsavatar.data.torso_build import ensure_torso_asset
+        asset_path = ensure_torso_asset(data_dir, cfg, frame=args.frame,
+                                        force=True)
+        print(f"  躯干资产: {asset_path}（从配置程序化生成）")
+    full = TorsoAsset.load(asset_path)
     fit_settings = TorsoFitSettings.from_config(cfg)
     if args.fit_frames is not None:
         fit_settings = replace(fit_settings, frames=int(args.fit_frames))

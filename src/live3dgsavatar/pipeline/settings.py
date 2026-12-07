@@ -220,6 +220,8 @@ def _pick(args, name: str, cfg, key: str, default, cast):
 #: 是参数唯一来源；配方里的 `geometry` 整块直接覆盖 `train.pipeline.geometry`。
 _RECIPE_TO_CFG = {
     "family": "train.family",
+    "batch_size": "train.pipeline.batch_size",
+    "eval_every": "train.pipeline.eval_every",
     "unified": "train.pipeline.unified",
     "densify": "train.pipeline.densify.enabled",
     "densify_every": "train.pipeline.densify.every",

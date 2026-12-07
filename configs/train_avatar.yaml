@@ -1,5 +1,5 @@
 # avatar：surface mask 内的纯头模型；盘状初始化 + 低 lr + 修复图 + 可选加密。
-# 它是 unified 的默认头层，也是大角度补全的来源。
+# 它是 growth/unified 的默认头层，也是大角度补全的来源。
 recipe: avatar
 family: avatar
 model_config: configs/model.yaml

@@ -645,7 +645,7 @@ def main(argv=None) -> int:
                               threshold=args.key_threshold)
                 else:
                     subprocess.run([
-                        sys.executable, str(REPO_ROOT / "scripts" / "matte_birefnet.py"),
+                        sys.executable, "-m", "live3dgsavatar.commands.matte",
                         "--input", str(gdir / "fix"), "--out", str(gdir / "matte"),
                         "--force",
                     ], check=True)

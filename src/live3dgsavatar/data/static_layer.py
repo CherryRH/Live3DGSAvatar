@@ -286,7 +286,7 @@ class StaticLayer:
         return path
 
     @classmethod
-    def load(cls, path: Path | str) -> "StaticLayer":
+    def load(cls, path: Path | str, *, use_rig: bool = False) -> "StaticLayer":
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"找不到静态网格：{path}")
@@ -303,7 +303,7 @@ class StaticLayer:
             rig = None
             ring = None
             rig_path = path.with_name("torso_rig.npz")
-            if rig_path.is_file():
+            if use_rig and rig_path.is_file():
                 from .torso_rig import TorsoRig
                 rig = TorsoRig.load(rig_path)
             asset_path = path.with_name("torso_asset.npz")

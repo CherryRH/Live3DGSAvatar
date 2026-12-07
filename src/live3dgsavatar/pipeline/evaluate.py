@@ -58,18 +58,23 @@ def make_evaluator(
     def evaluate(source) -> dict[str, float]:
         total, n = 0.0, 0
         surf_psnr, surf_hole = 0.0, 0.0
-        perc_budget = int(sel_frames)
+        do_ssim = float(sel_ssim) > 0
+        do_lpips = float(sel_lpips) > 0
+        perc_budget = int(sel_frames) if (do_ssim or do_lpips) else 0
         perc_seen = 0
-        ssim_sum, lpips_sum, perc_n = 0.0, 0.0, 0
+        ssim_sum, lpips_sum, ssim_n, lpips_n = 0.0, 0.0, 0, 0
 
-        batches = list(source.iter_batches(max(1, batch_size)))
-        if eval_frames is not None and eval_frames > 0 and batches:
-            # 等间隔抽批：几何初始化每 100 步就验证一次，跑全量太贵
-            per_batch = max(1, int(batches[0].mesh.shape[0]))
-            want = max(1, int(eval_frames) // per_batch)
-            if want < len(batches):
-                step = max(1, len(batches) // want)
-                batches = batches[::step][:want]
+        # 逐批验证：`list()` 会把整个留出集（1000×512² RGBA）压进内存，
+        # 这是 unified 训练在 500 步验证时 OOM 的直接原因。
+        limit = int(eval_frames) if eval_frames and eval_frames > 0 else None
+        batches = source.iter_batches(max(1, batch_size), limit=limit)
+        if limit is not None:
+            # 数据源可能忽略 limit（测试替身/自定义源）；这里按批数再兜一层。
+            import itertools
+            import math
+
+            want = max(1, math.ceil(limit / max(1, batch_size)))
+            batches = itertools.islice(batches, want)
 
         for batch in batches:
             mesh = make_mesh(batch.mesh)
@@ -92,6 +97,7 @@ def make_evaluator(
             n += len(batch)
 
             if perc_seen < perc_budget:
+                # 权重为 0 的感知项不计算、也不加载模型（LPIPS 很贵）。
                 import numpy as np
                 img_np = (pred.clamp(0, 1).permute(0, 2, 3, 1).cpu().numpy()
                           * 255.0).astype(np.uint8)
@@ -101,12 +107,16 @@ def make_evaluator(
                 for j in range(int(img_np.shape[0])):
                     if perc_seen >= perc_budget:
                         break
-                    v = _ssim(img_np[j], tgt_np[j], msk_np[j])
-                    l = _lpips(img_np[j], tgt_np[j])
-                    if v is not None and l is not None:
-                        ssim_sum += float(v)
-                        lpips_sum += float(l)
-                        perc_n += 1
+                    if do_ssim:
+                        v = _ssim(img_np[j], tgt_np[j], msk_np[j])
+                        if v is not None:
+                            ssim_sum += float(v)
+                            ssim_n += 1
+                    if do_lpips:
+                        l = _lpips(img_np[j], tgt_np[j])
+                        if l is not None:
+                            lpips_sum += float(l)
+                            lpips_n += 1
                     perc_seen += 1
 
             if stage == "hard_surface":
@@ -121,13 +131,15 @@ def make_evaluator(
                     (out.alpha < HOLE_THRESHOLD)[surf].float().mean()) * len(batch)
 
         metrics: dict[str, float] = {"psnr": total / max(1, n)}
-        if perc_n:
-            metrics["ssim"] = ssim_sum / perc_n
-            metrics["lpips"] = lpips_sum / perc_n
-            # 选模型/早停用：PSNR + w_s·SSIM + w_l·(1−LPIPS)
-            metrics["score"] = (metrics["psnr"]
-                                + float(sel_ssim) * metrics["ssim"]
-                                + float(sel_lpips) * (1.0 - metrics["lpips"]))
+        score = metrics["psnr"]
+        if ssim_n:
+            metrics["ssim"] = ssim_sum / ssim_n
+            score += float(sel_ssim) * metrics["ssim"]
+        if lpips_n:
+            metrics["lpips"] = lpips_sum / lpips_n
+            score += float(sel_lpips) * (1.0 - metrics["lpips"])
+        # 选模型/早停用；权重全 0 时退化为 PSNR。
+        metrics["score"] = score
         if stage == "hard_surface":
             metrics["psnr_surface"] = surf_psnr / max(1, n)
             metrics["surface_hole"] = surf_hole / max(1, n)

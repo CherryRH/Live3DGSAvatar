@@ -1,5 +1,5 @@
-# 生长模型配方：纯头 + 从颈根环长出的自由躯干（实验路线）。
-# 主线和默认目标见 docs/MODELS.md；这里只放“出生”参数。
+# 生长模型配方：纯头 + 从颈根环长出的自由躯干。
+# 实现见 docs/GROWTH.md；这里只放出生参数。
 recipe: growth
 family: growth
 iterations: 3000

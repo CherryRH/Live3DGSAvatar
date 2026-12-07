@@ -379,7 +379,7 @@ class RegionMasks:
         if not path.is_file():
             raise FileNotFoundError(
                 f"找不到区域掩码：{path}\n"
-                "先生成：python scripts/make_region_masks.py --subject <对象>")
+                "重新运行 python scripts/build_dataset.py 生成")
         with np.load(path, allow_pickle=False) as d:
             missing = [k for k in ("rows", "valid") if k not in d.files]
             if missing:

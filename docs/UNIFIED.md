@@ -1,10 +1,7 @@
-> **状态（2026-12-07）：冻结参考。** 当前分支主线为 `growth`；本文件只用于
-> 3D 对照与复现，不再新增机制，也不作为默认入口。决策见
-> [`ROUTE_DECISION.md`](ROUTE_DECISION.md)。
-
 # 统一模型（unified）
 
-目标与阶段见 `docs/MODELS.md` §3–§4。本文件只写实现与使用方式，不记录实验结果。
+本文件只写实现与使用方式，不记录实验结果与路线。决策见
+[`ISSUES.md`](ISSUES.md)。
 
 ## 1. 拓扑
 
@@ -99,22 +96,25 @@ densify: true
 
 ## 4. 躯干
 
-躯干来自 `torso_asset.npz`，但不再直接使用通用模板：`train_unified.sh` 默认
-运行 `scripts/init_torso.py --fit`，先拟合一版人物躯干，再合并/续训。
+躯干不再依赖 `torso.obj` / `torso_asset.npz` 固定资产：`train_unified.sh`
+启动时运行 `scripts/build_torso.py`，从数据集正脸帧与 `configs/torso.yaml`
+程序化生成 `datasets/<对象>/torso_asset.npz`（默认 20 环、不拟合），再由
+`init_torso.py` 初始化躯干层并合并/续训。
 
-- **拟合**：`data/torso_fit.py` 用多帧前景 ∩ 躯干区域，逐环估计左右半宽；
-  前后深度沿用模板截面、按拟合宽度缩放，中心线固定在模板中心。参数在
-  `configs/torso.yaml` 的 `torso.fit`，每环结果写进资产 meta 和 work 里的
-  `torso_fit.json`。左右半宽可分别拟合（`asymmetric`），环间用 PCHIP 曲线平滑。
-  后背深度必须取“中心到最靠后顶点”的正距离；旧实现误用 `min()`，会把整根
-  管子压成没有后表面的薄片；
-- **高度与衔接**：默认 `torso_rings: 0`，保留资产完整上半身（20 环），不按画面裁；
-  颈环到水平管用 `blend_rings` 平滑过渡 y，`blend_shape_rings` 控制 x/z 进入拟合
+- **生成**：`data/torso_build.py` 取 FLAME 颈环，按 `shoulder_at / drop` 向下
+  挤出水平环；环数、肩宽、前后深度都在 `configs/torso.yaml`。ring 0 与 FLAME
+  颈环逐点重合（不共享顶点，`weld=false`），参考帧由数据集正脸帧确定；
+- **形状先验**：默认读取 `configs/torso_template.npz`（以往拟合好的 20 环轮廓），
+  用当前帧 FLAME 颈环做 Kabsch 刚体对齐后生成，逐点复现旧网格的肩/胸/领口形状；
+  `configs/torso_profile.yaml` 提供纯参数化的椭圆轮廓作为后备。`init_torso --fit`
+  仍可用多帧前景重新拟合，但默认关闭（profile 已含拟合形状）；
+- **高度与衔接**：默认保留配置的全部 20 环（`torso_rings: 0`），覆盖肩/胸；
+  颈环到水平管用 `blend_rings` 平滑过渡 y，`blend_shape_rings` 控制 x/z 进入
   截面的速度，避免肩部硬折点；
-  下方不可见的环仍保留，避免轻微晃动/俯仰时露出底面；具体高斯覆盖区域以后
-  再做自适应，不先改环数；
 - **采样**：`torso_tex: 256`（256²），`tex_size: 384` 给“头 512² + 躯干 256²”
   留合并容量；容量不够时再考虑加密/局部 UV densify；
+- **蒙皮带**：`torso.skin_band_rings=4`，顶部 4 环按权重跟随当帧 FLAME 颈环
+  （训练、验证、渲染同源）；下方躯干保持静止。`torso.weld=false` 时不共享顶点；
 - **焊接默认关**：`torso.weld=false`，`merge_avatar_layers.py` 只在资产显式
   声明时把顶环焊到 FLAME 顶点。FLAME 的 30 点边界环是胸口/肩线切口，不是衬衫
   领口；焊上会让顶环跟着头动、盖住头层学到的领口/V 形（见 `docs/ISSUES.md`）。
@@ -141,16 +141,15 @@ densify: true
 精确冻结只解决“漂移”，不解决“覆盖”：固定几何上的高斯密度/尺度由初始化和
 `tex_size` 决定；若仍有漏光/条纹，先补采样或做受控的 O 加密，而不是重新放开几何。
 
-领口归属见 `docs/MODELS.md` §5。头层若包含布料高斯，合并后会出现“头层领口跟头走、
+领口归属见 `docs/MODELS.md` §4。头层若包含布料高斯，合并后会出现“头层领口跟头走、
 静态躯干领口不动”的冲突；这是当前阶段要解决的质量问题，不是颈部裂缝。
 
-### 4.3 SMPL-X 躯干（已放弃）
+### 4.3 SMPL-X 躯干（未接入）
 
 SMPL-X 的躯干曾作为后备（pelvis/spine/chest/neck 权重、rest template 截面）。
-该路线已放弃：SMPL-X 与 FLAME 的网格规格/关节数不同（SMPL-X 10475 顶点、
-55 关节；本项目 FLAME 5023 顶点 + 60 牙齿、5 关节），无法直接衔接；相关脚本、
-`data/smplx` 和依赖都已移除。后续只在 FLAME 扩展骨架上做焊接/蒙皮，
-见 `docs/ISSUES.md`。
+SMPL-X 与 FLAME 的网格规格/关节数不同（SMPL-X 10475 顶点、55 关节；本项目
+FLAME 5023 顶点 + 60 牙齿、5 关节），无法直接衔接；相关脚本、`data/smplx`
+和依赖都已移除。替代方案在 FLAME 扩展骨架上做焊接/蒙皮。
 
 ## 5. 头发（预留）
 
@@ -168,25 +167,7 @@ hair:
 2. 独立的容量/初始化，不能占用 FLAME 的 UV texel；
 3. 头姿之外的新视角监督或修复图监督（否则轮廓外没有观测）。
 
-## 6. E0 诊断
-
-不训练，只测当前 unified 的 H/O 归属：
-
-```bash
-python scripts/eval_unified_e0.py --subject user1 --work unified_avatar6 --frames 100
-```
-
-输出 `output/diag/e0/<work>/e0.json`：
-
-- `psnr_full_S` / `psnr_full_O`：完整模型在 surface 内/外的质量；
-- `psnr_H_S` / `psnr_O_O`：H-only 在 S、O-only 在 O 的质量；
-- `alpha_H_out` / `alpha_O_in`：越界 alpha；
-- `solid_H_out` / `solid_O_in`：越界实心比例；
-- `overlap`：H/O alpha 重叠。
-
-这些指标用于判断 H/O 是否真的互补；不进入训练损失。
-
-## 7. 参数与入口
+## 6. 参数与入口
 
 - 家族定义：`configs/models.yaml`（mask、拓扑、扩展）；
 - 统一模型配方：`configs/train_unified.yaml`（躯干来源、步数、加密、策略）；

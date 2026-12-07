@@ -1,45 +1,44 @@
 # 模型家族与任务边界
 
-本文件定义“训练什么”，不记录实验数值。具体参数见 `docs/CONFIG.md`，入口命令见
-`docs/TRAINING.md`。
+本文件定义“训练什么”，不记录实验数值与路线。参数见 [`CONFIG.md`](CONFIG.md)，
+入口见 [`TRAINING.md`](TRAINING.md)。
 
 ## 1. 家族
 
 | 家族 | 拓扑 | mask | 初始权重 | 扩展 | 入口 |
 |---|---|---|---|---|---|
-| `rgb` | 纯 FLAME 头 | full（全图前景） | UV 从零 | 无 | `train_rgb.sh` |
-| `base` | 纯 FLAME 头 | surface（FLAME 支撑面 + 外扩） | UV 从零 | 无 | `train_base.sh` |
+| `rgb` | 纯 FLAME 头 | full | UV 从零 | 无 | `train_rgb.sh` |
+| `base` | 纯 FLAME 头 | surface | UV 从零 | 无 | `train_base.sh` |
 | `avatar` | 纯 FLAME 头 | surface | UV 从零 + 修复图 | 无 | `train_avatar.sh` |
-| `unified` | FLAME 头 + 静态躯干 | full | `avatar` 头 + 躯干初始化 | torso；hair 预留 | `train_unified.sh`（冻结参考） |
-| `growth` | 纯 FLAME 头 + 自由肩壳 | full | 纯头模型 + 颈根环出生 | torso（free，2.5D） | `train_growth.sh`（主线） |
+| `unified` | FLAME 头 + 静态躯干 | full | `avatar` 头 + 躯干初始化 | torso；hair 预留 | `train_unified.sh` |
+| `growth` | 纯 FLAME 头 + 自由肩壳 | full | 纯头模型 + 颈根环出生 | torso（free） | `train_growth.sh` |
 
 家族定义在 `configs/models.yaml`，是拓扑、默认 mask 与扩展能力的唯一来源。
-`rgb` 是刻意保留的最简全图对照。2026-12-07 起 `growth` 为主线，`unified` 冻结为
-3D 参考，见 [`ROUTE_DECISION.md`](ROUTE_DECISION.md)。
+`rgb` 是最简全图对照，不参与躯干扩展。
 
 ## 2. 三个语义类
 
 | 部分 | 跟头姿 | 跟表情 | 当前承载 |
 |---|---|---|---|
 | 头/脸皮肤 | 是 | 是 | FLAME 绑定 + 约简 blendshape |
-| 大体积头发 | 是（刚性） | **否** | **尚未实现**；需要 head-rigid 绑定 |
-| 躯干/肩/衣服 | 否 | 否 | `growth` 自由肩壳（主线）；`unified` 静态段（参考） |
+| 大体积头发 | 是（刚性） | 否 | 尚未实现；需要 head-rigid 绑定 |
+| 躯干/肩/衣服 | 否 | 否 | `growth` 自由肩壳；`unified` 静态段 |
 
 “跟头姿但不跟表情”是头发与皮肤的关键区别。现有绑定只有两种：
 
 - FLAME 绑定：跟头姿，也被表情基驱动；
 - `detached`：世界坐标，完全不动，不跟头。
 
-因此不能用现有两种绑定冒充头发。unified 的 `hair` 块目前只是接口声明，
-`enabled=true` 会被明确拒绝，直到 head-rigid 绑定实现。
+因此不能用现有两种绑定冒充头发。`unified` 的 `hair` 块目前只是接口声明，
+`enabled=true` 会被拒绝，直到 head-rigid 绑定实现。
 
-## 3. 统一模型是什么（冻结参考）
+## 3. 统一模型
 
 `unified` 是**一个高斯集、一套复合拓扑、一次渲染**：
 
-- 头段绑 FLAME，继续由 `avatar` 的权重初始化；
+- 头段绑 FLAME，由 `avatar` 的权重初始化；
 - 躯干段绑静态子网格，形变基清零，默认几何精确冻结（每步写回快照）；
-- 归属按绑定段划分（头 / 静态段），只影响损失归一化与配额，不禁止高斯画哪里；
+- 归属按绑定段划分（头 / 静态段），只影响损失归一化与配额，不限制高斯绘制位置；
 - 视角语义是整体旋转；躯干不随头姿变化。
 
 它不是：
@@ -48,30 +47,12 @@
 - 不是“把 surface 头模型直接放大到全图”；躯干必须来自单独的初始化；
 - 不是语义分割模型；领口归属仍需要 garment/region 信息，不能只靠 FLAME 面表。
 
-## 4. 当前阶段目标
-
-**阶段 A：稳定头 + 2.5D 肩壳（growth）**
-
-- 头层用 `avatar`，冻结后保持 surface 内的头部质量；
-- 肩/衣领用自由高斯补出，作为 2.5D 壳，不追求躯干 3D；
-- 全图前景评测（`mask=full`），同时看头区与肩部；
-- 通过条件（定性）：头区不退化；2D 帧肩部完整；侧视不明显空洞；
-  肩部在 3D 绕转中不产生大片拉伸。
-
-静态躯干 + 颈环 rig 的 unified 作为 3D 参考保留，不再作为默认阶段目标。
-
-**阶段 B：头发（后续）**
-
-- 新增 head-rigid 头发层：跟头姿、零表情基、允许在 FLAME 轮廓外；
-- 需要新的容量、初始化与监督（修复图/新视角），不能靠当前 `unified` 的头段扩容；
-- 在阶段 A 的肩部稳定之前不启动，避免同时改两个变量。
-
-## 5. 领口归属
+## 4. 领口归属
 
 `surface` 是几何范围，不是“皮肤/衣服”的语义边界。`avatar` 的 surface 头层里
-会包含少量领口/上胸；growth 的自由肩壳也会覆盖领口。如果原样叠加，头一转，
+会包含少量领口/上胸；`growth` 的自由肩壳也会覆盖领口。原样叠加时，头一转，
 头层领口会跟着走，自由肩壳领口不动，表现为分层/白边。
 
-阶段 A 的处理原则：**领口优先归肩壳**。需要时用 garment/region 信息裁掉头层里
-的布料高斯，或重新训练一段只含皮肤/颈的头层；颈部皮肤的裂缝可以单独处理，
-不与领口漂移混为一谈。
+处理原则：**领口优先归肩壳**。需要时用 garment/region 信息裁掉头层里的布料
+高斯，或重新训练只含皮肤/颈的头层；颈部皮肤的裂缝单独处理，不与领口漂移混为
+一谈。

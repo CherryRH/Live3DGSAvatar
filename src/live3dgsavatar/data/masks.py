@@ -11,7 +11,7 @@
   `models/<对象>/<版本>/mask.json`；评估脚本读同一个文件，不再猜。
 - `FrameMasks`：`datasets/<对象>/surface_masks.npz` 的按帧访问（外扩在读取时做，
   所以一份未膨胀的 mask 能配任意 `dilate`，不用为每个半径存一份）。
-- `build_surface_masks`：生成入口（`scripts/make_masks.py` / 训练前自动补齐）。
+- `build_surface_masks`：生成入口（建数据集时自动补齐 / 训练前 ensure）。
 
 数据侧约定（`datasets/<对象>/`）：
 

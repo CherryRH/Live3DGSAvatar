@@ -117,24 +117,23 @@ def main(argv=None) -> int:
         spec = MaskSpec(kind=args.mask, dilate=spec.dilate)
     if args.mask_dilate is not None:
         spec = MaskSpec(kind=spec.kind, dilate=int(args.mask_dilate))
-    masker = FrameMasks.open(data_dir, spec)
+    masker = FrameMasks.ensure(data_dir, spec)
     if spec.enabled and masker is None:
         raise SystemExit(
-            f"[error] mask=surface 但缺少 {data_dir / 'surface_masks.npz'}；"
-            f"先跑 python scripts/make_masks.py --data-dir {data_dir}")
+            f"[error] mask=surface 但缺少 {data_dir / 'surface_masks.npz'}")
     print(f"  mask    : {spec.describe()}")
 
-    # 区域掩码是可选的：只有带肩数据才生成（make_region_masks）。没有就只报
-    # 整体/分区为空的版本，不要让整次评测失败。
+    # 区域掩码缺失时自动补全；失败只降级，不影响整体指标。
     region_path = (Path(args.region_masks).expanduser() if args.region_masks
                    else data_dir / "region_masks.npz")
     masks = None
+    if not region_path.is_file():
+        from live3dgsavatar.data.build.ensure import ensure_dataset_assets
+        ensure_dataset_assets(data_dir, surface=False, cache=False)
     if region_path.is_file():
         masks = RegionMasks.load(region_path)
     else:
-        print(f"  [warn] 没有 {region_path.name}，只报整体指标"
-              f"（带肩数据可先跑 python scripts/make_region_masks.py --subject "
-              f"{args.subject}）")
+        print(f"  [warn] 没有 {region_path.name}，只报整体指标")
     images: dict[int, np.ndarray] = {}
     gt: dict[int, tuple] = {}
     for start in range(0, len(ids), args.batch_size):

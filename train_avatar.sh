@@ -207,12 +207,6 @@ if (( ! NO_REPAIRS && ! PLAN )); then
   [[ -d "$REPAIRS" ]] || die "修复图生成失败：$REPAIRS"
 fi
 
-# ---- 依赖：surface_masks.npz（缺失时自动缓存）----
-if (( ! NO_REPAIRS && ! PLAN )) && [[ ! -f "$DATA/surface_masks.npz" ]]; then
-  info "缺少 surface_masks.npz，自动生成（训练混合修复帧需要）"
-  run "${PY_RUN[@]}" scripts/cache_surface_masks.py --data-dir "$DATA"
-fi
-
 # ---- 初始化：默认从 UV 新建；--init-work 则从已有纯头模型续训 ----
 INIT_DIR="tmp/${SUBJECT}_${NAME}_init"
 UNIFIED="tmp/${SUBJECT}_${NAME}_unified.ply"
@@ -268,5 +262,5 @@ run "${PY_RUN[@]}" scripts/train.py \
   "${DENSIFY_ARGS[@]}" "${FORCE_FLAG[@]}" "${EXTRA[@]}"
 
 info "完成：$MODELS/$NAME"
-(( RUN_EVAL )) && bash eval.sh --subject "$SUBJECT" --work-name "$NAME"
-info "评测：bash eval.sh --subject $SUBJECT --work-name $NAME"
+(( RUN_EVAL )) && "${PY_RUN[@]}" scripts/render_test.py --no-lpips --subject "$SUBJECT" --work-name "$NAME" --frame-mode heldout --frames -1
+info "评测：python scripts/render_test.py --subject $SUBJECT --work-name $NAME"

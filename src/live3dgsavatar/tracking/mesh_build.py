@@ -28,7 +28,7 @@ LBS 走（上牙绑 neck、下牙绑 jaw，权重为 1）。RDF 只给**已摆�
 
 **误差来源**：模板与 RDF 的 identity 不同（模板差异约 6.6e-3），
 以及嘴唇皮肤本身是软混合。因此实现里提供了与真值对比的验证入口
-（`scripts/calibrate_rdf.py` 会报告牙齿误差）。
+（校准工具见 `tmp/legacy/calibrate_rdf.py`，不入库）。
 """
 
 from __future__ import annotations

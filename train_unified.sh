@@ -21,9 +21,7 @@
 set -euo pipefail
 
 cat >&2 <<'EOF'
-[deprecated] unified 已冻结为 3D 参考，不再作为主线交付。
-            当前主线：bash train_growth.sh --subject <对象> --init-work avatar
-            决策：docs/ROUTE_DECISION.md
+[note] unified 为参考实现，决策见 docs/ISSUES.md。
 EOF
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
@@ -74,6 +72,12 @@ info() { echo "[unified] $*"; }
   echo "        先训练它：bash train_${HEAD_WORK}.sh --subject $SUBJECT" >&2
   exit 2
 }
+# 躯干资产：从 datasets + configs/torso.yaml 程序化生成（不依赖固定资产）
+if (( ! TORSO_EXPLICIT )); then
+  info "生成躯干资产：datasets/$SUBJECT/torso_asset.npz（configs/torso.yaml）"
+  "${PY_RUN[@]}" scripts/build_torso.py --subject "$SUBJECT"
+fi
+
 # 躯干初始化：默认 work 由配方参数确定性生成（覆盖同名生成物）；
 # 显式 --torso-work 视为用户提供的成品，缺失时直接报错。
 if (( TORSO_EXPLICIT )); then
@@ -132,8 +136,8 @@ TRAIN_ARGS=(--subject "$SUBJECT" --work-name "$WORK" --recipe unified
 
 info "完成：models/$SUBJECT/$WORK"
 info "评测：python scripts/eval_work.py --subject $SUBJECT --work $WORK"
-info "      bash eval.sh --subject $SUBJECT --work-name $WORK   # ±45° 整体旋转与 showcase"
+info "      python scripts/render_test.py --subject $SUBJECT --work-name $WORK --frame-mode heldout --frames -1"
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
-  "${PY_RUN[@]}" scripts/eval_work.py --subject "$SUBJECT" --work "$WORK"
+  "${PY_RUN[@]}" scripts/eval_work.py --subject "$SUBJECT" --work "$WORK" --lpips-frames 0
 fi

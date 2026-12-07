@@ -2,7 +2,7 @@
 
 为什么单独一个模块
 ------------------
-躯干模板是 `scripts/build_torso.py` 从 FLAME 颈环挤出的一根管（30 边 × 20 圈），
+躯干模板由 `data/torso_build.py` 从 FLAME 颈环程序化挤出一根管（30 边 × N 圈），
 OBJ 里**没有 UV**，而高斯绑定（`build_binding`）是按 UV 光栅化分配 texel 的。
 把"三角化 + 圆柱参数化"放在这里，训练入口只拿 `Mesh`，不再各自造一套。
 
@@ -163,8 +163,7 @@ class TorsoAsset:
         if not path.is_file():
             raise FileNotFoundError(
                 f"找不到躯干模板资产：{path}\n"
-                "先生成：python scripts/build_torso.py --subject <对象>"
-                "，再运行 scripts/prepare_torso_asset.py")
+                "先生成：python scripts/build_torso.py --subject <对象>")
         with np.load(path, allow_pickle=False) as d:
             info = json.loads(str(d["meta"])) if "meta" in d.files else {}
             return cls(verts=d["verts"], faces=d["faces"], uvs=d["uvs"],

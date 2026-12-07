@@ -22,7 +22,8 @@ SCRIPT = REPO_ROOT / "scripts" / "train.py"
 
 
 def _load():
-    return load_script(SCRIPT.name)
+    from live3dgsavatar import pipeline
+    return pipeline
 
 
 def _write(path: Path, text: str = "model:\n  tex_size: 128\n") -> Path:
@@ -179,11 +180,11 @@ def test_promote_without_report_is_allowed(tmp_path) -> None:
 def test_build_dataset_new_dataset_from_baked_source(tmp_path) -> None:
     """已烘焙的来源 → 数据集（images/ + render_inputs.npz）。
 
-    这是 `build_dataset.sh` 的后半段：前端只负责拿到跟踪结果，整理交给这里。
+    这是 `scripts/build_dataset.py` 的后半段：前端只负责拿到跟踪结果，整理交给这里。
     """
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     n, v = 3, 6
@@ -211,7 +212,7 @@ def test_build_dataset_new_dataset_from_baked_source(tmp_path) -> None:
 
 
 def test_build_dataset_refuses_to_overwrite(tmp_path) -> None:
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     out = tmp_path / "ds"
     out.mkdir()
     (out / "render_inputs.npz").write_bytes(b"x")
@@ -224,7 +225,7 @@ def test_build_dataset_requires_images_for_every_frame(tmp_path) -> None:
     """图像与跟踪结果必须一一对应：缺一张就报错，不能悄悄跳过。"""
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     np.savez(src / "render_inputs.npz",
@@ -242,7 +243,7 @@ def test_build_dataset_renames_images_to_five_digits(tmp_path) -> None:
     """构建出的数据集图像一律 `00000.png …`，与 npz 行序一致。"""
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     n = 2

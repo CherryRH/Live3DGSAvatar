@@ -286,7 +286,7 @@ class _FakeSource:
             mask=torch.ones(n, 1, s, s, dtype=torch.bool),
         )
 
-    def iter_batches(self, batch_size: int, shuffle: bool = False):
+    def iter_batches(self, batch_size: int, shuffle: bool = False, limit: int | None = None):
         yield self.random_batch(batch_size)
 
     def __len__(self) -> int:
@@ -811,9 +811,7 @@ def test_angle_weights_favours_large_yaw() -> None:
 
 
 def test_train_cli_exposes_warm_start_and_novel_view() -> None:
-    from script_loader import load_script
-
-    m = load_script("train.py")
+    from live3dgsavatar.commands import train as m
     a = m.parse_args(["--subject", "a", "--work-name", "b"])
     assert a.init_ply is None
     assert a.lr_scale == 1.0

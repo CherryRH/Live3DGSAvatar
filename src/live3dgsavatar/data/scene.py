@@ -182,7 +182,7 @@ def load_scene(
         raise FileNotFoundError(
             f"数据集格式无法识别：{data_dir}\n"
             f"需要 {MANIFEST_NAME}（自包含清单），或 checkpoint/（每帧 3DMM 参数）。\n"
-            "数据集格式见 configs/ 与 build_dataset.sh。")
+            "数据集格式见 configs/ 与 scripts/build_dataset.py。")
     if static_mesh is None:
         # 配置指向的模型 work 若带静态子网格（合并模型），默认就用它 ——
         # 这样"载入合并模型"在任何入口（渲染测试 / GUI / 评测）都自动拿到

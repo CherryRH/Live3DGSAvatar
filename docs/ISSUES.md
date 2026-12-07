@@ -1,42 +1,94 @@
-# 开发决策日志
+# 决策与历史
 
-只记录**当前仍然生效**的决策与踩坑结论，不记录实验数值、一次性命令或已废弃路线。
-实现细节见对应文档；参数见 `docs/CONFIG.md`。
+本文件记录当前仍生效的决策、历史结论与环境坑。实现细节见对应文档，参数见
+[`CONFIG.md`](CONFIG.md)。
+
+## 1. 路线决策（2026-12-07）
+
+**背景**：`unified` 将 FLAME 头与静态躯干合并为复合拓扑，一次渲染完成。
+3D 稳定性成立（躯干不随头漂移、单次深度排序、头部质量保持），问题集中在颈部
+与领口：头层领口随头运动，躯干领口静止，交界处无法仅靠绑定段归属与静态几何
+同时满足形变、材质与遮挡。`growth` 从纯头模型出发，用自由高斯补肩/衣领，在
+2D 帧上更易控制，也更容易保证头部不退步。
+
+**架构问题**：
+
+- 一套参数承担两种运动语义：头段需要 FLAME 形变与表情驱动，躯干段需要静止；
+  共享权重投影 MLP 与基参数，只能靠冻结/清零维持分离。
+- 绑定段归属不等于语义归属：领口、上胸、衣襟横跨 FLAME 面与躯干面，`face_id`
+  无法回答“皮肤还是布料”。
+- 静态躯干与身体运动不一致：躯干固定在参考帧，人物晃动/肩部运动不会被跟随。
+- 训练域与评测域分裂：训练只在 surface 外优化，验证/报告却用全图前景。
+
+**工程问题**：
+
+- 复合拓扑带来资产耦合：静态网格、面表偏移、`face_id` 偏移、UV 容量、
+  `static_mesh.npz` 与 `torso_*` sidecar 必须始终一致。
+- 同类机制过多：焊接、蒙皮带、逐帧 pose、颈环 rig、neck LBS、head turn、
+  camera orbit 并存，组合后调试成本高。
+- 环序/起点不唯一：躯干环与 FLAME 颈环的逐点对应一旦出现圆周偏移，Kabsch
+  会解出大幅旋转，且不会在 loss 中明显暴露。
+- 训练/渲染/验证三条路径对躯干几何的取法不同，一处改动需要同时验证。
+
+**决策**：不清除 `unified` 代码，取消其默认地位；近期以 `growth` 的方向继续
+投入。`unified` 保留为 3D 对照与复现，不新增机制。
+
+| 对象 | 处理 | 说明 |
+|---|---|---|
+| `src/live3dgsavatar/unified/` | 保留 | 3D 对照与复现；不再加机制 |
+| `scripts/train_unified.py`、`train_unified.sh` | 保留 | 标记为参考，不作为默认入口 |
+| `configs/train_unified.yaml`、`configs/models.yaml` 的 `unified` | 保留 | 避免破坏旧模型复现 |
+| `src/live3dgsavatar/growth/` | 保留 | 继续做肩部初始化、覆盖与正则 |
+| `data/static_layer.py`、`torso_asset.py`、`torso_fit.py`、`torso_rig.py` | 保留 | 3D 身体先验仍会用到 |
+| `docs/UNIFIED.md` | 保留 | 复合拓扑实现说明 |
+| `docs/GROWTH.md` | 保留 | 自由高斯实现与能力边界 |
+| README / TRAINING / MODELS / ARCHITECTURE | 同步 | 只描述实现，不写路线 |
+
+**重启 3D 的条件**：满足其一再评估——产品需要自由视角或明显侧视的躯干；
+有可用的身体姿态/肩胸先验；头发 head-rigid 绑定已实现；有多视角或修复监督
+能约束领口/肩部的 3D。
+
+**后续**（2026-12-07）：`growth` 的下一步是肩部初始化、覆盖与正则；
+`unified` 的颈部衔接与评测口径只归档，不再加机制。
+
+## 2. 当前决策
 
 | 主题 | 决策 | 原因 |
 |---|---|---|
-| 当前路线 | 2026-12-07 起 `growth` 为主线；`unified` 冻结为 3D 参考，不进入默认交付 | unified 的颈/领口与静态躯干难以在当前数据下解决；growth 的 2.5D 肩壳更适合近期目标。见 `docs/ROUTE_DECISION.md` |
-| 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干（参考）；`growth` 是头 + 自由肩壳（主线） | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
-| 头层来源 | `unified` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
-| `train_avatar.sh --repair-work/--base` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始；unified 的头层用 `--head-work` |
+| 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
+| 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
+| `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |
 | mask | `rgb=full`，`base/avatar=surface`，`unified/growth=full` | 纯头只对 FLAME 支撑面负责；有躯干就必须看衣服 |
 | mask 记录 | 每个模型目录写 `mask.json`；评测优先读它 | 防止训练用 full、评测默认 surface 的隐性错配 |
 | 统一模型归属 | 按绑定段（FLAME / 静态段）划分，渲染导出只做损失归一化 | 归属不是语义分割；不禁止高斯画任何像素 |
 | 躯干 | 静态、无形变、默认冻结几何 | 躯干的物理语义是不随头/表情变化 |
-| 躯干形状 | `init_torso --fit` 自动用多帧轮廓拟合每环左右半宽；完整 20 环，不按画面裁 | 通用单帧管与人物不匹配；固定高度防止轻微晃动露底，覆盖问题以后再自适应 |
-| 躯干拟合深度 | 前后深度沿用模板并按拟合宽度缩放；中心线固定为模板中心，不随画面后移；后背深度取“中心到最靠后顶点”的正距离 | 旧实现用 `min()` 算后背深度并夹到 0.1 mm，整根管子没有后表面，侧视是一张纸；中心线后移 10 cm 同样来自坏模板 |
-| 躯干焊接 | **默认不焊**（`torso.weld=false`）。`merge_avatar_layers.py` 只在资产显式声明时焊接 | FLAME 的 30 点边界环是胸口/肩线的切口，不是衬衫领口；焊上后躯干顶环跟着头动，盖住头层已经学好的领口/V 形，颈/领区域 PSNR 反而下降 |
-| 颈部转向 | 纯头 rgb/base/avatar：`PoseDriver(neck_skin=False)`，RDF 一致的整头刚体转；unified：**渲染过程**（训练 novel view / `--head-turn`）用 `neck_skin=True` 的 FLAME neck LBS（bone1 转、root 固定、jaw/eyes 只继承），实现头/躯干相对运动且颈不断裂；GUI/showcase 的 yaw/pitch 仍是**相机绕模型转**（BODY），只为看 3D 质量 | 整头绕 root 是旧 A，颈中段没有扭转；只转 bone1 但把 jaw/eyes 局部也设成 R 会把下巴撕开。B 与 `FlameModel.forward(neck=R)` 平均差 ~0.5 mm（仅缺 posedirs），颈根 3°、颈上 44° 连续渐变 |
-| 领口 | 领口和 FLAME 胸口裙面仍归头层；躯干从切口往下延伸，顶环保持参考帧世界坐标 | 头层已经能从 GT 学到衬衫领口；让躯干顶环去抢这块会同时破坏颜色和跟随关系 |
-| 躯干拓扑 | 颈环 y 倾斜按 `blend_rings` 过渡到水平环；x/z 用 `blend_shape_rings` 快速进入拟合截面 | 旧管沿用颈环倾斜，肩部有硬折点；x/z 渐变过慢会把肩部收窄、造成漏光 |
-| 躯干中心线 | 默认沿用模板中心线（`centerline=template`）；`vertical` 只用于实验 | 强制所有环回到颈环 z 会让管子前移、遮挡胸/颈；倾斜判断不能只看 z |
-| 躯干采样 | 默认 256²，合并容量 `tex_size=384`；不够再加密/局部 UV densify | 与头层容量解耦前先给足采样，不引入自由几何 |
-| 躯干产物 | `<work>_torso` 保存拟合资产；`<work>_init`/最终 work 保存 `static_mesh`、`torso_asset`、`torso_fit` | 渲染只读 `static_mesh`，资产生成可复现 |
-| 静态段冻结 | 用 `ParamSnapshot` 每步写回，不能只清梯度；densify 改行数后重建快照 | Adam 的一步已改参数，动量还会继续推；只清梯度会漂 |
-| O 几何正则 | `geometry_reg` 是实验开关，默认关；开启时只对 O 做 UV 邻域正则 | 能压住极端尺度，但不保证偏移不漂，不能替代精确冻结 |
-| O 单独监督 | `torso_loss` 是实验开关，默认关；O-only 渲一张图再加 L1/SSIM | 单独监督会改变光度项平衡；覆盖/初始化不对时收益不稳定 |
-| 精确冻结后 | 覆盖由初始化和高斯密度决定；先补初始化或做受控的 O 加密，不重新放开几何 | 固定几何后稀疏管子会出现漏光/条纹 |
-| 躯干对齐 | 逐帧平移实验，默认关；首版从 mask 中心估计，收益不稳定 | 躯干 mask 含手臂/领口，平移会带进头部遮挡；需要更可靠的运动源 |
-| 躯干重做 | 竖直管 + 每环轮廓拟合；颈环焊接保留为实验开关，不作为默认 | 旧管从颈环复制倾斜且深度塌陷；焊接让顶环跟头动、抢头层领口。SMPL-X 仍是无姿态模型时的后备 |
-| SMPL-X | **路线已放弃**：相关脚本、`data/smplx` 与依赖已移除 | SMPL-X 是 10475 顶点/55 关节的独立网格规格，与本项目 FLAME（5023+60 牙齿、5 关节）拓扑不同，无法直接焊接/蒙皮；改在 FLAME 扩展骨架上做 |
-| 头发 | 需要 head-rigid 绑定：跟头姿、不跟表情 | FLAME 绑定会被表情驱动；detached 完全不动 |
-| hair 配置 | 只声明接口，`enabled=true` 直接拒绝 | 避免“看起来支持、实际不生效” |
-| regions | 区域损失是实验路径；主线用 ownership；没有单独 YAML | 数据侧硬掩码容易切到皮肤，统一模型不需要 |
-| unified 机制 | 当前只保留 full/L1/alpha/ownership/静态冻结；SSIM 等其余机制显式关闭 | 先把 H/O 解耦跑通，不同时改多个变量 |
-| E1 | H 整块冻结（含共享权重投影 MLP），只训 surface 外的 O | 验证 H 是否被 O 的梯度/MLP 改动；H→O 泄漏可降下来 |
-| E1 剩余 | O 仍会覆盖 surface 内的领口/颈部 | 这是下一步 seam/O 泄漏问题，不是 H 漂移 |
-| E2 | OutsideDensify 只增长 O；首版无 O prune；当前默认关闭 | densify 不能替代静态冻结；先关掉隔离漂移/覆盖问题 |
+| 躯干形状 | 20 环；用 `configs/torso_template.npz` 的旧轮廓按当前颈环 Kabsch 对齐生成 | 纯椭圆参数在领口/肩线的逐点形状偏差大（torso 12.7 → 18.2）；共享轮廓可复现旧网格且不依赖数据集固定资产 |
+| 躯干拟合深度 | 前后深度沿用模板并按拟合宽度缩放；中心线固定为模板中心；后背深度取“中心到最靠后顶点”的正距离 | 旧实现用 `min()` 会把整根管子压成没有后表面的薄片 |
+| 躯干焊接 | 默认不焊（`torso.weld=false`） | FLAME 边界环是胸口/肩线切口，不是衬衫领口；焊上会跟着头动 |
+| 颈部转向 | 纯头 rgb/base/avatar：整头刚体转；unified 渲染过程用 neck LBS；GUI/showcase 的 yaw/pitch 仍是相机绕模型转 | 整头绕 root 会在颈中段断裂；只转 bone1 会撕下巴 |
+| 领口 | 领口和 FLAME 胸口裙面归头层；躯干从切口往下延伸，顶环保持参考帧世界坐标 | 头层已能从 GT 学到领口；躯干抢这块会破坏颜色与跟随关系 |
+| 躯干拓扑 | 颈环 y 倾斜按 `blend_rings` 过渡到水平环；x/z 用 `blend_shape_rings` 快速进入拟合截面 | 旧管沿用颈环倾斜，肩部有硬折点 |
+| 躯干采样 | 默认 256²，合并容量 `tex_size=384` | 与头层容量解耦前先给足采样 |
+| 静态段冻结 | 用 `ParamSnapshot` 每步写回，不能只清梯度 | Adam 的一步已改参数，动量还会继续推 |
+| 精确冻结后 | 覆盖由初始化和高斯密度决定；先补初始化或受控加密 | 固定几何后稀疏管子会漏光 |
+| regions | growth 训练读数据侧 `region_masks.npz`；unified 用渲染导出的 ownership；评测区域指标只读 `region_masks.npz` | 两条路线的区域语义不同：一个按图像行，一个按渲染归属 |
+| 区域损失 | 只在显式启用时生效；参数用配置/代码默认，没有单独 YAML | 避免数据侧硬掩码切到皮肤 |
 | 评测 | 纯头用 surface；统一/生长用 full | surface 会把肩/衣服排除，不能代表全帧模型 |
 | 视角 | 纯头头转；复合拓扑/自由躯干整体旋转 | 只转头会把静态躯干留在原地 |
-| 分层 | 不再提供训练/评测入口；只保留 core 合成实现供单元测试 | 主线统一模型一次渲染、一套拓扑 |
-| 文档 | 不记录指标与一次性实验；决策进本文件 | 防止文档累积过期数字与结论 |
+| 分层 | 不再提供训练/评测入口；只保留 core 合成实现供单元测试 | 统一/生长模型一次渲染、一套拓扑 |
+| 文档 | 实现文档只写代码，决策与历史写本文件 | 防止文档累积过期路线 |
+| 数据集口径 | user1 使用 `--keep-clothes`（保留上衣），与 2026-12-07 报告一致 | 去衣服会改变 GT，使旧模型/报告不可比，growth 也失去肩部监督 |
+| torso_rig | `torso_rig.npz` 默认不启用；需要时显式 `use_rig=True` | 训练侧 `ManifestSource` 不传 head，本来就不应用 rig；评测默认启用会让训练/评测看到不同躯干（`unified_fit2` 实测 torso 6.8 dB → 22.1 dB） |
+| `unified_fit2` 的 rig | `neck_ring_indices` 与 FLAME 颈环对应错位（Kabsch 约 146°、450 mm） | 该 rig 属 WIP，不要用于评测；需要 rig 时先重做环序 |
+| 验证内存 | 验证集逐批产出（`iter_batches(limit=...)`），默认 `eval_frames=240`、LPIPS 抽样 64 | 旧实现 `list(iter_batches())` 会把 1000 帧全部读入内存（约 3 GB），unified 在 500 步验证时 OOM |
+| 本机 GPU 性能 | 3060 Laptop 当前功耗上限约 35 W（默认 80 W），负载时约 3 TFLOPS、1–2 it/s | 与 4090 的差距主要来自功耗/频率限制，不是训练代码；需要 Windows 性能模式与足够功率的电源 |
+| 脚本清理 | `compare_defects`、`analyze_uv_density`、`eval_unified_e0` 移入 `tmp/legacy/`，不再作为入口 | unified 冻结后这些诊断工具与当前 growth 路线无关；需要时从 tmp 取回，不留在 scripts/ |
+| 数据集轻资产 | `build_dataset` 自动生成 surface/region mask 与清单；`images.npy` 缓存默认关（约 3.5 GB） | 减少入口，避免漏生成；缓存体积大，按需开启 |
+
+## 3. 已知问题与环境坑
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| FLAME 资产 | `configs/system.yaml` 指向 `data/FLAME2023`，但 `flame_uv.npz` 只在 FLAME2020 中 | 从 `data/FLAME2020/flame_uv.npz` 复制到 `data/FLAME2023/`（同一套 UV） |
+| SyncFix | `train_avatar.sh` 默认需要外部 SyncFix 仓库与环境 | 先配 SyncFix，或用 `--no-repairs` |
+| 旧模型结构 | `scripts/train.py --recipe avatar` 取 `configs/model.yaml` 的结构，而非模型目录的 `config.yaml` | 复现 avatar 用 `train_avatar.sh`；容器结构以模型目录为准 |

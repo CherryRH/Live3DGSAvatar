@@ -55,9 +55,9 @@ echo "[base] 优化版 RGBAvatar：$SUBJECT/$WORK（配方 configs/train_base.ya
   $( (( FORCE )) && echo "--force" ) "${EXTRA[@]}"
 
 echo "[base] 完成：models/$SUBJECT/$WORK"
-echo "[base] 评测：bash eval.sh --subject $SUBJECT --work-name $WORK"
+echo "[base] 评测：python scripts/render_test.py --no-lpips --subject $SUBJECT --work-name $WORK"
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
-  echo "[eval] 评测：bash eval.sh --subject $SUBJECT --work-name $WORK"
-  bash "$REPO_ROOT/eval.sh" --subject "$SUBJECT" --work-name "$WORK"
+  echo "[eval] 评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK"
+  "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" --frame-mode heldout --frames -1
 fi

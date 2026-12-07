@@ -94,7 +94,7 @@ def run(args, cfg) -> int:
         if len(region_masks) < n_frames:
             raise SystemExit(
                 f"[error] 区域掩码只有 {len(region_masks)} 帧，少于数据集的 "
-                f"{n_frames} 帧；请重新运行 scripts/make_region_masks.py")
+                f"{n_frames} 帧；请重新运行 scripts/build_dataset.py 或删除 region_masks.npz")
 
     static_layer = StaticLayer.load(static_path)
     print(f"训练 {train.subject}/{train.work}（统一模型）")

@@ -1,8 +1,5 @@
 # 统一模型配方（`train_unified.sh`）：一个高斯集同时画头 + 躯干。
 #
-# 2026-12-07: unified 冻结为 3D 参考，不进入主线；当前主线为 growth。
-# 决策见 docs/ROUTE_DECISION.md。
-#
 # 家族定义见 configs/models.yaml：unified = head + torso(static) + hair(optional)。
 # 头层用纯头模型；躯干层由 torso_asset 初始化；合并后在复合拓扑上续训。
 recipe: unified
@@ -18,7 +15,7 @@ family: unified
 torso_work: null
 torso_rings: 0
 torso_tex: 256
-torso_fit: true          # 用多帧轮廓拟合每环半宽；拓扑/深度仍走模板
+torso_fit: false         # 使用 profile；需要重新拟合时改为 true
 
 # 合并产物落在 models/<对象>/<work>_init/，便于 A/B 回看未训权重。
 init_suffix: _init
@@ -27,6 +24,10 @@ tex_size: 384
 
 # 续训步数（从已收敛的合并模型出发，不需要从零训）。
 iterations: 5500
+# 本地 6 GB 显存：batch 8 容易 OOM；按需调到 4 或 2。
+batch_size: 4
+# 验证每 1000 步一次（默认 500 步）；配合 eval_frames 240 降低开销。
+eval_every: 1000
 
 # 躯干几何：形变基始终冻结；free_static_geometry 控制 xyz/scaling/rotation。
 # 默认冻结是**精确冻结**（每步写回快照），不是只清梯度：Adam 的一步已经

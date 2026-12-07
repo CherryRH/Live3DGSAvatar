@@ -112,7 +112,7 @@ class ManifestSource:
         seed: shuffle 的随机种子
     """
 
-    #: 图像缓存的默认文件名（`scripts/cache_images.py` 生成）
+    #: 图像缓存的默认文件名（`build_dataset` 自动生成）
     CACHE_NAME = "images.npy"
 
     def __init__(self, data_dir: Path, *, split: str = "train",
@@ -161,7 +161,7 @@ class ManifestSource:
                     f"{manifest} 不是训练用的烘焙格式（缺少 mesh/blend_weight）。\n"
                     f"        实际字段：{sorted(d.files)}\n"
                     "        如果是 RDF 原始结果（x/verts），先整理成数据集：\n"
-                    f"        ./build_dataset.sh {self.root} --name <对象名>")
+                    f"        python scripts/build_dataset.py {self.root} --name <对象名>")
             self._mesh = np.asarray(d["mesh"], dtype=np.float32)
             self._weight = np.asarray(d["blend_weight"], dtype=np.float32)
             self._names = [str(n) for n in d["names"]] if "names" in d.files else [
@@ -214,8 +214,8 @@ class ManifestSource:
         if self.region_masks is not None:
             if len(self.region_masks) < self._n_all:
                 raise ValueError(
-                    f"区域掩码只有 {len(self.region_masks)} 帧，少于数据集的 "
-                    f"{self._n_all} 帧：请重新运行 scripts/make_region_masks.py")
+                    f"region_masks.npz 只有 {len(self.region_masks)} 帧，少于数据集的 "
+                    f"{self._n_all} 帧：请重新运行 scripts/build_dataset.py 或删除后自动补全")
 
     # ------------------------------------------------------------ 基本信息 --
 
@@ -363,11 +363,19 @@ class ManifestSource:
     def random_batch(self, batch_size: int) -> Batch:
         return self.batch(self.random_indices(batch_size))
 
-    def iter_batches(self, batch_size: int, *, shuffle: bool = False):
-        """顺序/打乱遍历整份切分（验证用）。"""
+    def iter_batches(self, batch_size: int, *, shuffle: bool = False,
+                     limit: int | None = None):
+        """顺序/打乱遍历整份切分（验证用）。
+
+        `limit` 只取等间隔的 N 帧；**逐批产出**，不把整份验证集物化到内存。
+        """
         idx = list(self._index)
         if shuffle:
             self._rng.shuffle(idx)
+        if limit is not None and 0 < int(limit) < len(idx):
+            n = int(limit)
+            step = max(1, len(idx) // n)
+            idx = idx[::step][:n]
         for start in range(0, len(idx), batch_size):
             yield self.batch(idx[start:start + batch_size])
 
@@ -466,8 +474,9 @@ class PrefetchSource:
     def __len__(self) -> int:
         return len(self.inner)
 
-    def iter_batches(self, batch_size: int, shuffle: bool = False):
+    def iter_batches(self, batch_size: int, shuffle: bool = False,
+                     limit: int | None = None):
         """验证遍历直接透传（预取对顺序遍历没意义，反而占内存）。"""
-        return self.inner.iter_batches(batch_size, shuffle=shuffle)
+        return self.inner.iter_batches(batch_size, shuffle=shuffle, limit=limit)
 
 

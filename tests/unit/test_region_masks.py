@@ -137,20 +137,16 @@ def _fake_dataset(root, frames: int = 2, h: int = 16, w: int = 12):
     return d
 
 
-def test_make_region_masks_dry_run_writes_nothing(tmp_path) -> None:
-    from script_loader import load_script
-
-    m = load_script("make_region_masks.py")
+def test_build_regions_dry_run_writes_nothing(tmp_path) -> None:
+    from live3dgsavatar.commands import build_regions as m
     d = _fake_dataset(tmp_path)
     code = m.main(["--data-dir", str(d), "--dry-run"])
     assert code == 0
     assert not (d / "region_masks.npz").exists()
 
 
-def test_make_region_masks_refuses_overwrite(tmp_path) -> None:
-    from script_loader import load_script
-
-    m = load_script("make_region_masks.py")
+def test_build_regions_refuses_overwrite(tmp_path) -> None:
+    from live3dgsavatar.commands import build_regions as m
     d = _fake_dataset(tmp_path)
     (d / "region_masks.npz").write_bytes(b"stale")
     try:

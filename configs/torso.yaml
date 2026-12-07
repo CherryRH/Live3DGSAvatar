@@ -1,6 +1,6 @@
 # 肩部/上半身静态网格（仅给高斯提供点位与大致形状；衣服由高斯拟合）
 torso:
-  rings: 40                # 从脖子环往下挤出的圈数（顶部加密，覆盖到衣摆）
+  rings: 20                # 从脖子环往下挤出的圈数（顶部加密，覆盖到衣摆）
   shoulder_width: 0.215    # 肩宽（半宽，米）
   chest_width: 0.215       # 下缘半宽（默认与肩同宽，不再收窄）
   depth_front: 0.095       # 前胸深度（相对脖子中心，米）
@@ -11,15 +11,18 @@ torso:
                            # user1 的衣领/肩线就在颈根下方几厘米，0.10 ≈ 4.2 cm
   profile: smooth          # smooth / linear：宽度沿深度的过渡
   cap_bottom: false        # 底部是否封口（高斯渲染不需要）
-  transition_rings: 0      # 颈环到水平管的过渡环数；0=第 1 环就到拟合截面
+  transition_rings: 4      # 颈环到水平管的过渡环数（profile 模式下不生效）
   weld: false              # 是否把颈环焊到 FLAME 顶点；默认不焊（见 ISSUES）
-  skin_band_rings: 0       # 骨骼蒙皮带尚未接入训练；见 docs/ISSUES.md
+  skin_band_rings: 4       # 顶部 4 环按权重跟随当帧 FLAME 颈环（与训练同源）
+  use_profile: true        # 使用 configs/torso_profile.yaml 的肩/胸轮廓（已拟合）
+  use_template: true       # 优先用 configs/torso_template.npz 的共享形状（按当前颈环对齐）
+  template: configs/torso_template.npz
 
   # 躯干形状拟合（`scripts/init_torso.py --fit`）：
   # 用多帧前景 ∩ 躯干区域，估计每环半宽/中心/深度，再生成静态网格。
   # 环数保持完整上半身（不按可见区域裁），覆盖不足交给采样/加密。
   fit:
-    enabled: true          # 默认按多帧轮廓拟合每环半宽；拓扑/深度仍走模板
+    enabled: false         # profile 已含拟合轮廓；需要重新拟合时再打开
     frames: 96              # 等间隔抽样帧数
     min_frames: 8           # 一个环至少多少帧观测才采用中位数
     min_pixels: 256         # 躯干 mask 少于此像素的帧跳过

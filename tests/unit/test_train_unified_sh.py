@@ -37,7 +37,7 @@ def test_recipe_defaults_to_avatar_head_and_static_torso() -> None:
     assert data["torso_rings"] == 0          # 保留完整上半身
     assert data["torso_tex"] == 256          # 躯干采样 256²
     # 拟合每环半宽是默认路径；焊接默认关（见 docs/ISSUES.md）。
-    assert data["torso_fit"] is True
+    assert data["torso_fit"] is False
     assert data["iterations"] > 0
     assert data["densify"] is False  # 当前先关 densify，隔离几何问题
     assert data["tex_size"] >= 384           # 头 512² + 躯干 256² 的容量

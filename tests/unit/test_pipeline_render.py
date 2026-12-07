@@ -228,7 +228,7 @@ class _Src:
     def __init__(self, n: int = 1) -> None:
         self.n = n
 
-    def iter_batches(self, k):
+    def iter_batches(self, k, *, shuffle=False, limit=None):
         for _ in range(self.n):
             yield _batch(1, fill=0.0)
 
@@ -322,7 +322,7 @@ def test_evaluator_mask_region_restricts_psnr() -> None:
         return SimpleNamespace(out=out, gaussians=None)
 
     class _Src:
-        def iter_batches(self, k):
+        def iter_batches(self, k, *, shuffle=False, limit=None):
             b = _batch(1, fill=0.5)
             b.regions = weights_from_rows(torch.full((1, 8), 4.0), 8, 8,
                                           band_px=0.0)

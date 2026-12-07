@@ -144,8 +144,13 @@ def run(args, cfg) -> int:
     # ---------------------------------------------------------- 场景 --
     region_masks = None
     if train.regions.enabled:
+        region_path = Path(train.regions.path)
+        if not region_path.is_file():
+            from live3dgsavatar.data.build.ensure import ensure_dataset_assets
+            print(f"  区域掩码缺失，自动生成：{region_path.name}", flush=True)
+            ensure_dataset_assets(Path(train.data_dir), surface=False, cache=False)
         try:
-            region_masks = RegionMasks.load(train.regions.path)
+            region_masks = RegionMasks.load(region_path)
         except FileNotFoundError as exc:
             raise SystemExit(f"[error] {exc}") from None
         region_masks.band_px = float(train.regions.band_px)

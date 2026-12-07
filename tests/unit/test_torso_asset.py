@@ -78,6 +78,6 @@ def test_load_reports_missing_file(tmp_path) -> None:
     try:
         TorsoAsset.load(tmp_path / "nope.npz")
     except FileNotFoundError as exc:
-        assert "prepare_torso_asset" in str(exc)
+        assert "build_torso.py" in str(exc)
         return
     raise AssertionError("缺文件应报错并给出生成命令")

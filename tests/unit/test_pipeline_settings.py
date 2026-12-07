@@ -177,7 +177,7 @@ def test_mixed_source_splits_real_and_repair() -> None:
         def __len__(self):
             return 100
 
-        def iter_batches(self, k):
+        def iter_batches(self, k, *, shuffle=False, limit=None):
             yield _batch(k)
 
         def random_indices(self, k):

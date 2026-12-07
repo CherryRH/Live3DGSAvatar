@@ -1,7 +1,7 @@
 """人像语义分割（衣服 / 头发 / 脸）——**全项目唯一**的解析模型入口。
 
-此前 `scripts/matte_birefnet.py` 里内联了模型加载 + 前向 + 标签解释，
-`scripts/make_region_masks.py` 也要用同样的东西。两处各写一遍就会出现
+此前 `commands/matte.py` 里内联了模型加载 + 前向 + 标签解释，
+`data/build/regions.py` 也要用同样的东西。两处各写一遍就会出现
 "同一张图在两个脚本里衣服范围不一样"的问题，而区域掩码正是靠它来估领口。
 
 这里只做三件事：加载本地模型、跑一次分割、按标签取掩码。**不做** alpha
@@ -64,7 +64,7 @@ class GarmentSegmenter:
             raise FileNotFoundError(
                 f"找不到人像解析权重：{weights}\n"
                 "请在 data/matting/clothes_seg 放置 SegFormer 人像解析模型"
-                "（matte_birefnet.py 用的是同一个目录）。")
+                "（BiRefNet 抠图用的是同一个目录）。")
         from transformers import (AutoImageProcessor,  # noqa: PLC0415
                                   AutoModelForSemanticSegmentation)
 

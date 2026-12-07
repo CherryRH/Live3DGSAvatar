@@ -121,7 +121,7 @@ def test_trainer_passes_batch_regions_into_objective() -> None:
                 regions=regions,
             )
 
-        def iter_batches(self, batch_size, shuffle=False):
+        def iter_batches(self, batch_size, shuffle=False, limit=None):
             yield self.random_batch(batch_size)
 
         def __len__(self):
