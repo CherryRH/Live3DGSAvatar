@@ -62,6 +62,8 @@ class StaticLayer:
     skin_weights: np.ndarray | None = None
     skin_head_indices: np.ndarray | None = None
     skin_ref: np.ndarray | None = None
+    rig: object | None = None          # TorsoRig（spine/chest/neck）或 None
+    ring: np.ndarray | None = None     # FLAME 颈环索引（与 torso 前 ring_n 个顶点同序）
 
     def __post_init__(self) -> None:
         self.verts = np.asarray(self.verts, np.float32)
@@ -98,6 +100,15 @@ class StaticLayer:
                 raise ValueError(
                     f"weld_indices 应为 [{self.weld_count}]，"
                     f"实际 {self.weld_indices.shape}")
+        if self.ring is not None:
+            self.ring = np.asarray(self.ring, np.int64)
+            if self.ring.ndim != 1:
+                raise ValueError(f"ring 应为 [N]，实际 {self.ring.shape}")
+        if self.rig is not None:
+            if self.rig.weights.shape[0] != self.verts.shape[0]:
+                raise ValueError(
+                    f"torso_rig 权重 {self.rig.weights.shape} 与顶点 "
+                    f"{self.verts.shape[0]} 不一致")
         if self.skin_weights is not None:
             self.skin_weights = np.asarray(self.skin_weights, np.float32)
             if self.skin_weights.shape != (self.verts.shape[0],):
@@ -150,9 +161,42 @@ class StaticLayer:
                 m = self.poses[i]
                 base = (self.verts @ m[:3, :3].T + m[:3, 3]).astype(
                     np.float32)
+        if (self.rig is not None and self.ring is not None
+                and head is not None):
+            return self._rig(base, head)
         if self.skin_weights is None or head is None:
             return base
         return self._skin(base, head)
+
+    def _rig(self, base: np.ndarray, head) -> np.ndarray:
+        """用 torso_rig 的 spine/chest/neck 驱动躯干。
+
+        - spine/chest：身体平移（颈环质心相对参考帧的位移）；
+        - neck：颈环的刚体变换（Kabsch：参考帧颈环 → 当帧 FLAME 颈环），
+          领口/颈根跟头颈，但肩线不跟着头转；
+        - 头/脸仍由 PoseDriver 的 neck LBS 转，头和躯干在颈环处保持连续。
+        """
+        h = np.asarray(head, np.float64)
+        squeeze = h.ndim == 2
+        if squeeze:
+            h = h[None]
+        if h.ndim != 3 or h.shape[-1] != 3:
+            raise ValueError(f"head 应为 [V,3] 或 [B,V,3]，实际 {h.shape}")
+        n = int(self.ring.size)
+        r0 = self.verts[:n].astype(np.float64)
+        out = np.empty((h.shape[0], base.shape[0], 3), dtype=base.dtype)
+        for b in range(h.shape[0]):
+            hr = h[b, self.ring, :].astype(np.float64)
+            t_body = hr.mean(0) - r0.mean(0)
+            R, t = _kabsch_np(r0, hr)
+            T_body = np.eye(4, dtype=np.float64)
+            T_body[:3, 3] = t_body
+            T_neck = np.eye(4, dtype=np.float64)
+            T_neck[:3, :3] = R
+            T_neck[:3, 3] = t
+            poses = np.stack([T_body, T_body, T_neck])
+            out[b] = self.rig.lbs(base, poses)
+        return out[0] if squeeze else out
 
     def _skin(self, base: np.ndarray, head) -> np.ndarray:
         """把颈环位移按 `skin_weights` 分摊到躯干顶点。"""
@@ -198,7 +242,9 @@ class StaticLayer:
                     self.vertices_for(idx, head=head)).to(device)
                 fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
             else:
-                sv = torch.from_numpy(self.vertices_for(idx)[w:]).to(device)
+                head = fr["mesh"].detach().cpu().numpy()
+                sv = torch.from_numpy(
+                    self.vertices_for(idx, head=head)[w:]).to(device)
                 fr["mesh"] = torch.cat([fr["mesh"], sv], dim=0)
         # 几何面：前 w 个顶点焊到 FLAME 索引；其余追加到复合网格末尾。
         local = torch.from_numpy(self.faces).to(device)
@@ -223,6 +269,15 @@ class StaticLayer:
                        weld_count=np.int32(self.weld_count))
         if self.weld_indices is not None:
             payload["weld_indices"] = self.weld_indices
+        if self.ring is not None:
+            self.ring = np.asarray(self.ring, np.int64)
+            if self.ring.ndim != 1:
+                raise ValueError(f"ring 应为 [N]，实际 {self.ring.shape}")
+        if self.rig is not None:
+            if self.rig.weights.shape[0] != self.verts.shape[0]:
+                raise ValueError(
+                    f"torso_rig 权重 {self.rig.weights.shape} 与顶点 "
+                    f"{self.verts.shape[0]} 不一致")
         if self.skin_weights is not None:
             payload["skin_weights"] = self.skin_weights
             payload["skin_head_indices"] = self.skin_head_indices
@@ -245,6 +300,25 @@ class StaticLayer:
             if pose_path.is_file():
                 with np.load(pose_path) as p:
                     poses = p["matrices"] if "matrices" in p.files else None
+            rig = None
+            ring = None
+            rig_path = path.with_name("torso_rig.npz")
+            if rig_path.is_file():
+                from .torso_rig import TorsoRig
+                rig = TorsoRig.load(rig_path)
+            asset_path = path.with_name("torso_asset.npz")
+            if asset_path.is_file():
+                import json
+                with np.load(asset_path, allow_pickle=True) as a:
+                    if "meta" in a.files:
+                        meta = json.loads(str(a["meta"]))
+                        if "neck_ring_indices" in meta:
+                            # 必须用资产里**存储顺序**：torso 环0 是按它排列的。
+                            # 排序会打乱 ring0 <-> FLAME 颈环的逐点对应，Kabsch
+                            # 会算出 ~196 mm 的错位（躯干被拧成球）。
+                            ring = np.asarray(
+                                [int(i) for i in meta["neck_ring_indices"]],
+                                np.int64)
             return cls(verts=d["verts"], faces=d["faces"], uvs=d["uvs"],
                        uv_faces=d["uv_faces"], poses=poses,
                        weld_indices=(d["weld_indices"] if "weld_indices" in d
@@ -255,7 +329,18 @@ class StaticLayer:
                                      if "skin_weights" in d else None),
                        skin_head_indices=(d["skin_head_indices"]
                                           if "skin_head_indices" in d else None),
-                       skin_ref=(d["skin_ref"] if "skin_ref" in d else None))
+                       skin_ref=(d["skin_ref"] if "skin_ref" in d else None),
+                       rig=rig, ring=ring)
+
+
+def _kabsch_np(a: np.ndarray, b: np.ndarray):
+    """numpy 版 Kabsch：R @ a + t ≈ b。"""
+    ca, cb = a.mean(0), b.mean(0)
+    h = (a - ca).T @ (b - cb)
+    u, _, vt = np.linalg.svd(h)
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    R = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    return R, cb - R @ ca
 
 
 def resolve_static_mesh(work_dir: Path | str | None) -> Path | None:

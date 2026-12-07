@@ -609,7 +609,8 @@ class Session:
         try:
             from ..tracking.pose_drive import PoseDriver
             from ..tracking import view_turn
-            self._pose_driver = PoseDriver(Path(dirp), neck_skin=False)
+            self._pose_driver = PoseDriver(
+                Path(dirp), neck_skin=getattr(self.scene, "static", None) is not None)
         except Exception:
             self._pose_driver = None
         self._pose_driver_dir = Path(dirp)
@@ -637,7 +638,8 @@ class Session:
             float(self.params.yaw), float(self.params.pitch),
             device=self.device)
 
-    def _append_static(self, verts: torch.Tensor) -> torch.Tensor:
+    def _append_static(self, verts: torch.Tensor,
+                       index: int | None = None) -> torch.Tensor:
         """把合并模型的静态段接回顶点末尾（`[B,V,3]`）。
 
         合并模型（`scripts/merge_avatar_layers.py`）的拓扑是 FLAME + 躯干；但
@@ -647,7 +649,7 @@ class Session:
         scene = self.scene
         if scene is None or getattr(scene, "static", None) is None:
             return verts
-        return scene.append_static(verts)
+        return scene.append_static(verts, index=index)
 
     def _mesh_from_head(self, mesh):
         """头/牙齿 `[1,V,3]` → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
@@ -684,7 +686,8 @@ class Session:
                                      float(self.params.yaw),
                                      float(self.params.pitch))
                 mesh = self._append_static(
-                    turned.mesh.unsqueeze(0).to(self.device))
+                    turned.mesh.unsqueeze(0).to(self.device),
+                    index=int(self.timeline.index))
                 blend_weight = turned.weight.unsqueeze(0).to(self.device)
             except Exception:
                 pass
@@ -761,7 +764,7 @@ class Session:
             driver0 = self._turn_driver()
             if driver0 is not None:
                 mesh = self._append_static(
-                    driver0.mesh[fidx].unsqueeze(0)).to(self.device)
+                    driver0.mesh[fidx].unsqueeze(0), index=fidx).to(self.device)
             else:
                 mesh = scene.frames_tensor([fidx], device=self.device)
         else:
@@ -776,7 +779,7 @@ class Session:
                     turned = driver.turn(fidx, vy, vp)
                     turned_mesh = turned.mesh.to(self.device)
                     mesh = self._append_static(
-                        turned.mesh.unsqueeze(0)).to(self.device)
+                        turned.mesh.unsqueeze(0), index=fidx).to(self.device)
                 except Exception:
                     turned_mesh = None
 
@@ -784,7 +787,9 @@ class Session:
         full_v = (int(scene.frames[0]["mesh"].shape[0])
                   if len(scene.frames) else int(mesh.shape[1]))
         if scene.static is not None and int(mesh.shape[1]) != full_v:
-            mesh = self._append_static(mesh)
+            mesh = self._append_static(
+                mesh, index=int(self.timeline.index)
+                if self.timeline is not None else None)
 
         V = mesh[0].detach().cpu().numpy().astype(np.float64)
         faces = scene.faces.detach().cpu().numpy()

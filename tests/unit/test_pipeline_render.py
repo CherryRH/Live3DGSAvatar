@@ -163,8 +163,8 @@ def test_novel_view_loss_attached_only_on_interval() -> None:
                        "nv_spill_loss")
 
 
-def test_novel_view_turn_semantics() -> None:
-    """纯头/复合拓扑：头转；只有自由躯干（生长模型）整体旋转。"""
+def test_novel_view_is_camera_orbit() -> None:
+    """新视角/spill 是优化 3D 表现的，一律相机绕模型转，不调用头转驱动。"""
     def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
                      target_image=None):
         return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
@@ -181,19 +181,19 @@ def test_novel_view_turn_semantics() -> None:
         pure = _RecordingDriver()
         fn = _render_fn(setup, pose_driver=pure)
         fn(torch.zeros(1, 4, 3), None, _batch(), 0)
-        assert pure.calls == 1                  # 纯头：头转
+        assert pure.calls == 0                  # 新视角：相机绕转
 
         static = _RecordingDriver()
         fn = _render_fn(setup, pose_driver=static, scene=_composite_scene())
         fn(torch.zeros(1, 4, 3), None, _batch(), 0)
-        assert static.calls == 1                # 复合拓扑：头转，躯干静止
+        assert static.calls == 0                # 复合拓扑：相机绕转
 
         body = _RecordingDriver()
         body_scene = _scene()
         body_scene.body_rotation = True
         fn = _render_fn(setup, pose_driver=body, scene=body_scene)
         fn(torch.zeros(1, 4, 3), None, _batch(), 0)
-        assert body.calls == 0                  # 自由躯干：整体旋转
+        assert body.calls == 0
 
 
 def test_novel_view_spill_applies_to_composite_topology() -> None:

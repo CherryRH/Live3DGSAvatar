@@ -81,6 +81,24 @@ class TorsoRig:
             joints=self.joints, parents=self.parents, weights=self.weights)
         return path
 
+    def lbs(self, verts, poses) -> np.ndarray:
+        """用每帧 3 个关节的**绝对**变换 [3,4,4] 做 LBS。
+
+        spine/chest 由身体驱动，neck 由颈环驱动；这样躯干跟身体、领口跟颈根，
+        头和躯干的相对运动不会在颈环处撕开。
+        """
+        v = np.asarray(verts, np.float64)
+        poses = np.asarray(poses, np.float64)
+        if poses.shape != (len(self.joints), 4, 4):
+            raise ValueError(f"poses 应为 [{len(self.joints)},4,4]，"
+                             f"实际 {poses.shape}")
+        out = np.zeros_like(v)
+        for j in range(len(self.joints)):
+            m = poses[j]
+            out += self.weights[:, j: j + 1] * (
+                v @ m[:3, :3].T + m[:3, 3])
+        return out.astype(np.float32)
+
     @classmethod
     def load(cls, path: Path | str) -> "TorsoRig":
         path = Path(path)

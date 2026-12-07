@@ -386,13 +386,13 @@ from live3dgsavatar.evaluation.protocol import (  # noqa: E402
 
 # ------------------------------------------------------------- 渲染 --
 
-def _mesh_from_head(scene, verts):
+def _mesh_from_head(scene, verts, index=None):
     """头/牙齿顶点 → 渲染用 Mesh（拓扑/UV 来自数据集）。
 
     合并模型（复合拓扑）没有躯干顶点就索引越界，所以先补上静态段。
     """
     from live3dgsavatar.core.types import Mesh
-    verts = scene.append_static(verts)
+    verts = scene.append_static(verts, index=index)
     return Mesh(verts=verts, faces=scene.faces, uvs=scene.uvs,
                 uv_faces=scene.uv_faces)
 
@@ -528,13 +528,13 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
     for yaw in [0.0] + yaws:
         if body:
             pose = driver.turn(base, 0.0, 0.0)      # 恒等：拿基帧网格与权重
-            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda())
+            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda(), index=base)
             weight = pose.weight.unsqueeze(0).cuda()
             cam = view_turn.orbit_camera(scene, verts[0], base_w2c, yaw, 0.0,
                                          device="cuda")
         else:
             pose = driver.turn(base, yaw, 0.0)
-            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda())
+            verts = scene.append_static(pose.mesh.unsqueeze(0).cuda(), index=base)
             weight = pose.weight.unsqueeze(0).cuda()
             cam = camera
         mesh = _mesh_from_head(scene, verts)
@@ -629,7 +629,8 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     haze_vals: list[float] = []
 
     def run_batch(idx: list[int]):
-        mesh = _mesh_from_head(scene, scene.frames_tensor(idx, device="cuda"))
+        mesh = _mesh_from_head(scene, scene.frames_tensor(idx, device="cuda"),
+                               index=idx[0])
         # 逐帧内参（每帧裁剪框可能不同）；数据集的各帧共用一份，走广播
         K = scene.intrinsics(idx, device="cuda")
         camera = Camera(K=K, w2c=w2c.expand(len(idx), 4, 4).contiguous(),
@@ -823,10 +824,10 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         except Exception:
             driver = None
 
-    # 相机绕转：GT/-15/-30/-45/-60 与 0/+15/+30/+45/+60
-    # 头转（--head-turn）：0/30/60/90，躯干静止
+    # 相机绕转：第一排 GT/15/30/45/60，第二排 0/-15/-30/-45/-60。
+    # 头转（--head-turn）：0/30/60/90，躯干静止。
     yaws = ((0.0, 30.0, 60.0, 90.0) if head_turn
-            else (-30.0, -60.0, -90.0, 0.0, 30.0, 60.0, 90.0, 15.0, 45.0))
+            else (15.0, 30.0, 45.0, 60.0, 0.0, -15.0, -30.0, -45.0, -60.0))
     images = []
     for yaw in yaws:
         draw_gs = gs
@@ -834,8 +835,9 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
             # 头转只返回 FLAME 顶点；复合拓扑要把（蒙皮后的）躯干接回去。
-            mesh_full = scene.append_static(turned.mesh.unsqueeze(0).cuda())
-            mesh_t = _mesh_from_head(scene, mesh_full)
+            mesh_full = scene.append_static(
+                turned.mesh.unsqueeze(0).cuda(), index=frame_idx)
+            mesh_t = _mesh_from_head(scene, mesh_full, index=frame_idx)
             mesh_use = mesh_t
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())

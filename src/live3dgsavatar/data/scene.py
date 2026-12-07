@@ -68,15 +68,28 @@ class Scene:
         """数据集总帧数；未载入的帧无法访问。"""
         return self.dataset_frames or len(self.frames)
 
-    def append_static(self, verts):
+    def append_static(self, verts, index=None):
         """把静态段接在顶点末尾 `[B,V,3]`；普通模型原样返回。
 
         `PoseDriver.turn()` 只返回 FLAME 顶点，而合并模型的 `faces` 是复合的
         （FLAME + 躯干）。不接回去，面表就会索引到越界顶点（CUDA 断言）。
+
+        `index` 是当前**数据集帧号**：静态层若有 `torso_pose.npz`/`poses`，
+        必须按该帧取躯干的体态（否则前端/评测会用参考帧躯干，头动了、躯干
+        没跟）。训练侧 `ManifestSource` 本来就走 `vertices_for(i)`，这里补上。
         """
         if self.static is None:
             return verts
         layer = self.static
+        n_static = int(layer.num_verts)
+        # `frames[0]["mesh"]` 是 [V,3]，V 在 dim0；它是**已接静态段的复合帧**
+        # （load_scene 里 append_to 过），所以 FLAME 段 = V - n_static。
+        v_all = int(self.frames[0]["mesh"].shape[0]) if self.frames else 0
+        v_flame = v_all - n_static if v_all > n_static else 5023
+        if verts.shape[1] >= v_all > 0:
+            return verts          # 已经是复合网格，别重复接
+        head = (verts[:, :v_flame].detach().cpu().numpy()
+                if verts.shape[1] >= v_flame else None)
         if getattr(layer, "skin_weights", None) is not None:
             base = torch.from_numpy(layer.verts).to(verts.device, verts.dtype)
             w = torch.from_numpy(layer.skin_weights).to(
@@ -90,10 +103,12 @@ class Scene:
                 :, cols, :]
             return torch.cat([verts, sv], dim=1)
         w = int(getattr(layer, "weld_count", 0))
-        sv = torch.from_numpy(layer.vertices_for(None)[w:]).to(
+        sv = torch.from_numpy(
+            layer.vertices_for(index, head=head)[w:]).to(
             verts.device, verts.dtype)
-        return torch.cat([verts, sv.unsqueeze(0).expand(verts.shape[0], -1, -1)],
-                         dim=1)
+        if sv.ndim == 2:
+            sv = sv.unsqueeze(0).expand(verts.shape[0], -1, -1)
+        return torch.cat([verts, sv], dim=1)
 
     def frames_tensor(self, idx: list[int], device: str | None = None):
         """按索引取网格顶点，堆成 `[B, V, 3]`。

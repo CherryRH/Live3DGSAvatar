@@ -353,10 +353,9 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
     yaw = float(random.choice(setup.nv_yaws))
     from live3dgsavatar.tracking import view_turn
 
-    # 纯头模型：与 GT 同语义，相机不动、头转。
-    # 复合拓扑（带静态段）：整体旋转 —— 只转头会把躯干留在原地，采到的
-    # "新视角"对躯干完全没有监督意义（见 tracking/view_turn.py）。
-    turner = pose_driver if view_turn.head_turn_enabled(scene, pose_driver) else None
+    # 新视角/spill 是优化 3D 表现的，一律**相机绕模型转**；头转只在
+    # --head-turn / GT 渲染里用，别混进来。turner 保留为 None 的显式语义。
+    turner = None
     if turner is not None:
         turned = turner.turn(int(batch.indices[i]), yaw, 0.0)
         verts_nv = turned.mesh.unsqueeze(0).to(device)
