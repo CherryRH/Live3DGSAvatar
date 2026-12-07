@@ -18,8 +18,8 @@ core/        高斯、形变、绑定、相机、光栅化
 data/        数据集、场景、样本源、FLAME、拓扑、mask、torso asset
 training/    Trainer、损失、参数计划、几何正则
 pipeline/    设置、模型家族、数据源组合、render_fn、评测、存档
-unified/     统一模型：归属、配额、编排
-growth/      生长模型（实验）
+unified/     统一模型：归属、配额、编排（冻结参考）
+growth/      生长模型（主线，2.5D 肩壳）
 evaluation/  缺陷、视角、指标
 app/         GUI 后端
 tracking/    RDF 实时驱动桥
@@ -34,8 +34,8 @@ tracking/    RDF 实时驱动桥
 解析成 `TrainSettings`（含 `family` 与 `mask`）。入口不再各自判断“该用什么 mask”。
 
 - `scripts/train.py`：纯头家族（rgb/base/avatar）；
-- `scripts/train_unified.py`：统一模型（头 + 静态躯干）；
-- `scripts/train_growth.py`：实验生长模型。
+- `scripts/train_unified.py`：统一模型（头 + 静态躯干，冻结参考）；
+- `scripts/train_growth.py`：生长模型（主线）。
 
 ## 4. 目录
 
@@ -66,7 +66,7 @@ src/live3dgsavatar/
     evaluate.py        验证
     checkpoints.py     存档/早停
     promote.py         报告/装入
-  unified/
+  unified/               冻结参考
     settings.py        统一模型策略参数
     policy.py          归属 → 梯度分配
     ownership.py       逐像素归属
@@ -84,8 +84,8 @@ src/live3dgsavatar/
 |---|---|
 | `build_dataset.sh` | 跟踪、对齐、烘焙数据集 |
 | `train_rgb.sh` / `train_base.sh` / `train_avatar.sh` | 纯头家族 |
-| `train_unified.sh` | 统一模型 |
-| `train_growth.sh` | 生长模型（实验） |
+| `train_unified.sh` | 统一模型（冻结参考） |
+| `train_growth.sh` | 生长模型（主线） |
 | `eval.sh` / `scripts/eval_work.py` | 评测 |
 | `run_gui.sh` / `run_tracking.sh` | GUI / 实时驱动 |
 

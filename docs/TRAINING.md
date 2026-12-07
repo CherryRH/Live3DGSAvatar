@@ -6,9 +6,9 @@
 |---|---|---|
 | `train_rgb.sh` | `rgb` | 最简全图纯头对照 |
 | `train_base.sh` | `base` | 纯头基准；修复图的默认来源 |
-| `train_avatar.sh` | `avatar` | surface 内纯头 + 修复图；unified 的默认头层 |
-| `train_unified.sh` | `unified` | 头 + 静态躯干；主线 |
-| `train_growth.sh` | `growth` | 纯头 + 自由躯干；实验路线 |
+| `train_avatar.sh` | `avatar` | surface 内纯头 + 修复图；growth 的默认头层 |
+| `train_unified.sh` | `unified` | 冻结参考：头 + 静态躯干，不进入主线 |
+| `train_growth.sh` | `growth` | 主线：纯头 + 自由肩/衣领壳（2.5D） |
 
 家族（拓扑、默认 mask、扩展能力）在 `configs/models.yaml` 定义，入口只负责传
 对象、版本名和少量运行参数。不要在 shell 里写第二份数值默认值。
@@ -50,7 +50,7 @@ mask 外压向 0；颜色损失在 mask 外不看。这样不会出现“mask �
 - `base`：`rgb` + `nv_spill`、`alpha`、近表面 offset / UV 颜色扩散；
   `--disc` 可换成 `configs/model.yaml` 的圆盘点初始化；
 - `avatar`：盘状初始化、低 xyz lr、`surface` mask、SyncFix 修复图混采，
-  可选加密。它是 unified 的默认头层。`--init-work <work>` 可从已有纯头模型
+  可选加密。它是 growth 与 unified 参考版的默认头层。`--init-work <work>` 可从已有纯头模型
   续训，跳过 UV 二次初始化。
 
 修复图（`train_avatar.sh`）：
@@ -60,7 +60,9 @@ mask 外压向 0；颜色损失在 mask 外不看。这样不会出现“mask �
 3. 训练时每个 batch 混入修复帧，alpha 目标 = `surface ∩ 修复图 alpha`；
 4. 修复图过期（基帧、算法版本、来源模型 mtime）时自动重建。
 
-## 4. 统一模型
+## 4. 统一模型（冻结参考）
+
+> 2026-12-07 起 unified 冻结为 3D 对照，不进入主线；见 [`ROUTE_DECISION.md`](ROUTE_DECISION.md)。
 
 ```bash
 bash train_unified.sh --subject <对象>
@@ -95,7 +97,7 @@ bash train_unified.sh --subject user1 -- --no-densify
 
 `--free-static-geometry` 只用于实验；默认冻结躯干几何。
 
-## 5. 生长模型（实验）
+## 5. 生长模型（主线）
 
 `train_growth.sh` 从纯头模型出发，用颈根环按图像铺出自由高斯躯干：
 
@@ -104,7 +106,8 @@ bash train_unified.sh --subject user1 -- --no-densify
 - 不做归属推理，也不做配额加密；
 - 视角按整体旋转。
 
-它是统一模型之外的实验变体，不进入主线评测结论。细节与限制见 `docs/GROWTH.md`。
+它是当前主线：目标是把肩/衣领补成 2.5D 自由壳，不追求躯干 3D。细节与限制见
+`docs/GROWTH.md`。
 
 ## 6. 损失与训练循环
 

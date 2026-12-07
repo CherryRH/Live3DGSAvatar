@@ -19,6 +19,12 @@
 # 产物：models/<对象>/<work>/（+ <work>_init/ 保留合并后的初始权重，便于 A/B）
 # 配方：configs/train_unified.yaml（步数、densify/策略、默认头/躯干层）
 set -euo pipefail
+
+cat >&2 <<'EOF'
+[deprecated] unified 已冻结为 3D 参考，不再作为主线交付。
+            当前主线：bash train_growth.sh --subject <对象> --init-work avatar
+            决策：docs/ROUTE_DECISION.md
+EOF
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 

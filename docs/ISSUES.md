@@ -5,7 +5,8 @@
 
 | 主题 | 决策 | 原因 |
 |---|---|---|
-| 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是实验变体 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
+| 当前路线 | 2026-12-07 起 `growth` 为主线；`unified` 冻结为 3D 参考，不进入默认交付 | unified 的颈/领口与静态躯干难以在当前数据下解决；growth 的 2.5D 肩壳更适合近期目标。见 `docs/ROUTE_DECISION.md` |
+| 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干（参考）；`growth` 是头 + 自由肩壳（主线） | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
 | 头层来源 | `unified` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
 | `train_avatar.sh --repair-work/--base` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始；unified 的头层用 `--head-work` |
 | mask | `rgb=full`，`base/avatar=surface`，`unified/growth=full` | 纯头只对 FLAME 支撑面负责；有躯干就必须看衣服 |

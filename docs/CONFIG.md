@@ -1,5 +1,8 @@
 # 配置
 
+> 2026-12-07 起 `growth` 为主线；`unified` 相关配置保留为冻结参考，
+> 不再作为默认入口。决策见 [`ROUTE_DECISION.md`](ROUTE_DECISION.md)。
+
 取值顺序：**命令行 > `configs/local.yaml` > 仓库配置 > 代码兜底**。
 `configs/local.yaml` 只放机器相关项（路径、SyncFix、设备、端口），不入库。
 
@@ -124,7 +127,7 @@ min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`
 | `mask/key_threshold/inpaint/max_head_black` | 抠图 |
 | `syncfix_batch/sharpen` | SyncFix 推理 |
 
-### unified
+### unified（冻结参考）
 
 初始头层取 `configs/models.yaml` 的 `unified.head`（avatar）；命令行 `--head-work` 可覆盖。
 
@@ -167,7 +170,7 @@ alpha_weight/ref_frames`。
 区域损失是实验路径：`train.py --regions` 或 `train_growth.sh` 会读
 `datasets/<对象>/region_masks.npz`。权重与接缝宽度使用代码默认
 （head/collar/torso = 1.0/0.8/0.6，band 20 px），没有单独的 YAML。
-主线统一模型用 ownership，不读区域掩码；评测的区域指标只读
+当前主线 growth 读取区域掩码；unified 参考用 ownership，不读区域掩码；评测的区域指标只读
 `region_masks.npz`。
 
 ## 5. system.yaml / render.yaml
