@@ -14,8 +14,9 @@ run_tracking.sh（realdenseface）
 ```
 
 实时驱动路径不加载 FLAME2023：顶点由追踪服务算好再发回。离线要合成"头转"
-视角时，`tracking/pose_drive.py` 会加载 FLAME2023 —— 它需要每个顶点的
-LBS 权重来把烘焙网格绕颈关节转出去。
+视角时，`tracking/pose_drive.py` 会加载 FLAME2023 —— 转头只需要颈关节位置
+（身体平移/支点带仍用 LBS 权重），然后把整张网格绕颈关节做刚性旋转
+（与 RDF 的 `global` 整头语义一致）。
 
 ## 2. 二进制协议
 
@@ -77,6 +78,10 @@ blend_weight: [exp 100][head 6][jaw 6][eyes 12][eyelids 2][trans 3]
 
 - 轴角 → rot6d（旋转矩阵前两行）；
 - 头姿是 `global @ neck` 的复合；`compose_head=False` 可只看 global；
+- `build_dataset` 对 RDF 来源**不做**颈椎蒙皮重烘焙：`mesh` 直接用
+  `rdf.verts`，`blend_weight` 的头姿段保留 `global @ neck` 复合值；
+  `PoseDriver.turn` 也是整头刚性旋转。离线数据集、`rdf_tracking.npz` 与
+  `live` 的语义因此一致。
 - 眼睑 RDF 不输出，填 0；
 - RDF `trans` 在其相机空间，不能直接当世界平移；需要标定。
 

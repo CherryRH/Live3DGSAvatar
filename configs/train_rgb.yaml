@@ -1,6 +1,7 @@
-# RGB 参照配方：各向同性初始化 + 高 lr + L1/SSIM 0.1、黑底；
-# 不掺 spill/alpha、修复图与加密。通用参数在 train.yaml。
+# rgb：最简单的全图纯头对照（各向同性、黑底、无 spill/alpha/修复图）。
+# 不改它的模型/损失语义；只作为回归基线。
 recipe: rgb
+family: rgb
 model_config: configs/model_rgb.yaml
 xyz_lr: null
 ssim_weight: 0.1

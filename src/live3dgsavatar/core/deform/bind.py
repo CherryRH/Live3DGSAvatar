@@ -160,6 +160,10 @@ class Binding:
     face_id: torch.Tensor
     face_bary: torch.Tensor
     valid_mask: torch.Tensor
+    #: `[N]` bool，True = **未绑定**（自由高斯）：它的 `xyz` 就是世界坐标，
+    #: 不参与任何形变。生长路线的躯干段用它 —— 长出来之后就不再属于某个
+    #: 三角面，也不该跟着头动。``None`` 表示"全部绑定"（老模型/老代码）。
+    detached: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
         if self.face_id.ndim != 1:
@@ -170,14 +174,26 @@ class Binding:
                 f"（N = {self.face_id.shape[0]}）")
         if self.valid_mask.dtype != torch.bool:
             raise ValueError("valid_mask 应为 bool")
+        if self.detached is not None:
+            if self.detached.shape != self.face_id.shape:
+                raise ValueError(
+                    f"detached 形状应为 {tuple(self.face_id.shape)}，"
+                    f"实际 {tuple(self.detached.shape)}")
+            if self.detached.dtype != torch.bool:
+                raise ValueError("detached 应为 bool")
 
     @property
     def num_gaussians(self) -> int:
         return self.face_id.shape[0]
 
+    @property
+    def num_detached(self) -> int:
+        return 0 if self.detached is None else int(self.detached.sum())
+
     def to(self, device: torch.device | str) -> "Binding":
         return Binding(self.face_id.to(device), self.face_bary.to(device),
-                       self.valid_mask.to(device))
+                       self.valid_mask.to(device),
+                       None if self.detached is None else self.detached.to(device))
 
 
 class MeshBinder:
@@ -228,6 +244,27 @@ class MeshBinder:
 
         face_id = self.binding.face_id
         bary = self.binding.face_bary.to(dtype=mesh.verts.dtype, device=mesh.verts.device)
+        # 未绑定（"自由"）行：`xyz` 就是世界坐标，直接透传。为了让下面那条
+        # 索引校验与 gather 不被伪装成面下标，先把它们的 face_id 临时换成 0，
+        # 算完再用 where 覆盖回原值。
+        detached = self.binding.detached
+        if detached is not None:
+            detached = detached.to(device=face_id.device)
+            if int(detached.numel()) != int(face_id.numel()):
+                raise ValueError(
+                    f"detached 长度 {int(detached.numel())} 与 face_id "
+                    f"{int(face_id.numel())} 不一致")
+            if bool(detached.any()) and bool(detached.all()):
+                # 全是自由高斯：连 TBN 都不用算
+                return GaussianSet(
+                    xyz=gaussians.xyz,
+                    rotation=gaussians.rotation,
+                    scaling=gaussians.scaling,
+                    opacity=gaussians.opacity,
+                    color=gaussians.color,
+                    space="world",
+                )
+            face_id = torch.where(detached, torch.zeros_like(face_id), face_id)
 
         # 索引合法性：**负索引会被 PyTorch 当作「从末尾数」而静默取到错误的三角面**，
         # 越界索引同样不会报错。必须在 gather 之前拦截。
@@ -256,6 +293,11 @@ class MeshBinder:
         xyz = (binding_rot @ gaussians.xyz.unsqueeze(-1)).squeeze(-1) + offset
 
         rot = quaternion_multiply(matrix_to_quaternion(binding_rot), gaussians.rotation)
+
+        if detached is not None and bool(detached.any()):
+            keep = detached.view(1, -1, 1)
+            xyz = torch.where(keep, gaussians.xyz, xyz)
+            rot = torch.where(keep, gaussians.rotation, rot)
 
         return GaussianSet(
             xyz=xyz,

@@ -26,6 +26,19 @@ import torch
 
 from ..config import Config, model_dir, resolve_data_dir, resolve_model_ply
 
+
+def _load_obj_arrays(path: Path):
+    """读 OBJ 的 (verts, faces)，给网格视图用。"""
+    import numpy as np
+
+    V, F = [], []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.startswith("v "):
+            V.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("f "):
+            F.append([int(tok.split("/")[0]) - 1 for tok in line.split()[1:4]])
+    return np.asarray(V, np.float64), np.asarray(F, np.int64)
+
 # ⚠️ 直接从 `..core.types` 导入 `Mesh`。若写成 `import ..core.types as types`
 #    会遮蔽标准库的 `types` 模块，间接依赖随之行为异常且极难排查。
 from ..core.metrics import psnr_pair
@@ -284,13 +297,21 @@ class Session:
         # 载入全部才能让「数据集帧」滑块走满全程。
         # ⚠️ 不要改用 `render.frames`（那是渲染测试的采样量，会让滑块被夹住）。
         preload = int(cfg.get("app.preload_frames", -1))
+        # 分层的"合并模型"带一段逐帧不动的静态子网格（躯干）；它把拓扑扩展成
+        # FLAME + 躯干，一个 avatar 就能渲染两层。没有就返回 None，走原路径。
+        from ..data.static_layer import resolve_static_mesh
+        static_path = resolve_static_mesh(model_ply.parent)
         # ⚠️ 显式给出设备：`load_scene` 会把**帧、拓扑、相机**统一搬到该设备，
         #    下面的 `load_ply(device="cuda")` 与 `Camera.to("cuda")` 才与之一致。
-        scene = load_scene(cfg, frames=preload, device=self.device)
+        scene = load_scene(cfg, frames=preload, device=self.device,
+                           static_mesh=static_path)
 
         av_cfg = resolve_avatar_config(cfg, model_ply)
         try:
             avatar = load_ply(model_ply, config=av_cfg, device=self.device)
+            # 生长模型没有 static_mesh：靠"自由高斯"判定它有没有身体
+            from ..tracking.view_turn import mark_body
+            mark_body(scene, avatar)
         except ValueError as e:
             # 早期"双倍高斯"实验（capacity/v2）留下的模型无法用当前格式加载
             hint = ""
@@ -298,6 +319,7 @@ class Session:
                 hint = ("\n        该模型可能是早期容量实验（如 cap2）的产物；"
                         "当前版本只支持 v1 格式，请删除该目录或重新训练。")
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
+
 
         # 旧的几何初始化产物训练时用前表面门控；GUI 渲染保持一致。
         self._frontface = model_ply.parent.name.startswith(
@@ -377,8 +399,11 @@ class Session:
             return self.state()
 
         preload = int(self.cfg.get("app.preload_frames", -1))
+        from ..data.static_layer import resolve_static_mesh
+        static_path = (resolve_static_mesh(self.model_path.parent)
+                       if self.model_path is not None else None)
         scene = load_scene(self.cfg, frames=preload, device=self.device,
-                           data_dir=data_dir)
+                           data_dir=data_dir, static_mesh=static_path)
 
         # 拓扑必须与模型训练时的一致：每个高斯都绑在"某个面 + 重心坐标"上，
         # 面数或顶点数一变，绑定就指向了错的三角形。
@@ -583,7 +608,9 @@ class Session:
             return self._pose_driver
         try:
             from ..tracking.pose_drive import PoseDriver
-            self._pose_driver = PoseDriver(Path(dirp))
+            from ..tracking import view_turn
+            self._pose_driver = PoseDriver(
+                Path(dirp), neck_skin=getattr(self.scene, "static", None) is not None)
         except Exception:
             self._pose_driver = None
         self._pose_driver_dir = Path(dirp)
@@ -592,23 +619,42 @@ class Session:
     def _view_camera(self, mesh):
         """当前帧的相机。
 
-        有 yaw/pitch 时优先按 **头转**（语义同 GT）：相机保持不动，由
-        `PoseDriver` 改网格的头姿。没有 RDF 跟踪结果才退回绕头心转相机。
+        yaw/pitch 的语义由拓扑决定（`tracking/view_turn.py`）：
+
+        - 纯头模型：**头转**（相机不动，`PoseDriver` 改头姿）；没有 RDF 跟踪
+          结果才退回绕头心转相机。
+        - 复合拓扑（带静态躯干）：**整体旋转** —— 相机绕模型中心转，静态躯干
+          跟着视角一起看侧面；这是 GUI 的 3D 质量检查，不是头/躯干相对运动。
         """
         if not self._view_shifted or self._w2c_cpu is None:
             return self.camera
-        if self._turn_driver() is not None:
-            return self.camera
-        from ..core.camera import orbit_w2c
-        from ..core.types import Camera
+        from ..tracking import view_turn
 
-        center = mesh[0].mean(dim=0).detach().cpu()
-        w2c = orbit_w2c(self._w2c_cpu, center,
-                        float(self.params.yaw), float(self.params.pitch))
-        return Camera(K=self.scene.K,
-                      w2c=w2c.unsqueeze(0).to(self.device),
-                      width=self.scene.width,
-                      height=self.scene.height).to(self.device)
+        if not view_turn.is_body_rotation(self.scene):
+            return self.camera
+        # `mesh` 是当前帧的完整顶点（复合拓扑已含静态段）→ 转轴是整模型中心
+        return view_turn.orbit_camera(
+            self.scene, mesh, self._w2c_cpu,
+            float(self.params.yaw), float(self.params.pitch),
+            device=self.device)
+
+    def _append_static(self, verts: torch.Tensor,
+                       index: int | None = None) -> torch.Tensor:
+        """把合并模型的静态段接回顶点末尾（`[B,V,3]`）。
+
+        合并模型（`scripts/merge_avatar_layers.py`）的拓扑是 FLAME + 躯干；但
+        `PoseDriver.turn()` 只返回 FLAME 顶点。静态段逐帧不变，拼回去即可
+        （实现只有一处：`Scene.append_static`）。
+        """
+        scene = self.scene
+        if scene is None or getattr(scene, "static", None) is None:
+            return verts
+        return scene.append_static(verts, index=index)
+
+    def _mesh_from_head(self, mesh):
+        """头/牙齿 `[1,V,3]` → 渲染用 Mesh（拓扑/UV 来自数据集）。"""
+        return Mesh(verts=mesh, faces=self.scene.faces, uvs=self.scene.uvs,
+                    uv_faces=self.scene.uv_faces)
 
     def render(self) -> tuple[torch.Tensor, "torch.Tensor | None", dict]:
         """按当前参数渲染一帧。
@@ -630,20 +676,23 @@ class Session:
         t_all = time.perf_counter()
 
         mesh, blend_weight = self._frame_inputs()
-        if self._view_shifted:
-            driver = self._turn_driver()
-            if driver is not None and self.timeline is not None:
-                try:
-                    turned = driver.turn(int(self.timeline.index),
-                                         float(self.params.yaw),
-                                         float(self.params.pitch))
-                    mesh = turned.mesh.unsqueeze(0).to(self.device)
-                    blend_weight = turned.weight.unsqueeze(0).to(self.device)
-                except Exception:
-                    pass
+        from ..tracking import view_turn
 
-        m = Mesh(verts=mesh, faces=self.scene.faces,
-                 uvs=self.scene.uvs, uv_faces=self.scene.uv_faces)
+        driver = self._turn_driver() if self._view_shifted else None
+        if (not view_turn.is_body_rotation(self.scene) and driver is not None
+                and self.timeline is not None):
+            try:
+                turned = driver.turn(int(self.timeline.index),
+                                     float(self.params.yaw),
+                                     float(self.params.pitch))
+                mesh = self._append_static(
+                    turned.mesh.unsqueeze(0).to(self.device),
+                    index=int(self.timeline.index))
+                blend_weight = turned.weight.unsqueeze(0).to(self.device)
+            except Exception:
+                pass
+
+        m = self._mesh_from_head(mesh)
         bg = torch.tensor(self.params.background, dtype=torch.float32, device=self.device)
 
         # 相机与缩放系数可能在运行期改过
@@ -675,6 +724,156 @@ class Session:
         self.peak_memory_mib = max(
             self.peak_memory_mib, torch.cuda.max_memory_allocated() / 2**20)
         return rgb, target, timings
+
+    def mesh_view_png(self, yaw: float | None = None,
+                      pitch: float | None = None,
+                      frame: int | None = None,
+                      torso: str = "trans") -> bytes:
+        """当前帧的网格线框（FLAME + 躯干），给前端"网格视图"用。
+
+        旋转语义与渲染**同源**（`tracking/view_turn.py`），这里不允许再判一次：
+
+        - **纯头模型**：转头（`PoseDriver.turn`）。躯干是
+          `datasets/<对象>/torso.obj` 覆盖层，整块跟着**转完之后**的颈根环绕，
+          拖 yaw 时领口和脖子一起走，不会撕裂。
+        - **复合拓扑（带静态躯干）**：整体旋转 —— 相机绕模型中心转，顶点不动。
+          躯干直接画模型自己的静态段（`scene.static`），**不再叠** `torso.obj`：
+          两份几何不是同一份（三角化与口径都不同），叠上去就是两圈对不上的领口，
+          看起来像"躯干没跟着转"。
+
+        两种模式下 `yaw/pitch` 的含义与同一次渲染完全一致 —— 网格视图里断在
+        哪里，画面上就断在哪里。
+        """
+        if not self.ready:
+            raise RuntimeError("会话尚未加载模型")
+        from PIL import Image, ImageDraw
+        import numpy as np
+
+        from ..tracking import view_turn
+
+        scene = self.scene
+        body = view_turn.is_body_rotation(scene)
+        fidx = (int(frame) if frame is not None
+                else int(self.timeline.index if self.timeline is not None else 0))
+        vy = float(self.params.yaw if yaw is None else yaw)
+        vp = float(self.params.pitch if pitch is None else pitch)
+        shifted = abs(vy) > 1e-6 or abs(vp) > 1e-6
+
+        # ---- 顶点：静态段一定接回去（复合面表要索引到它）----
+        if frame is not None:
+            driver0 = self._turn_driver()
+            if driver0 is not None:
+                mesh = self._append_static(
+                    driver0.mesh[fidx].unsqueeze(0), index=fidx).to(self.device)
+            else:
+                mesh = scene.frames_tensor([fidx], device=self.device)
+        else:
+            mesh, _ = self._frame_inputs()
+
+        # ---- 头转只发生在纯头模型上；复合拓扑一律走相机绕转 ----
+        turned_mesh = None
+        if shifted and not body:
+            driver = self._turn_driver()
+            if driver is not None and self.timeline is not None:
+                try:
+                    turned = driver.turn(fidx, vy, vp)
+                    turned_mesh = turned.mesh.to(self.device)
+                    mesh = self._append_static(
+                        turned.mesh.unsqueeze(0), index=fidx).to(self.device)
+                except Exception:
+                    turned_mesh = None
+
+        # live 源只给 FLAME 顶点：复合面表要索引静态段，缺了就补回去
+        full_v = (int(scene.frames[0]["mesh"].shape[0])
+                  if len(scene.frames) else int(mesh.shape[1]))
+        if scene.static is not None and int(mesh.shape[1]) != full_v:
+            mesh = self._append_static(
+                mesh, index=int(self.timeline.index)
+                if self.timeline is not None else None)
+
+        V = mesh[0].detach().cpu().numpy().astype(np.float64)
+        faces = scene.faces.detach().cpu().numpy()
+
+        # ---- 相机：整体旋转时与 `_view_camera` 同一套（绕整模型中心）----
+        w2c = np.eye(4)
+        if body and shifted and self._w2c_cpu is not None:
+            w2c = view_turn.orbit_camera(
+                scene, mesh[0], self._w2c_cpu, vy, vp,
+                device=str(self.device)).w2c[0].detach().cpu().numpy()
+            w2c = w2c.astype(np.float64)
+        else:
+            w2c[:3, :3] = scene.R.detach().cpu().numpy()
+            w2c[:3, 3] = scene.T.detach().cpu().numpy()
+        K = scene.K.detach().cpu().numpy().astype(np.float64)
+        R = w2c[:3, :3]
+        T = w2c[:3, 3]
+        cam_center = -R.T @ T
+
+        W, H = int(self.scene.width), int(self.scene.height)
+        img = Image.new("RGB", (W, H), (18, 20, 26))
+        draw = ImageDraw.Draw(img)
+
+        def project(verts):
+            cam = verts @ R.T + T
+            z = cam[:, 2]
+            uv = (cam @ K.T)
+            uv = uv[:, :2] / np.clip(z[:, None], 1e-6, None)
+            return uv, z
+
+        def draw_mesh(verts, f, color, width=1, cull=True):
+            """向量化裁剪 + 去重边；逐 face 的 Python 循环在大网格上会卡住渲染。"""
+            tris = np.asarray(f, dtype=np.int64)
+            if tris.size == 0:
+                return
+            uv, z = project(verts)
+            ok = (z[tris] > 0.01).all(axis=1)
+            if cull:
+                v0 = verts[tris[:, 0]]
+                v1 = verts[tris[:, 1]]
+                v2 = verts[tris[:, 2]]
+                n = np.cross(v1 - v0, v2 - v0)
+                c = (v0 + v1 + v2) / 3.0
+                ok &= np.einsum("ij,ij->i", n, cam_center[None, :] - c) > 0
+            tris = tris[ok]
+            if tris.size == 0:
+                return
+            edges = np.concatenate(
+                [tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0)
+            edges = np.unique(np.sort(edges, axis=1), axis=0)
+            for a, b in edges:
+                draw.line([(float(uv[a, 0]), float(uv[a, 1])),
+                           (float(uv[b, 0]), float(uv[b, 1]))],
+                          fill=color, width=width)
+
+        # 实际绘制：FLAME（灰）+ 躯干（橙）
+        head_faces = (faces[(faces < 5023).all(axis=1)]
+                      if faces.ndim == 2 else faces)
+        draw_mesh(V[:5023], head_faces, (110, 150, 190))
+        n_static = 0 if scene.static is None else int(scene.static.num_verts)
+        n_flame = int(V.shape[0]) - n_static
+        if n_static > 0 and faces.ndim == 2:
+            tube_faces = faces[(faces >= n_flame).all(axis=1)]
+            if tube_faces.size and torso != "off":
+                draw_mesh(V, tube_faces, (255, 170, 90), cull=False)
+        elif n_static == 0 and torso != "off":
+            torso_path = Path(str(self._active_dataset_dir)) / "torso.obj"
+            if torso_path.is_file():
+                tv, tf = _load_obj_arrays(torso_path)
+                draw_mesh(tv, tf, (255, 170, 90), cull=False)
+
+        # PIL 默认字体没有中文字形，这里用 ASCII 标出旋转语义（body/head）
+        try:
+            from PIL import ImageFont
+            font = ImageFont.load_default(size=18)
+        except (TypeError, ImportError):
+            font = None
+        scope = "body" if body else "head"
+        draw.text((10, 8), f"yaw {vy:+.0f}  pitch {vp:+.0f}  [{scope}]",
+                  fill=(225, 225, 230), font=font)
+        import io
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
 
     def _current_index(self) -> int:
         """当前**驱动帧号**：live 模式由取帧线程持有，其余看 timeline。"""
@@ -743,7 +942,10 @@ class Session:
         if (rgba.shape[1], rgba.shape[0]) != (w, h):
             im = Image.fromarray(rgba).resize((w, h), Image.LANCZOS)
             rgba = np.asarray(im)
-        return np.ascontiguousarray(rgba[..., :3]), rgba[..., 3] > 127
+        from ..data.rgba import composite_rgba_uint8
+
+        rgb, mask = composite_rgba_uint8(rgba, self.params.background)
+        return np.ascontiguousarray(rgb), mask
 
     def _get_target(self, index: int, w: int, h: int, key: tuple):
         """取目标帧：先查内存池，未命中则同步解码并**预取下一帧**。

@@ -888,3 +888,83 @@ def test_no_free_layer_api_or_config_left() -> None:
                 if pattern in text:
                     hits.append(f"{path.relative_to(REPO_ROOT)}: {pattern}")
     assert hits == [], f"仍有自由层残留：{hits}"
+
+
+# 允许"只有 docstring、没有语句"的函数：它们是协议桩，语义就是空实现。
+_EMPTY_BODY_ALLOWED = {
+    ("training/trainer.py", "on_start"),
+    ("training/trainer.py", "on_step"),
+    ("training/trainer.py", "on_eval"),
+    ("training/trainer.py", "on_end"),
+    ("tracking/frame_source.py", "close"),
+}
+
+
+def test_no_accidentally_empty_functions() -> None:
+    """函数体只剩 docstring ⇒ 大概率是批量编辑切掉了实现（返回 None）。
+
+    曾经这样把 `Session._mesh_from_head` 切空，GUI 渲染直接 AttributeError；
+    单元测试没覆盖到渲染路径，所以没被发现。协议桩走显式白名单。
+    """
+    import ast
+
+    problems: list[str] = []
+    roots = [SRC, SCRIPTS]
+    for root in roots:
+        for path in sorted(root.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            rel = path.relative_to(SRC) if SRC in path.parents else path.name
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                body = list(node.body)
+                if (body and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)):
+                    body = body[1:]
+                if body:
+                    continue
+                key = (str(rel), node.name)
+                if key in _EMPTY_BODY_ALLOWED:
+                    continue
+                problems.append(f"{path}:{node.lineno} {node.name}()")
+    assert not problems, "函数体只剩 docstring（疑似实现被误删）：\n  " + "\n  ".join(
+        problems)
+
+
+UNIFIED = SRC / "unified"
+#: 共享层：统一模型可以依赖它们，它们**不能**反向依赖统一模型
+SHARED_LAYERS = ("core", "data", "training", "pipeline", "app", "evaluation")
+
+
+def test_shared_layers_do_not_import_unified() -> None:
+    """统一模型（`unified/`）是上层策略，只能由入口脚本调用。
+
+    守住这条边界，Stage 1 的策略实验才动不到 `training/` 与 `pipeline/` 的
+    公共行为 —— 纯头三条配方依赖它们保持原样。
+    """
+    violations: list[str] = []
+    for name in SHARED_LAYERS:
+        root = SRC / name
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            for lineno, module in _imports(path):
+                if module.startswith("live3dgsavatar.unified"):
+                    violations.append(f"{path.relative_to(SRC)}:{lineno} → {module}")
+    assert not violations, (
+        "共享层反向依赖了 unified/：\n  " + "\n  ".join(violations))
+
+
+def test_train_script_does_not_own_unified_route() -> None:
+    """`scripts/train.py` 是分层路线：不得又开始拼静态段/冻结躯干。
+
+    这两件事现在只属于 `scripts/train_unified.py`（见 `docs/UNIFIED.md`）。
+    """
+    text = (SCRIPTS / "train.py").read_text(encoding="utf-8")
+    for token in ("static_mesh_from_config", "StaticLayer", "freeze_static",
+                  "live3dgsavatar.unified"):
+        assert token not in text, f"scripts/train.py 又出现了 {token!r}"

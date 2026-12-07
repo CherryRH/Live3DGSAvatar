@@ -12,8 +12,9 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+
+from ..data.view_label import LABEL_RE, parse_view_label
 
 __all__ = ["ViewSpec", "candidate_views", "grid_size", "parse_view_label",
            "LABEL_RE"]
@@ -89,9 +90,6 @@ def grid_size(*args, **kwargs) -> int:
 
 
 #: 候选标签：`yaw+40_pitch+20_roll+0_frame00348`（`find_defects.py` 产出）
-LABEL_RE = re.compile(r"yaw([+-]\d+)_pitch([+-]\d+)_roll([+-]\d+)_(.+)")
-
-
 def parse_view_label(label: str) -> dict:
     """把候选标签拆成 `{yaw, pitch, roll, expr}`（角度为 float）。
 

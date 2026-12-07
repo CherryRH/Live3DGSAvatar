@@ -245,7 +245,7 @@ def test_models_endpoint_lists_models_and_current() -> None:
 def test_place_image_moves_and_skips(tmp_path) -> None:
     from PIL import Image
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src" / "a.png"
     src.parent.mkdir()
     Image.new("RGB", (4, 4)).save(src)
@@ -282,7 +282,7 @@ def test_check_destination_handles_in_place_baking(tmp_path) -> None:
     """来源就是目标目录时：已 baked 就跳过，是 rdf 就允许原地烘焙。"""
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     d = tmp_path / "ds"
     d.mkdir()
 

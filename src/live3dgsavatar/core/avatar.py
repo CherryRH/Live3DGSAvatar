@@ -170,6 +170,10 @@ class GaussianAvatar(nn.Module):
 
         n = int(self.binding_face_id.shape[0])
         k = config.num_basis
+        self.register_buffer(
+            "binding_detached",
+            (torch.zeros(n, dtype=torch.bool) if binding.detached is None
+             else binding.detached.to(torch.bool)))
         self.num_gaussians = n
         self.num_basis = k
         # `valid_binding_mask` 有两种语义：
@@ -230,7 +234,17 @@ class GaussianAvatar(nn.Module):
             face_id=self.binding_face_id,
             face_bary=self.binding_face_bary,
             valid_mask=self.valid_binding_mask,
+            detached=self.binding_detached,
         )
+
+    @property
+    def detached_rows(self) -> torch.Tensor:
+        """`[N]` bool，True = 未绑定（世界坐标、不参与形变）的行。"""
+        return self.binding_detached
+
+    @property
+    def num_detached(self) -> int:
+        return int(self.binding_detached.sum())
 
     def build_blend_field(self, use_cuda_kernel: bool = False) -> GaussianBlendField:
         """构造 `BlendField`：驱动参数 → 切空间高斯。"""
@@ -365,6 +379,8 @@ class GaussianAvatar(nn.Module):
             opacity_all = self.opacity.data
         self.binding_face_id = cat(self.binding_face_id, self.binding_face_id[idx])
         self.binding_face_bary = cat(self.binding_face_bary, self.binding_face_bary[idx])
+        self.binding_detached = cat(self.binding_detached,
+                                    self.binding_detached[idx])
         if getattr(self, "_mask_per_gaussian", False):
             self.valid_binding_mask = cat(self.valid_binding_mask,
                                           self.valid_binding_mask[idx])
@@ -393,6 +409,7 @@ class GaussianAvatar(nn.Module):
             raise RuntimeError("剪枝后模型为空")
         self.binding_face_id = self.binding_face_id[keep].clone()
         self.binding_face_bary = self.binding_face_bary[keep].clone()
+        self.binding_detached = self.binding_detached[keep].clone()
         if getattr(self, "_mask_per_gaussian", False):
             self.valid_binding_mask = self.valid_binding_mask[keep].clone()
         for name in ("xyz", "opacity", "scaling", "rotation", "color"):
@@ -403,6 +420,111 @@ class GaussianAvatar(nn.Module):
         self.num_gaussians = int(keep.sum())
         self._binder_cache = None
         return removed
+
+    # ------------------------------------------------------- 自由高斯（生长） --
+    def append_free(self, xyz: torch.Tensor, color: torch.Tensor,
+                    scaling: torch.Tensor, rotation: torch.Tensor,
+                    opacity: torch.Tensor) -> int:
+        """追加一批**未绑定**的高斯（生长路线的"出生"）。
+
+        与 `split_unified` 的分工：那个是"复制已有高斯"（继承父行的面/基），
+        这个是从**图像证据**造新行 —— 它不属于任何三角面，`xyz` 直接是
+        **世界坐标**，形变基为零且永远冻结（`detach` 语义）。所以出生不需要
+        拓扑、不受 texel 容量约束，也不会跟着头动。
+
+        Args:
+            xyz: `[M, 3]` 世界坐标
+            color: `[M, 1, 3]` SH DC 系数（用 `rgb2sh0` 从 [0,1] 颜色转）
+            scaling: `[M, 3]` **线性**尺度（米），内部转 log
+            rotation: `[M, 4]` 四元数 WXYZ
+            opacity: `[M, 1]` **logit**（用 `inverse_sigmoid`）
+
+        Returns:
+            实际追加的行数
+        """
+        m = int(xyz.shape[0])
+        if m == 0:
+            return 0
+        for name, t, shape in (("color", color, (m, 1, 3)),
+                               ("scaling", scaling, (m, 3)),
+                               ("rotation", rotation, (m, 4)),
+                               ("opacity", opacity, (m, 1))):
+            if tuple(t.shape) != shape:
+                raise ValueError(
+                    f"append_free: {name} 形状应为 {shape}，实际 {tuple(t.shape)}")
+        dev = self.xyz.device
+        dt = self.xyz.dtype
+        cat = torch.cat
+
+        def grow(param, rows):
+            return nn.Parameter(cat([param.data, rows.to(device=dev, dtype=dt)],
+                                    dim=0))
+
+        self.xyz = grow(self.xyz, xyz)
+        self.opacity = grow(self.opacity, opacity)
+        self.scaling = grow(self.scaling, torch.log(scaling.clamp_min(1e-6)))
+        self.rotation = grow(self.rotation, rotation)
+        self.color = grow(self.color, color)
+        self.binding_face_id = cat([self.binding_face_id,
+                                    torch.full((m,), -1, dtype=torch.long,
+                                               device=dev)])
+        self.binding_face_bary = cat([
+            self.binding_face_bary,
+            torch.tensor([0.0, 0.0, 1.0], device=dev, dtype=torch.float32)
+            .repeat(m, 1)])
+        self.binding_detached = cat([
+            self.binding_detached,
+            torch.ones(m, dtype=torch.bool, device=dev)])
+        if getattr(self, "_mask_per_gaussian", False):
+            self.valid_binding_mask = cat([
+                self.valid_binding_mask,
+                torch.ones(m, dtype=torch.bool, device=dev)])
+
+        zeros = torch.zeros(self.num_basis, m, 3, device=dev, dtype=dt)
+        self.xyz_b = nn.Parameter(cat([self.xyz_b.data, zeros], dim=1))
+        self.rotation_b = nn.Parameter(cat(
+            [self.rotation_b.data, torch.zeros(self.num_basis, m, 4,
+                                              device=dev, dtype=dt)], dim=1))
+        self.color_b = nn.Parameter(cat(
+            [self.color_b.data, torch.zeros(self.num_basis, m, 1, 3,
+                                            device=dev, dtype=dt)], dim=1))
+        self.num_gaussians = int(self.num_gaussians) + m
+        self._binder_cache = None
+        return m
+
+    def detach_rows(self, mask: torch.Tensor,
+                    world_xyz: torch.Tensor | None = None) -> int:
+        """把绑定行改成"自由"行（**毕业**）：烘位置、清形变基。
+
+        生长路线里"头层长出来的高斯一旦进入躯干区就不再属于头" —— 这里就是
+        那一步。`xyz` 从"切空间偏移"改成"世界坐标"，形变基清零并且之后由
+        `RowFreezer` 的列掩码永久冻结。
+
+        Args:
+            mask: `[N]` bool，要毕业的行
+            world_xyz: `[N, 3]` 这些行在**参考姿态**下的世界坐标；``None`` 表示
+                调用方已经写过 `xyz`（少见，留作测试）
+
+        Returns:
+            实际转换的行数
+        """
+        mask = mask.to(device=self.xyz.device, dtype=torch.bool)
+        k = int(mask.sum())
+        if k == 0:
+            return 0
+        with torch.no_grad():
+            if world_xyz is not None:
+                self.xyz.data[mask] = world_xyz.to(device=self.xyz.device,
+                                                   dtype=self.xyz.dtype)[mask]
+            self.xyz_b.data[:, mask] = 0.0
+            self.rotation_b.data[:, mask] = 0.0
+            self.color_b.data[:, mask] = 0.0
+            self.binding_face_id[mask] = -1
+            self.binding_face_bary[mask] = torch.tensor(
+                [0.0, 0.0, 1.0], device=self.xyz.device, dtype=torch.float32)
+            self.binding_detached[mask] = True
+        self._binder_cache = None
+        return k
 
     def residual_indices(self, face_score: torch.Tensor, count: int, *,
                          min_opacity: float = 0.01,

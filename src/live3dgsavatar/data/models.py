@@ -89,7 +89,7 @@ def list_models(cfg: Config) -> list[ModelInfo]:
 
 def promote_model(*, source_ply: Path, structure_config: Path,
                   report: Path | None, target: Path,
-                  force: bool = False) -> Path:
+                  force: bool = True) -> Path:
     """把一个训练好的模型装进 `models/<对象>/<版本>/`，供渲染直接使用。
 
     拷贝三样东西：
@@ -98,9 +98,11 @@ def promote_model(*, source_ply: Path, structure_config: Path,
     - `config.yaml`：结构配置的可读副本（换机器/人工查看用）
     - `report.json`：训练/微调指标（可选，便于回溯来源）
 
+    目标已有同名模型时**直接覆盖**：训练产物就在 `models/<对象>/<work>`，
+    不需要"promote/--force"这套确认流程（版本名就是唯一标识）。
+
     Raises:
         FileNotFoundError: 源模型不存在
-        FileExistsError: 目标已有 `model.ply` 且没给 `force`
     """
     import shutil
 

@@ -26,3 +26,36 @@ def compare(a, b, atol: float, what: str = "") -> tuple[bool, str]:
         d = float((a - b).abs().max())
         return False, f"{what}: max|Δ|={d:.3e} 超过容差 {atol:.0e}"
     return True, ""
+
+
+class patched:
+    """临时替换模块属性（等价于 pytest 的 monkeypatch，但**不依赖夹具**）。
+
+    项目的零依赖测试运行器不提供 `monkeypatch`，而这里有 7 个测试要用它。
+    用上下文管理器写成自洽工具，pytest 与本运行器下行为一致：
+
+        with patched(render_mod, forward_avatar=fake):
+            ...
+    """
+
+    def __init__(self, module, **attrs):
+        self._module = module
+        self._new = attrs
+        self._old: dict = {}
+
+    def __enter__(self):
+        for name, value in self._new.items():
+            self._old[name] = getattr(self._module, name, _MISSING)
+            setattr(self._module, name, value)
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        for name, old in self._old.items():
+            if old is _MISSING:
+                delattr(self._module, name)
+            else:
+                setattr(self._module, name, old)
+        return False
+
+
+_MISSING = object()

@@ -18,21 +18,28 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from script_loader import load_script
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "render_test.py"
+COMMAND = REPO_ROOT / "src" / "live3dgsavatar" / "commands" / "render_test.py"
+IMPL = REPO_ROOT / "src" / "live3dgsavatar" / "evaluation" / "render_report.py"
 
 
-def _load():
-    return load_script(SCRIPT.name)
+def _impl():
+    from live3dgsavatar.evaluation import render_report
+    return render_report
+
+
+def _cli():
+    from live3dgsavatar.commands import render_test
+    return render_test
 
 
 # ------------------------------------------------------------------ 拼图 --
 
 
 def test_comparison_has_two_panels_side_by_side(tmp_path) -> None:
-    m = _load()
+    m = _impl()
     from PIL import Image
 
     panel = np.zeros((8, 8, 3), np.uint8)
@@ -46,7 +53,7 @@ def test_comparison_has_two_panels_side_by_side(tmp_path) -> None:
 
 
 def test_comparison_ignores_empty_panels(tmp_path) -> None:
-    m = _load()
+    m = _impl()
     out = tmp_path / "c.png"
     m.write_comparison(out, [])
     assert not out.exists()
@@ -57,16 +64,17 @@ def test_comparison_ignores_empty_panels(tmp_path) -> None:
 
 def test_output_dir_is_per_experiment() -> None:
     """产物按对象/版本分层，不同实验互不覆盖。"""
-    src = SCRIPT.read_text(encoding="utf-8")
+    src = COMMAND.read_text(encoding="utf-8")
     assert 'output_dir_for(cfg, "render_test"' in src
 
 
 def test_multi_model_comparison_is_supported() -> None:
     """单模型仍走原路径；`--work-names` 支持一次比较多个版本。"""
-    src = SCRIPT.read_text(encoding="utf-8")
-    assert "--work-names" in src
-    assert "compose_panels" in src
-    assert "resolve_models" not in src, "仍按显式版本名找模型，不扫描目录"
+    command = COMMAND.read_text(encoding="utf-8")
+    impl = IMPL.read_text(encoding="utf-8")
+    assert "--work-names" in command
+    assert "compose_panels" in impl
+    assert "resolve_models" not in command + impl, "仍按显式版本名找模型，不扫描目录"
 
 
 # ------------------------------------------------------------------ GT 偏移 --
@@ -76,13 +84,16 @@ def test_load_gt_composites_alpha_background(tmp_path) -> None:
     """带软 alpha 的新数据集不能把采集白墙直接当成 GT 背景。"""
     from PIL import Image
 
-    m = _load()
+    m = _impl()
     gt_dir = tmp_path / "images"
     gt_dir.mkdir()
     rgba = np.zeros((4, 4, 4), np.uint8)
     rgba[..., :3] = 230
     rgba[0, 0, 3] = 255
     rgba[0, 0, :3] = 10
+    # 软边：直通 RGB=200、alpha=128，正确合成应为 200*128/255≈100，
+    # 而不是 alpha>127 直接拿 200。
+    rgba[1, 1] = [200, 200, 200, 128]
     Image.fromarray(rgba).save(gt_dir / "00000.png")
 
     class Args:
@@ -92,15 +103,17 @@ def test_load_gt_composites_alpha_background(tmp_path) -> None:
     got = m.load_gt(args, [0])
     rgb, mask = got[0]
     assert tuple(rgb[0, 0]) == (10, 10, 10)
-    assert not mask[1, 1]
-    assert tuple(rgb[1, 1]) == (0, 0, 0)
+    assert mask[1, 1]
+    assert tuple(rgb[1, 1]) == (100, 100, 100)
+    assert not mask[2, 2]
+    assert tuple(rgb[2, 2]) == (0, 0, 0)
 
 
 def test_load_gt_follows_frame_offset(tmp_path) -> None:
     """`--frame-offset N` 时 GT 必须取第 N 帧起，否则 PSNR 无意义。"""
     from PIL import Image
 
-    m = _load()
+    m = _impl()
     gt_dir = tmp_path / "images"
     gt_dir.mkdir()
     for i in range(4):
@@ -124,7 +137,7 @@ def test_load_gt_follows_frame_offset(tmp_path) -> None:
 
 
 def test_cli_takes_multiple_work_names() -> None:
-    m = _load()
+    m = _cli()
     args = m.parse_args([
         "--subject", "crh_1",
         "--work-names", "base", "base_post_r2,wk1116_mask_r2",
@@ -137,7 +150,7 @@ def test_cli_takes_multiple_work_names() -> None:
 
 def test_cli_takes_model_and_dataset(tmp_path) -> None:
     """两个参数：模型（subject/work-name）与数据集（datasets/<名字>）。"""
-    m = _load()
+    m = _cli()
     args = m.parse_args(["--subject", "crh_1", "--work-name", "run",
                          "--dataset", "crh_2", "--frames", "20"])
     assert args.subject == "crh_1"
@@ -147,22 +160,24 @@ def test_cli_takes_model_and_dataset(tmp_path) -> None:
 
 
 def test_no_arbitrary_directory_option() -> None:
-    """不再接受任意目录：数据集必须先由 build_dataset.sh 建好。
+    """不再接受任意目录：数据集必须先由 scripts/build_dataset.py 建好。
 
     这条约束保证"渲染的输入都是标准数据集"，避免两条并行的数据通道。
     """
-    src = SCRIPT.read_text(encoding="utf-8")
-    assert "--frames-dir" not in src
-    assert 'add_argument("--data"' not in src
+    for path in (SCRIPT, COMMAND, IMPL):
+        src = path.read_text(encoding="utf-8")
+        assert "--frames-dir" not in src
+        assert 'add_argument("--data"' not in src
 
 
 def test_output_dir_has_dataset_axis() -> None:
     """产物目录按对象/版本分层；不同数据集追加一层。"""
-    src = SCRIPT.read_text(encoding="utf-8")
-    assert 'output_dir_for(cfg, "render_test"' in src
-    assert 'out_root / "report.json"' in src
-    assert 'out_root / "compare"' in src, "对比视频写在产物根目录"
-    assert 'out_root / "images"' in src, "可选：--save-images 时才落图"
+    command = COMMAND.read_text(encoding="utf-8")
+    impl = IMPL.read_text(encoding="utf-8")
+    assert 'output_dir_for(cfg, "render_test"' in command
+    assert 'out_root / "report.json"' in impl
+    assert 'out_root / "compare"' in impl, "对比视频写在产物根目录"
+    assert 'out_root / "images"' in impl, "可选：--save-images 时才落图"
 
 
 def test_scene_is_loaded_from_selected_dataset() -> None:
@@ -172,7 +187,7 @@ def test_scene_is_loaded_from_selected_dataset() -> None:
     却渲染了 2863 帧 —— `load_scene(cfg)` 只按 cfg 的 subject 找数据集，
     于是读成了 crh_1。
     """
-    src = SCRIPT.read_text(encoding="utf-8")
+    src = IMPL.read_text(encoding="utf-8")
     assert "data_dir=args.data" in src, "load_scene 必须显式传 --dataset 的目录"
 
 
@@ -201,7 +216,7 @@ def test_clean_previous_outputs_removes_stale_images(tmp_path) -> None:
 
     实测踩过：先跑 2863 帧中断，再跑 212 帧，images/ 里留了 1025 张混杂图。
     """
-    m = _load()
+    m = _impl()
     out = tmp_path / "exp"
     images = out / "images"
     images.mkdir(parents=True)
@@ -224,14 +239,14 @@ def test_clean_previous_outputs_removes_stale_images(tmp_path) -> None:
 
 
 def test_compose_panels_supports_five_panels() -> None:
-    m = _load()
+    m = _impl()
     panel = np.zeros((8, 8, 3), np.uint8)
     frame = m.compose_panels([(f"model{i}", panel) for i in range(5)])
     assert frame.shape == (8 + 34, 8 * 5 + 4 * 4, 3)
 
 
 def test_compose_pair_is_two_panels_with_label_strip() -> None:
-    m = _load()
+    m = _impl()
     left = np.zeros((16, 16, 3), np.uint8)
     right = np.full((16, 16, 3), 200, np.uint8)
     frame = m.compose_pair(left, right, "target 00001",
@@ -241,7 +256,7 @@ def test_compose_pair_is_two_panels_with_label_strip() -> None:
 
 def test_write_video_produces_a_file(tmp_path) -> None:
     """没有 imageio 时退化为动图 WebP，仍然要产出一个文件。"""
-    m = _load()
+    m = _impl()
     frames = [np.zeros((8, 8, 3), np.uint8),
               np.full((8, 8, 3), 255, np.uint8)]
     out = m.write_video(tmp_path / "compare", frames, 12.0)
@@ -253,7 +268,7 @@ def test_write_video_produces_a_file(tmp_path) -> None:
 
 
 def test_select_indices_head_tail_random() -> None:
-    m = _load()
+    m = _impl()
     assert m.select_indices(100, 5, "head") == [0, 1, 2, 3, 4]
     assert m.select_indices(100, 5, "head", offset=90) == [90, 91, 92, 93, 94]
     assert m.select_indices(100, 5, "tail") == [95, 96, 97, 98, 99]
@@ -265,7 +280,7 @@ def test_select_indices_head_tail_random() -> None:
 
 def test_select_indices_heldout_matches_training_split() -> None:
     """eval 的 heldout 与 ManifestSource 的 test 切分必须用同一个比例。"""
-    m = _load()
+    m = _impl()
     # 100 帧、0.3 → 训练 70 / 留出 30
     assert m.select_indices(100, -1, "heldout", test_ratio=0.3) == list(range(70, 100))
     assert m.select_indices(100, 5, "heldout", test_ratio=0.3) == [70, 71, 72, 73, 74]
@@ -275,13 +290,13 @@ def test_select_indices_heldout_matches_training_split() -> None:
 
 
 def test_select_indices_handles_more_frames_than_available() -> None:
-    m = _load()
+    m = _impl()
     assert m.select_indices(10, 99, "tail") == list(range(10))
     assert len(m.select_indices(10, 99, "random", seed=3)) == 10
 
 
 def test_showcase_poses_turns_yaw_then_pitch() -> None:
-    m = _load()
+    m = _impl()
     poses = m.showcase_poses(30)
     assert len(poses) == 30
     assert poses[0] == (0.0, 0.0)
@@ -298,7 +313,7 @@ def test_showcase_base_prefers_frontal_frame() -> None:
 
     import torch
 
-    m = _load()
+    m = _impl()
 
     def yaw_rot6d(deg: float) -> list[float]:
         a = math.radians(deg)
@@ -314,3 +329,43 @@ def test_showcase_base_prefers_frontal_frame() -> None:
             return weights[idx]
 
     assert m._frontal_frame(_Scene(), [0, 1, 2]) == 1
+
+
+def test_showcase_base_uses_pitch_too() -> None:
+    """showcase 基帧必须同时看 pitch，不能选 yaw=0 的仰头帧。"""
+    import math
+
+    import torch
+
+    m = _impl()
+
+    def pitch_rot6d(deg: float) -> list[float]:
+        p = math.radians(deg)
+        return [1.0, 0.0, 0.0, 0.0, math.cos(p), -math.sin(p)]
+
+    def yaw_rot6d(deg: float) -> list[float]:
+        a = math.radians(deg)
+        return [math.cos(a), 0.0, math.sin(a), 0.0, 1.0, 0.0]
+
+    weights = torch.zeros(2, 129)
+    weights[0, 100:106] = torch.tensor(pitch_rot6d(20.0))
+    weights[1, 100:106] = torch.tensor(yaw_rot6d(5.0))
+
+    class _Scene:
+        num_frames = 2
+
+        def weights_tensor(self, idx, device=None):
+            return weights[idx]
+
+    assert m._frontal_frame(_Scene(), [0, 1]) == 1
+
+# ------------------------------------------------------------ 入口薄层 --
+
+
+def test_script_is_thin_wrapper() -> None:
+    """`scripts/render_test.py` 只转发；实现与 CLI 都在 src/。"""
+    src = SCRIPT.read_text(encoding="utf-8")
+    assert "commands.render_test import main" in src
+    assert len(src.splitlines()) <= 40
+    for token in ("def render_core", "def parse_args", "def main("):
+        assert token not in src

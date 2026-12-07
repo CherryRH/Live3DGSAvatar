@@ -33,6 +33,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .rgba import composite_rgba
+
 #: 默认验证集比例（末尾 30%）
 DEFAULT_TEST_RATIO = 0.3
 
@@ -73,6 +75,20 @@ class Batch:
     bg: torch.Tensor | None = None
     #: 逐帧 FLAME surface mask（修复帧混合训练用）
     surface: torch.Tensor | None = None
+    #: 逐帧 alpha 目标 `[B,1,H,W]`；None = 用 `loss_mask`（mask 内 1、外 0）。
+    #: 修复帧的目标是它的光度 mask（`surface ∩ 修复图 alpha`：key matte
+    #: 或几何有效区），不再用整张 surface（表面内没画到的地方没有颜色监督）。
+    alpha_target: torch.Tensor | None = None
+    #: 逐样本 alpha 监督权重 `[B]`；None = 全 1。修复帧默认也给 1：
+    #: 目标是它的光度 mask（surface ∩ 修复图 alpha），不再是整张表面。
+    alpha_weight: torch.Tensor | None = None
+    #: 逐样本"这是修复帧吗" `[B]`。保留给诊断/后续策略用；
+    #: 当前 alpha 目标已统一为各样本的 loss_mask。
+    is_repair: torch.Tensor | None = None
+    #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`（区域损失/指标）
+    regions: object | None = None
+    #: alpha 目标专用的羽化权重（交界处淡出）；None = 与 `regions` 相同
+    alpha_regions: object | None = None
 
     def __len__(self) -> int:
         return self.image.shape[0]
@@ -96,7 +112,7 @@ class ManifestSource:
         seed: shuffle 的随机种子
     """
 
-    #: 图像缓存的默认文件名（`scripts/cache_images.py` 生成）
+    #: 图像缓存的默认文件名（`build_dataset` 自动生成）
     CACHE_NAME = "images.npy"
 
     def __init__(self, data_dir: Path, *, split: str = "train",
@@ -109,7 +125,9 @@ class ManifestSource:
                  preload: bool = True,
                  exclude: set[int] | None = None,
                  max_frames: int | None = None,
-                 random_bg: bool = False) -> None:
+                 random_bg: bool = False,
+                 region_masks=None,
+                 static=None) -> None:
         if split not in ("train", "test", "all"):
             raise ValueError(f"split 只能是 train/test/all，实际 {split!r}")
         self.root = Path(data_dir)
@@ -119,12 +137,20 @@ class ManifestSource:
         #: 避免模型把"背景恒为黑"当成捷径。
         self.random_bg = bool(random_bg)
         self.background = torch.tensor(background, dtype=torch.float32)
+        self._background_np = np.asarray(background, np.float32).reshape(3)
         self._cache: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         self._cache_limit = int(image_cache)
         self._memmap = None
         self._preload = bool(preload)
         self._use_cache = bool(use_cache)
         self._rng = random.Random(seed)
+        #: 区域掩码（`data.region_masks.RegionMasks`）；None = 不分区
+        self.region_masks = region_masks
+        #: 静态子网格（`data.static_layer.StaticLayer`）：给了就把它的顶点接在
+        #: 每帧网格后面，与 `load_scene(static_mesh=...)` 的复合拓扑保持一致。
+        #: 统一模型（一个高斯集绑"头 + 静态躯干"）训练时必须传。
+        self.static = static
+        self._region_width_checked = False
 
         manifest = self.root / "render_inputs.npz"
         if not manifest.is_file():
@@ -135,11 +161,26 @@ class ManifestSource:
                     f"{manifest} 不是训练用的烘焙格式（缺少 mesh/blend_weight）。\n"
                     f"        实际字段：{sorted(d.files)}\n"
                     "        如果是 RDF 原始结果（x/verts），先整理成数据集：\n"
-                    f"        ./build_dataset.sh {self.root} --name <对象名>")
+                    f"        python scripts/build_dataset.py {self.root} --name <对象名>")
             self._mesh = np.asarray(d["mesh"], dtype=np.float32)
             self._weight = np.asarray(d["blend_weight"], dtype=np.float32)
             self._names = [str(n) for n in d["names"]] if "names" in d.files else [
                 f"{i:05d}" for i in range(self._mesh.shape[0])]
+        if self.static is not None:
+            n = self._mesh.shape[0]
+            # 逐帧仿射（`torso_pose.npz`）在这里落地；没有 pose 时就是常量。
+            w = int(getattr(self.static, "weld_count", 0))
+            if getattr(self.static, "skin_weights", None) is not None:
+                # 蒙皮带：用当帧 FLAME 头网格的颈环位移驱动躯干顶部。
+                sv = np.stack([
+                    np.asarray(
+                        self.static.vertices_for(i, head=self._mesh[i]),
+                        np.float32) for i in range(n)])
+            else:
+                sv = np.stack([
+                    np.asarray(self.static.vertices_for(i)[w:], np.float32)
+                    for i in range(n)])
+            self._mesh = np.concatenate([self._mesh, sv], axis=1)
         self._n_all = self._mesh.shape[0]
         if self._use_cache:
             cache = self.root / self.CACHE_NAME
@@ -170,6 +211,11 @@ class ManifestSource:
                 self._index = [self._index[i] for i in pick]
         if not self._index:
             raise ValueError(f"{self.root} 的 {split} 切分为空")
+        if self.region_masks is not None:
+            if len(self.region_masks) < self._n_all:
+                raise ValueError(
+                    f"region_masks.npz 只有 {len(self.region_masks)} 帧，少于数据集的 "
+                    f"{self._n_all} 帧：请重新运行 scripts/build_dataset.py 或删除后自动补全")
 
     # ------------------------------------------------------------ 基本信息 --
 
@@ -217,16 +263,12 @@ class ManifestSource:
             return cached
 
         arr = self._read_array(i)
-        if arr.ndim == 2:
-            arr = np.stack([arr] * 3, axis=-1)
-        # HWC → CHW，与渲染输出 [3,H,W] 一致
-        rgb = torch.from_numpy(arr[..., :3].copy()).float().permute(2, 0, 1) / 255.0
-        if arr.shape[2] == 4:
-            mask = torch.from_numpy((arr[..., 3] > 127).copy())[None].bool()
-        else:
-            mask = torch.ones(1, *rgb.shape[-2:], dtype=torch.bool)
-        bg = self.background.reshape(3, 1, 1)
-        rgb = torch.where(mask, rgb, bg.expand_as(rgb))
+        # 直通 RGBA → 按 alpha 合成到背景；mask 只用于前景统计。
+        # 不能在 alpha>127 处直接拿直通 RGB：软边里如果是旧数据残留的
+        # 采集背景色，会在黑底 GT 上变成白边。
+        rgb_np, mask_np = composite_rgba(arr, self._background_np)
+        rgb = torch.from_numpy(rgb_np).permute(2, 0, 1).contiguous()
+        mask = torch.from_numpy(mask_np.copy())[None].bool()
         item = (rgb, mask)
         if self._cache_limit > 0:
             if len(self._cache) >= self._cache_limit:
@@ -259,6 +301,23 @@ class ManifestSource:
             color = torch.rand(3, dtype=image.dtype, device=image.device)
             image = torch.where(mask, image, color.view(3, 1, 1))
             bg = color.view(1, 3, 1, 1).expand(int(mask.shape[0]), -1, -1, -1)
+        regions = None
+        if self.region_masks is not None:
+            h, w = int(mask.shape[-2]), int(mask.shape[-1])
+            if not self._region_width_checked:
+                if int(self.region_masks.width) != w:
+                    raise ValueError(
+                        f"区域掩码宽度 {self.region_masks.width} 与图像宽度 {w} "
+                        "不一致：数据集分辨率变了，请重新生成 region_masks.npz")
+                self._region_width_checked = True
+            regions = self.region_masks.weights(indices, height=h, width=w)
+            # alpha 目标用**羽化**权重（区域归属仍用二值的 regions）：
+            # 二值目标会让交界处两层都"必须完全不透明"，合并模型单次渲染时
+            # 近的那层直接盖住另一层（脖子被躯干糊掉）。
+            alpha_regions = self.region_masks.alpha_weights(
+                indices, height=h, width=w)
+        else:
+            alpha_regions = None
         return Batch(
             mesh=torch.stack([s.mesh for s in items]),
             blend_weight=torch.stack([s.blend_weight for s in items]),
@@ -266,6 +325,8 @@ class ManifestSource:
             mask=mask,
             indices=torch.tensor(indices, dtype=torch.long),
             bg=bg,
+            regions=regions,
+            alpha_regions=alpha_regions,
         )
 
     # ------------------------------------------------------------ 迭代 --
@@ -302,11 +363,19 @@ class ManifestSource:
     def random_batch(self, batch_size: int) -> Batch:
         return self.batch(self.random_indices(batch_size))
 
-    def iter_batches(self, batch_size: int, *, shuffle: bool = False):
-        """顺序/打乱遍历整份切分（验证用）。"""
+    def iter_batches(self, batch_size: int, *, shuffle: bool = False,
+                     limit: int | None = None):
+        """顺序/打乱遍历整份切分（验证用）。
+
+        `limit` 只取等间隔的 N 帧；**逐批产出**，不把整份验证集物化到内存。
+        """
         idx = list(self._index)
         if shuffle:
             self._rng.shuffle(idx)
+        if limit is not None and 0 < int(limit) < len(idx):
+            n = int(limit)
+            step = max(1, len(idx) // n)
+            idx = idx[::step][:n]
         for start in range(0, len(idx), batch_size):
             yield self.batch(idx[start:start + batch_size])
 
@@ -405,8 +474,9 @@ class PrefetchSource:
     def __len__(self) -> int:
         return len(self.inner)
 
-    def iter_batches(self, batch_size: int, shuffle: bool = False):
+    def iter_batches(self, batch_size: int, shuffle: bool = False,
+                     limit: int | None = None):
         """验证遍历直接透传（预取对顺序遍历没意义，反而占内存）。"""
-        return self.inner.iter_batches(batch_size, shuffle=shuffle)
+        return self.inner.iter_batches(batch_size, shuffle=shuffle, limit=limit)
 
 

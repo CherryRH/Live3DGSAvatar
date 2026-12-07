@@ -3,6 +3,7 @@
 from .bind import Binding, MeshBinder, matrix_to_quaternion, quaternion_multiply
 from .binding import build_binding, compute_uv_rast_info
 from .blend import GaussianBlendField, linear_blending
+from .rigid import kabsch, kabsch_batch
 from .tbn import compute_face_normal, compute_face_tbn
 
 __all__ = [
@@ -13,6 +14,8 @@ __all__ = [
     "compute_face_normal",
     "compute_face_tbn",
     "compute_uv_rast_info",
+    "kabsch",
+    "kabsch_batch",
     "linear_blending",
     "matrix_to_quaternion",
     "quaternion_multiply",

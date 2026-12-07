@@ -59,6 +59,21 @@ class _Mark:
         return _noop
 
 
+def _pytest_skip_types() -> tuple[type, ...]:
+    """环境里装了真 pytest 时，`pytest.skip` 抛的是它自己的异常类。
+
+    运行器必须把这个类一起接住，否则"装过 pytest 的机器"上跑
+    `python tests/run_tests.py` 会直接把 skip 当成崩溃（干净环境不复现，
+    所以以前一直没被发现）。
+    """
+    try:
+        import pytest as _pytest  # noqa: PLC0415
+    except Exception:              # pragma: no cover - 极少见
+        return ()
+    exc = getattr(getattr(_pytest, "skip", None), "Exception", None)
+    return (exc,) if isinstance(exc, type) else ()
+
+
 class Skipped(Exception):
     """测试主动跳过（对应 pytest.skip）。运行器记为「跳过」而非「通过」。"""
 
@@ -298,7 +313,7 @@ def run(paths: list[Path]) -> int:
                             kwargs[pname] = fixtures[pname].value(fixtures)
                     try:
                         func(**kwargs)
-                    except Skipped as e:
+                    except (Skipped, *_pytest_skip_types()) as e:
                         n_skip += 1
                         print(f"  \033[1;33m[跳过]\033[0m {label}" + (f": {e}" if str(e) else ""))
                     except Exception as e:

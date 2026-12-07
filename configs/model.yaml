@@ -16,7 +16,7 @@ model:
   num_basis_blend: 20
   # 权重投影 MLP 的隐藏层
   mlp_hidden: [128, 128]
-  # 是否启用权重投影（False 等价于旧配置里的 use_blend: false）
+  # 是否启用权重投影（False 等价于 use_blend=false 的语义）
   use_weight_proj: true
   # 初始化
   init_opacity: 0.5

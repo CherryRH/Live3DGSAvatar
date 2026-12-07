@@ -34,6 +34,7 @@ from typing import Callable, Protocol
 
 import torch
 
+from ..core.regions import RegionWeights
 from .objectives import Objective
 from .plans import ParameterPlan
 from .schedule import EarlyStopping, blend_active
@@ -61,10 +62,16 @@ def _to_device(batch, device):
 
     if not isinstance(batch, (list, tuple)) and hasattr(batch, "__dict__"):
         fields = vars(batch)
-        moved = {
-            k: (v.to(device) if isinstance(v, _torch.Tensor) else v)
-            for k, v in fields.items()
-        }
+
+        def _move(v):
+            if isinstance(v, _torch.Tensor):
+                return v.to(device)
+            # 非张量但在 GPU 上要参与计算的容器（区域权重）：显式搬
+            if isinstance(v, RegionWeights):
+                return v.to(device)
+            return v
+
+        moved = {k: _move(v) for k, v in fields.items()}
         return type(batch)(**moved)
     return batch
 
@@ -211,12 +218,36 @@ class Trainer:
         self.last_batch = batch
         self.last_out = out
         loss_mask = getattr(out, "loss_mask", batch.mask)
+        # alpha 目标：渲染侧（mask territory / 分层）> 数据侧（修复帧
+        # = 几何有效区）> loss_mask。兜底必须是 loss_mask 而不是 GT 前景：
+        # 网格外的前景（肩/衣服）不在光度损失里，alpha 也不该要求它不透明。
+        alpha_target = getattr(out, "alpha_target", None)
+        if alpha_target is None:
+            alpha_target = getattr(batch, "alpha_target", None)
+        if alpha_target is None:
+            alpha_target = loss_mask
+        # 颈根保护：除了 loss_mask，还要给 L1 一个逐像素权重 0 的区域。
+        # mask_weight=1（训练默认）时 mask 外的背景仍参与 L1，只改 mask
+        # 不会排除颈下衣服；weight_map 才是真正把该区域从 L1 拿掉的地方。
+        weight_map = getattr(batch, "weight_map", None)
+        neck_keep = getattr(out, "neck_keep", None)
+        if neck_keep is not None:
+            weight_map = (neck_keep if weight_map is None
+                          else weight_map * neck_keep.to(weight_map.dtype))
         loss, parts = self.objective(
             pred=out.color, target=batch.image, mask=loss_mask,
             sample_weight=getattr(batch, "weight", None),
-            weight_map=getattr(batch, "weight_map", None),
+            weight_map=weight_map,
             alpha=getattr(out, "alpha", None),
-            target_alpha=loss_mask.to(out.color.dtype),
+            # alpha 目标默认与 loss_mask 同域（mask 只负责"表达范围"）；
+            # 修复帧在 MixedHardSource 里换成它自己的几何有效区。
+            target_alpha=alpha_target.to(out.color.dtype),
+            alpha_sample_weight=getattr(batch, "alpha_weight", None),
+            # 归属优先取**渲染导出**的那份（`render_fn` 挂在 out 上）；
+            # 没有才退回数据侧的掩码。两者语义相同：都是逐像素的区域权重。
+            regions=(getattr(out, "regions", None)
+                     if getattr(out, "regions", None) is not None
+                     else getattr(batch, "regions", None)),
             iteration=iteration,
             extras=self._extras(out),
         )
@@ -261,7 +292,14 @@ class Trainer:
                            ("surface_size", "surface_size_loss"),
                            ("surface_iso", "surface_iso_loss"),
                            ("surface_outside", "surface_outside_loss"),
-                           ("surface_bg", "surface_bg_loss")):
+                           ("surface_bg", "surface_bg_loss"),
+                           ("domain_head", "domain_head_loss"),
+                           ("domain_torso", "domain_torso_loss"),
+                           ("neck_spill", "neck_spill_loss"),
+                           ("mask_out", "mask_out_loss"),
+                           ("torso_l1", "torso_l1_loss"),
+                           ("torso_ssim", "torso_ssim_loss"),
+                           ("geometry", "geometry_loss")):
             value = getattr(out, attr, None)
             if callable(value):
                 extras[name] = value()

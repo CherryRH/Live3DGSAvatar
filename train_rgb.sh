@@ -18,7 +18,7 @@ cd "$REPO_ROOT"
 MAIN_ENV="${MAIN_ENV:-live3dgs}"
 PY_RUN=(conda run -n "$MAIN_ENV" --no-capture-output python)
 
-usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 SUBJECT=""
 WORK="rgb"
@@ -46,16 +46,17 @@ MODEL_CFG="${RECIPE_MODEL_CONFIG:-configs/model_rgb.yaml}"
 info "RGBAvatar 基线：$SUBJECT/$WORK（各向同性球、L1+SSIM 0.1、黑底、无 spill/alpha/修复图）"
 
 "${PY_RUN[@]}" scripts/train.py \
-  --subject "$SUBJECT" --work-name "$WORK" --stage base \
+  --subject "$SUBJECT" --work-name "$WORK" --stage base --recipe rgb \
   --model-config "$MODEL_CFG" \
   --ssim-weight "$SSIM_W" --lpips-weight "$LPIPS_W" \
   --alpha-weight "$ALPHA_W" --nv-spill-weight "$SPILL_W" --nv-hole-weight 0 \
+  --territory off \
   $( (( FORCE )) && echo "--force" ) "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"
-info "评测：bash eval.sh --subject $SUBJECT --work-name $WORK"
+info "评测：python scripts/render_test.py --no-lpips --subject $SUBJECT --work-name $WORK"
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
-  echo "[eval] 评测：bash eval.sh --subject $SUBJECT --work-name $WORK"
-  bash "$REPO_ROOT/eval.sh" --subject "$SUBJECT" --work-name "$WORK"
+  echo "[eval] 评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK"
+  "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" --frame-mode heldout --frames -1
 fi

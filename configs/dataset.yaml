@@ -1,0 +1,31 @@
+# 数据集构建参数（`scripts/build_dataset.py` 的唯一来源）。
+#
+# 命令行只做运行时覆盖；默认值在这里。
+dataset:
+  build:
+    # 视频 → 裁图/抠图 → RDF → 烘焙；目录入口用 --from。
+    fps: 30.0
+    limit: 0
+    stride: 1
+    size: 512
+    head_factor: 2.75
+    top_margin: 0.08
+    # 保留上衣：训练/评测需要肩部或全图目标时打开。
+    keep_clothes: true
+    keep_images: false
+    keep_stage: false
+    # RDF 跟踪在独立环境里跑（cpython-311）。
+    rdf_env: realdenseface
+    # 建完后自动补全轻资产（surface mask / region mask）。
+    assets: true
+    # 图像缓存 images.npy 体积约 3.5 GB（3333×512² RGBA），默认不生成。
+    image_cache: false
+  # 自动补全区域掩码时的参数（见 data/build/regions.py）。
+  regions:
+    band_px: 20.0
+    outside: top
+    smooth_px: 9
+    max_dev_frac: 0.18
+    min_cloth_px: 64
+    dilate_px: null
+    alpha_feather: false

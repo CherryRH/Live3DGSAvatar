@@ -1,41 +1,94 @@
-# 开发问题日志
+# 决策与历史
 
-记录已遇到、值得保留的问题与处理结论。新增问题追加到表尾，不再写进设计文档。
+本文件记录当前仍生效的决策、历史结论与环境坑。实现细节见对应文档，参数见
+[`CONFIG.md`](CONFIG.md)。
 
-| 日期 | 问题 | 原因 | 处理 | 状态 |
-|---|---|---|---|---|
-| 2026-11 | 训练结束找不到 `models/<对象>/<版本>/config.yaml` | 训练中配置目录被移动/删除，结束时按兄弟路径解析 | 训练前把结构配置快照到 `output/train/.../config.yaml` | 已修复 |
-| 2026-11 | 后训练 LPIPS 逐轮变差 | 单轮按 PSNR 选 checkpoint、跨轮按分数选 best，和“最后一轮”不一致 | 默认 quality 评分；容差内接受最后一轮/最后检查点；超容差才回退 | 已修复 |
-| 2026-11 | 伪标签把锐度 0.913/0.957 的视角判为糊 | mean-gradient 把渲染噪点算进去，大掩码下阈值过严 | 放宽默认阈值并暴露配置；先看 accepted 再收紧 | 已修复 |
-| 2026-11 | normal 图上下颠倒、mask/observed 跟着错 | `pseudo_label` 逐视角按 alpha IoU 重判 y 翻转，近似对称轮廓下 0.768 vs 0.765 | `find_defects` 统一判定 `raster_flip` 写入 `selected.json`，下游复用；旧结果回退 | 已修复 |
-| 2026-11 | 基帧仰头 36° 时 `pitch+10` 渲染成 roll | 只减 Euler yaw/pitch，基帧 pitch 较大时合成残留 roll | 改用 `R_target @ R_head.T` 精确补偿；过滤极端基帧 | 已修复 |
-| 2026-11 | 参考图角度过大、补偿旋转过大 | 缺陷簇 medoid 可能选到极端头姿帧 | 基帧默认限制 `|yaw|≤30°`、`|pitch|≤20°` | 已修复 |
-| 2026-11 | syncfix 报“没有可用伪标签” | 合并路径固定找 `gendir/accepted`，SyncFix 输出直接在 `gendir` | 按模式选择 `refined_src` | 已修复 |
-| 2026-11 | `--frame-mode tail` 仍显示“起始 0” | 配置行打印的是 `--frame-offset`，tail 不使用 | 配置行标注 frame-mode，载入后打印实际帧范围 | 已修复 |
-| 2026-11 | real-only 结果看起来远好于预训练 | refine 用 `split=all`（含基础训练留出段）、角度加权采样、指标不含缺口 | 只用于“修复 vs 不修复”的同数据对照；不要直接和 base 平台期比 | 已记录 |
-| 2026-11 | 在线更新 `--compare-frames -1` OOM | 一次把所有对比帧留在显存 | 限制对比帧数，必要时分批 | 已规避 |
-| 2026-11 | FPS 看起来过高 | 原来按 batch=4 的批量吞吐统计 | `render_test` 默认 batch=1，按单帧口径报告 | 已修复 |
-| 2026-11 | `chumpy`/numpy 导入或 dtype 报错 | chumpy 旧接口、导入顺序、FLAME float64 约定 | 兼容补丁在导入 chumpy 前生效；不要覆盖 FLAME dtype | 已记录 |
-| 2026-11 | `nvdiffrast` 无法在 CPU 运行 | 只有 CUDA 后端 | 环境自检/无 GPU 测试绕开渲染；GPU 冒烟单独跑 | 已记录 |
-| 2026-11 | 身份条件、颜色对齐反而伤质量 | FaceID/IP-Adapter/颜色匹配在实测中换脸或压锐度 | 默认关闭，保留为可选实验 | 已记录 |
-| 2026-11 | 新视角孔洞监督导致碎裂 | 孔洞惩罚和现有高斯容量/覆盖冲突，spike 增加 | `hole_weight` 默认 0，仅保留 spill | 已记录 |
-| 2026-11 | 文档整篇重生成覆盖手工修改 | 用脚本从数据重建 Markdown，未保留人工段落 | 文档只做定点更新；实验数据与设计文档分离 | 已修复 |
-| 2026-11 | 评测默认取训练段开头，却按留出集口径解读 | `eval.sh` 默认 `head`，训练验证用末尾 30% | `eval.sh` 默认 `heldout`，比例共用 `test_ratio` | 已修复 |
-| 2026-11 | GUI 打不开结构不同的模型 | GUI 只读 `render.yaml`，忽略 PLY/config.yaml | 结构按 PLY → config.yaml → render.yaml 解析 | 已修复 |
-| 2026-11 | `data/` 反向依赖 `tracking/` | RDF 转化放在 `data/tracked.py`，与 `tracking/mesh_build.py` 成环 | 转化移入 `tracking/tracked.py`；arch 测试覆盖 data | 已修复 |
-| 2026-11 | `BatchRasterizer` 无法用于多相机验证 | 只支持固定单相机，且无调用点/无 GPU 测试 | 删除，统一 `SimpleRasterizer` + `render_frame` | 已记录 |
-| 2026-11 | SyncFix 就绪开关与实际路径重复 | `syncfix_ready` 与仓库/权重路径检测表达同一件事 | 去掉开关，运行时检测路径与权重 | 已修复 |
-| 2026-11 | 评测报告无法证明取帧方式 | `report.json` 只有帧数，没有模式/帧号/种子 | 增加完整 `params` 与 `frame_range` | 已修复 |
-| 2026-11 | 许可证文件与项目元数据不一致 | LICENSE 为 MIT，pyproject/README 写学术用途 | 统一为 MIT | 已修复 |
-| 2026-11 | output 中同一模型/标签多份并存 | 训练把 best/final 留在 output 又复制到 models；后训练 cum 与 rN 各存一份标签/模型 | output 只留 checkpoint/报告/累计标签，最终模型只在 models；合并后清理本轮原始副本 | 已修复 |
-| 2026-11 | 同名 run 可能静默覆盖旧产物 | train/post 直接写回同名目录/版本 | 默认拒绝已存在目录/版本，需显式 `--force`；`--force` 时清理旧版本 | 已修复 |
-| 2026-11 | 评测目录多一层同名 dataset | 默认 `subject/work/dataset` 在 dataset==subject 时重复 | 统一 `output_dir_for`：同名省略 dataset 层，不同名才追加 | 已修复 |
-| 2026-11 | refine 训练报 `does not require grad` | 统一后的 `render_frame` 默认 `no_grad`，训练态调用未传 `build_graph=True` | 训练/后训练/novel-view 显式保留计算图 | 已修复 |
-| 2026-11 | marcel showcase 首帧已是侧脸，随后继续转 40° | 基帧自身头姿较大，showcase 只在数据集相机上叠加 yaw/pitch，未抵消头姿 | 用 `R_target @ R_head.T`；默认基帧改选头姿最正的一帧 | 已修复 |
-| 2026-11 | 后训练保留 mask/none 分支导致流程和依赖膨胀 | mask 标签生成依赖 diffusers/SD1.5/ControlNet，none 只作消融，长期不进入主线 | 收敛为 SyncFix 单一路径，移除 pseudo_label、diffusers 依赖和 mask/none 参数；保留 find_defects/compare_defects/analyze 等分析工具 | 已修复 |
-| 2026-11 | HF 中残留扩散模型缓存占用空间 | 后训练不再使用 SD1.5/epiC/ControlNet/SDXL | 用 huggingface_hub 缓存 API 只删除这 4 个 repo，保留 Qwen/BGE 等其它缓存 | 已清理 |
-| 2026-11-19 | 加密训练 split 之后模型完全不再学习（PSNR 从第一次 split 起一动不动） | `Trainer` 把 `parameter_groups()` 的返回值存成 dict；`split_unified/prune_unified` 用新的 `nn.Parameter` 整体替换张量，`rebuild_optimizer` 却仍按旧 dict 建优化器 → 梯度全落在没人用的旧张量上 | `Trainer` 支持传**取参函数**（`params=avatar.parameter_groups`），重建优化器前重新取参；train.py/refine_from_images.py 改传函数；补单测（分裂后优化器必须指向新张量） | 已修复 |
-| 2026-11-19 | 加密分裂原地复制，副本与父高斯完全重合 | `split_unified` 直接 `cat(xyz[idx])`，位置零抖动；即使修好优化器也只得到两个重合高斯，残差位置不会被覆盖 | 副本沿自身尺度随机抖动（`split_jitter`，默认 0.8σ，可配）；补单测锁住"副本必须偏离父高斯" | 已修复 |
-| 2026-11-19 | 训练/验证随机崩 `CUDA error: an illegal memory access`（多轮训练在第 1 步或存档时炸，重启有时又正常） | 改造版 rasterizer 的 kernel 固定按 **RGBA** 读 `target_image`（`target_image[3*H*W+pix_id]`，C++ 也按 `4*H*W` 偏移），Python 侧只传 3 通道 RGB → 越界读过整张平面，是否触发缺页取决于显存分配位置 | `SimpleRasterizer.render` 统一把 RGB 补成 RGBA（第 4 通道=写回掩码），并校验 batch/分辨率；补单测 | 已修复 |
-| 2026-11-19 | 硬表面阶段不启用形变基时 4000 步后停滞 | `blend_start=3000` 是给 50000 步老流程设的；硬表面管线每段只有几千步，`blend_start >= 步数` 等于整段只拟合静态外观 | 硬表面只做初始化（1500 步，形变基关闭），表情残差交给加密段；两段式实测 28.98，与"init 5000+基 3000 + 精修 + 加密"的三段式 29.05 同分，步数 9000→5500 | 已修复 |
-| 2026-11-19 | `base_post` 的留出集 PSNR 显著高于基础模型/加密模型（31.46 vs 29.2） | 后训练（`refine_from_images.py`）的锚定帧用 `ManifestSource(split="all")`，只排除 64 个"选点帧"；实测 bala 留出集 1198 帧里 **1195 帧（99.7%）参与了后训练**。`eval.sh` 又用这 1198 帧评测 → 数字基本是 in-sample | 结论：`base_post` 不能当泛化基线；横向比较要么把 refine 的 anchors 限制在训练段，要么用真正未见的帧。训练器新增 `--train-split all`（诊断用）复现该口径：同 stage2 代码，split=all 得 32.51 dB（高于 base_post），split=train 得 29.2 dB，证明差距来自数据而非监督方法 | 已记录 |
+## 1. 路线决策（2026-12-07）
+
+**背景**：`unified` 将 FLAME 头与静态躯干合并为复合拓扑，一次渲染完成。
+3D 稳定性成立（躯干不随头漂移、单次深度排序、头部质量保持），问题集中在颈部
+与领口：头层领口随头运动，躯干领口静止，交界处无法仅靠绑定段归属与静态几何
+同时满足形变、材质与遮挡。`growth` 从纯头模型出发，用自由高斯补肩/衣领，在
+2D 帧上更易控制，也更容易保证头部不退步。
+
+**架构问题**：
+
+- 一套参数承担两种运动语义：头段需要 FLAME 形变与表情驱动，躯干段需要静止；
+  共享权重投影 MLP 与基参数，只能靠冻结/清零维持分离。
+- 绑定段归属不等于语义归属：领口、上胸、衣襟横跨 FLAME 面与躯干面，`face_id`
+  无法回答“皮肤还是布料”。
+- 静态躯干与身体运动不一致：躯干固定在参考帧，人物晃动/肩部运动不会被跟随。
+- 训练域与评测域分裂：训练只在 surface 外优化，验证/报告却用全图前景。
+
+**工程问题**：
+
+- 复合拓扑带来资产耦合：静态网格、面表偏移、`face_id` 偏移、UV 容量、
+  `static_mesh.npz` 与 `torso_*` sidecar 必须始终一致。
+- 同类机制过多：焊接、蒙皮带、逐帧 pose、颈环 rig、neck LBS、head turn、
+  camera orbit 并存，组合后调试成本高。
+- 环序/起点不唯一：躯干环与 FLAME 颈环的逐点对应一旦出现圆周偏移，Kabsch
+  会解出大幅旋转，且不会在 loss 中明显暴露。
+- 训练/渲染/验证三条路径对躯干几何的取法不同，一处改动需要同时验证。
+
+**决策**：不清除 `unified` 代码，取消其默认地位；近期以 `growth` 的方向继续
+投入。`unified` 保留为 3D 对照与复现，不新增机制。
+
+| 对象 | 处理 | 说明 |
+|---|---|---|
+| `src/live3dgsavatar/unified/` | 保留 | 3D 对照与复现；不再加机制 |
+| `scripts/train_unified.py`、`train_unified.sh` | 保留 | 标记为参考，不作为默认入口 |
+| `configs/train_unified.yaml`、`configs/models.yaml` 的 `unified` | 保留 | 避免破坏旧模型复现 |
+| `src/live3dgsavatar/growth/` | 保留 | 继续做肩部初始化、覆盖与正则 |
+| `data/static_layer.py`、`torso_asset.py`、`torso_fit.py`、`torso_rig.py` | 保留 | 3D 身体先验仍会用到 |
+| `docs/UNIFIED.md` | 保留 | 复合拓扑实现说明 |
+| `docs/GROWTH.md` | 保留 | 自由高斯实现与能力边界 |
+| README / TRAINING / MODELS / ARCHITECTURE | 同步 | 只描述实现，不写路线 |
+
+**重启 3D 的条件**：满足其一再评估——产品需要自由视角或明显侧视的躯干；
+有可用的身体姿态/肩胸先验；头发 head-rigid 绑定已实现；有多视角或修复监督
+能约束领口/肩部的 3D。
+
+**后续**（2026-12-07）：`growth` 的下一步是肩部初始化、覆盖与正则；
+`unified` 的颈部衔接与评测口径只归档，不再加机制。
+
+## 2. 当前决策
+
+| 主题 | 决策 | 原因 |
+|---|---|---|
+| 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
+| 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
+| `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |
+| mask | `rgb=full`，`base/avatar=surface`，`unified/growth=full` | 纯头只对 FLAME 支撑面负责；有躯干就必须看衣服 |
+| mask 记录 | 每个模型目录写 `mask.json`；评测优先读它 | 防止训练用 full、评测默认 surface 的隐性错配 |
+| 统一模型归属 | 按绑定段（FLAME / 静态段）划分，渲染导出只做损失归一化 | 归属不是语义分割；不禁止高斯画任何像素 |
+| 躯干 | 静态、无形变、默认冻结几何 | 躯干的物理语义是不随头/表情变化 |
+| 躯干形状 | 20 环；用 `configs/torso_template.npz` 的旧轮廓按当前颈环 Kabsch 对齐生成 | 纯椭圆参数在领口/肩线的逐点形状偏差大（torso 12.7 → 18.2）；共享轮廓可复现旧网格且不依赖数据集固定资产 |
+| 躯干拟合深度 | 前后深度沿用模板并按拟合宽度缩放；中心线固定为模板中心；后背深度取“中心到最靠后顶点”的正距离 | 旧实现用 `min()` 会把整根管子压成没有后表面的薄片 |
+| 躯干焊接 | 默认不焊（`torso.weld=false`） | FLAME 边界环是胸口/肩线切口，不是衬衫领口；焊上会跟着头动 |
+| 颈部转向 | 纯头 rgb/base/avatar：整头刚体转；unified 渲染过程用 neck LBS；GUI/showcase 的 yaw/pitch 仍是相机绕模型转 | 整头绕 root 会在颈中段断裂；只转 bone1 会撕下巴 |
+| 领口 | 领口和 FLAME 胸口裙面归头层；躯干从切口往下延伸，顶环保持参考帧世界坐标 | 头层已能从 GT 学到领口；躯干抢这块会破坏颜色与跟随关系 |
+| 躯干拓扑 | 颈环 y 倾斜按 `blend_rings` 过渡到水平环；x/z 用 `blend_shape_rings` 快速进入拟合截面 | 旧管沿用颈环倾斜，肩部有硬折点 |
+| 躯干采样 | 默认 256²，合并容量 `tex_size=384` | 与头层容量解耦前先给足采样 |
+| 静态段冻结 | 用 `ParamSnapshot` 每步写回，不能只清梯度 | Adam 的一步已改参数，动量还会继续推 |
+| 精确冻结后 | 覆盖由初始化和高斯密度决定；先补初始化或受控加密 | 固定几何后稀疏管子会漏光 |
+| regions | growth 训练读数据侧 `region_masks.npz`；unified 用渲染导出的 ownership；评测区域指标只读 `region_masks.npz` | 两条路线的区域语义不同：一个按图像行，一个按渲染归属 |
+| 区域损失 | 只在显式启用时生效；参数用配置/代码默认，没有单独 YAML | 避免数据侧硬掩码切到皮肤 |
+| 评测 | 纯头用 surface；统一/生长用 full | surface 会把肩/衣服排除，不能代表全帧模型 |
+| 视角 | 纯头头转；复合拓扑/自由躯干整体旋转 | 只转头会把静态躯干留在原地 |
+| 分层 | 不再提供训练/评测入口；只保留 core 合成实现供单元测试 | 统一/生长模型一次渲染、一套拓扑 |
+| 文档 | 实现文档只写代码，决策与历史写本文件 | 防止文档累积过期路线 |
+| 数据集口径 | user1 使用 `--keep-clothes`（保留上衣），与 2026-12-07 报告一致 | 去衣服会改变 GT，使旧模型/报告不可比，growth 也失去肩部监督 |
+| torso_rig | `torso_rig.npz` 默认不启用；需要时显式 `use_rig=True` | 训练侧 `ManifestSource` 不传 head，本来就不应用 rig；评测默认启用会让训练/评测看到不同躯干（`unified_fit2` 实测 torso 6.8 dB → 22.1 dB） |
+| `unified_fit2` 的 rig | `neck_ring_indices` 与 FLAME 颈环对应错位（Kabsch 约 146°、450 mm） | 该 rig 属 WIP，不要用于评测；需要 rig 时先重做环序 |
+| 验证内存 | 验证集逐批产出（`iter_batches(limit=...)`），默认 `eval_frames=240`、LPIPS 抽样 64 | 旧实现 `list(iter_batches())` 会把 1000 帧全部读入内存（约 3 GB），unified 在 500 步验证时 OOM |
+| 本机 GPU 性能 | 3060 Laptop 当前功耗上限约 35 W（默认 80 W），负载时约 3 TFLOPS、1–2 it/s | 与 4090 的差距主要来自功耗/频率限制，不是训练代码；需要 Windows 性能模式与足够功率的电源 |
+| 脚本清理 | `compare_defects`、`analyze_uv_density`、`eval_unified_e0` 移入 `tmp/legacy/`，不再作为入口 | unified 冻结后这些诊断工具与当前 growth 路线无关；需要时从 tmp 取回，不留在 scripts/ |
+| 数据集轻资产 | `build_dataset` 自动生成 surface/region mask 与清单；`images.npy` 缓存默认关（约 3.5 GB） | 减少入口，避免漏生成；缓存体积大，按需开启 |
+
+## 3. 已知问题与环境坑
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| FLAME 资产 | `configs/system.yaml` 指向 `data/FLAME2023`，但 `flame_uv.npz` 只在 FLAME2020 中 | 从 `data/FLAME2020/flame_uv.npz` 复制到 `data/FLAME2023/`（同一套 UV） |
+| SyncFix | `train_avatar.sh` 默认需要外部 SyncFix 仓库与环境 | 先配 SyncFix，或用 `--no-repairs` |
+| 旧模型结构 | `scripts/train.py --recipe avatar` 取 `configs/model.yaml` 的结构，而非模型目录的 `config.yaml` | 复现 avatar 用 `train_avatar.sh`；容器结构以模型目录为准 |

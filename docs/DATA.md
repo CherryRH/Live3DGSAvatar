@@ -2,6 +2,8 @@
 
 `src/live3dgsavatar/data/` 负责"数据长什么样"和"怎么取一批"。
 
+数据构建的 CLI 在 `commands/`，实现在 `data/build/`（视频、抠图、mask、区域、缓存）与 `pipeline/build_dataset.py`（RDF → 烘焙格式）；`scripts/` 只保持薄入口。
+
 ## 1. 数据集格式
 
 `datasets/<对象>/` 有两种可驱动格式：
@@ -14,7 +16,7 @@
 共用可选目录：
 
 ```text
-images/   抠图人像（RGBA），训练/评测目标
+images/   抠图人像（RGBA，直通 RGB），训练/评测目标
 input/    原始画面，RDF 实时驱动优先使用
 ```
 
@@ -30,7 +32,10 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
 
 1. `ffmpeg` 按 `--fps`（默认 30）抽帧；
 2. 用 U2Net 逐段估人像 bbox，取全片 p90 头宽作为稳定裁剪尺度；
-   方形窗口跟随头心移动，默认 `head_factor=2.75`、顶部保留 8% margin；
+   方形窗口跟随头心移动，默认 `head_factor=2.75`、顶部保留 8% margin。
+
+   ⚠️ **不要为了把肩臂收全而放大 `head_factor`**：放大会降低面部占画面的比例，
+   细节回不来。要补肩部侧面数据，应换更宽的采集/更高分辨率，而不是后期加宽取景。
    窗口超出原图宽度时用背景色补成方形（不做非等比缩放），头顶和脖子
    下方留出空白，不把画幅硬切到脖子；
 3. 输出 `input/`（裁好的 RGB，供 RDF 跟踪）与 `images/`（裁好并抠图的 RGBA）；
@@ -39,6 +44,11 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
 5. 最终 `images/` 用 BiRefNet-portrait（PyTorch）做人像 matting；裁切阶段仍用
    U2Net 估人像 bbox。BiRefNet 输出的软 alpha 更适合发丝、耳饰和眼镜边缘，
    不再做硬内缩。
+   matting 后必须做一次**边缘 RGB 清理**：`alpha < 0.02` 的 RGB 置黑，
+   `0.02 <= alpha < 1` 的 RGB 用最近的不透明前景色替换
+   （`live3dgsavatar.data.rgba.clean_edge_rgb`）。只改 RGB，不改 alpha；
+   否则软边里会保留采集背景色，黑底 GT 上就是白边。
+   这一步由 `build_dataset` 内部的 BiRefNet 抠图完成。
 6. 再用 SegFormer 衣服解析去掉 Upper-clothes/Dress，保留脸、头发、脖子和
    露出的胸口；肩部衣服变透明，不额外增加训练 mask。
    模型目录：`data/matting/birefnet_portrait/`、`data/matting/clothes_seg/`。
@@ -50,6 +60,11 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
      snapshot_download('mattmdjaga/segformer_b2_clothes', local_dir='data/matting/clothes_seg')"
    ```
    说明：衣服解析模型来自 ATR human parsing；使用前确认其许可证适用于项目。
+
+7. 所有消费端（训练 `ManifestSource`、`render_test` 的对比/视频/showcase、
+   GUI 对比帧）都必须用 `live3dgsavatar.data.rgba.composite_rgba*()` 按
+   `rgb*alpha + bg*(1-alpha)` 合成；mask 统一为 `alpha > 0.5`。不能再在
+   `alpha > 127` 处直接拿直通 RGB —— 这会把软边里的背景色当 GT 显示。
 
 `datasets.py`：
 

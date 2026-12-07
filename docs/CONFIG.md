@@ -1,150 +1,201 @@
-# 配置说明
+# 配置
 
-## 1. 优先级
+取值顺序：**命令行 > `configs/local.yaml` > 仓库配置 > 代码兜底**。
+`configs/local.yaml` 只放机器相关项（路径、SyncFix、设备、端口），不入库。
 
-```text
-命令行 > 环境变量 > configs/local.yaml > configs/local.example.yaml > configs/*.yaml 默认值
-```
-
-`local.yaml` 不存在时自动回退到 `local.example.yaml`；`setup_env.sh` 会在缺文件时
-自动复制一份 `local.yaml` 并提示填写。
-
-查看最终值：
-
-```bash
-python scripts/show_config.py
-python scripts/show_recipe.py --name avatar --shell
-```
-
-## 2. 配置文件
+配置文件按职责分层：
 
 | 文件 | 内容 |
 |---|---|
-| `configs/system.yaml` | 路径、设备、数据/模型目录、GUI、tracking |
-| `configs/render.yaml` | 渲染、模型结构默认值 |
-| `configs/train.yaml` | 三入口共用的训练参数 |
-| `configs/model.yaml` | 模型结构参考值 |
-| `configs/local.example.yaml` | 本机配置模板（入库） |
-| `configs/local.yaml` | 本机覆盖，不提交（缺省回退模板） |
-| `configs/train_<配方>.yaml` | `rgb` / `base` / `avatar` 各自的配方参数 |
+| `configs/system.yaml` | 路径、设备、GUI/tracking 地址 |
+| `configs/render.yaml` | 渲染默认值、模型结构 |
+| `configs/models.yaml` | 模型家族：拓扑、默认 mask、扩展能力 |
+| `configs/train.yaml` | 所有家族共用的训练参数 |
+| `configs/train_<family>.yaml` | 家族特有参数与默认 work/config |
 
-## 3. system.yaml
+## 1. models.yaml
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `paths.data_root` | `datasets` | 数据集根目录 |
-| `paths.output_dir` | `output` | 产物根目录 |
-| `paths.models_dir` | `models` | 模型根目录 |
-| `paths.flame_dir` | `data/FLAME2020` | FLAME 资产 |
-| `paths.image_subdir` | `images` | 训练/评测使用的人像子目录 |
-| `runtime.device` | `cuda` | `cuda` / `cpu` |
-| `app.host` / `app.port` | `localhost` / `8000` | GUI 监听 |
-| `tracking.enabled` | `true` | 实时驱动开关 |
-| `tracking.host` / `port` | `127.0.0.1` / `8980` | RDF 追踪服务 |
-| `tracking.frame_subdir` | `auto` | `auto` / `input` / `images` |
+每个家族：
 
-路径支持绝对路径、`~`、相对仓库根。环境变量覆盖：
-
-```text
-LIVE3DGS_DATA_ROOT
-LIVE3DGS_OUTPUT_DIR
+```yaml
+families:
+  avatar:
+    kind: head          # head | unified
+    mask: surface       # full | surface
+    torso: none         # none | static | free
+    hair: none          # none | optional
+    head: null          # unified 的默认头层
 ```
 
-## 4. render.yaml
+| 家族 | kind | mask | torso | hair | head |
+|---|---|---|---|---|---|
+| rgb | head | full | none | none | — |
+| base | head | surface | none | none | — |
+| avatar | head | surface | none | none | — |
+| unified | unified | full | static | optional | avatar |
+| growth | unified | full | free | none | avatar |
 
-| 字段 | 默认 | 说明 |
+`mask` 是架构默认，不是实验参数。命令行 `--mask` 只用于临时对照；统一模型
+不接受 `surface`。
+
+## 2. train.yaml（共用）
+
+`train.pipeline`：
+
+| 键 | 含义 | 怎么调 |
 |---|---|---|
-| `render.background` | `[0,0,0]` | 背景色 |
-| `render.scale` | `1.0` | 输出分辨率比例 |
-| `render.target_fps` | `60` | 服务端推帧上限，`0` 不限 |
-| `render.encode` | `jpeg` | `jpeg` / `raw` |
-| `render.batch_size` | `4` | core 批量渲染；`render_test` 默认单独用 `1` |
-| `render.frames` | `20` | render_test 默认帧数，`-1` 全部 |
-| `render.video_fps` | `30` | 对比/展示视频帧率 |
-| `model.network.tex_size` | `256` | UV 纹理边长 |
-| `model.network.num_basis_in` | `129` | 驱动参数维度 |
-| `model.network.num_basis_blend` | `20` | 混合基数量 |
-| `model.network.mlp_hidden` | `[128,128]` | 权重 MLP |
-| `model.network.use_weight_proj` | `true` | 是否使用权重投影 |
+| `enabled` | 总开关；false 时入口报错 | 保持 true |
+| `iterations` | 最大步数 | 从零训纯头用默认；统一模型在配方里覆盖 |
+| `batch_size` | 批大小 | 显存不足时降低 |
+| `blend_start` | 第几步启用形变基 | 默认 0；只拟合静态外观时设大 |
+| `scene_extent` | 位置学习率尺度 | 头部约 0.2 m 时保持 1 |
+| `test_ratio` | 末尾留出比例 | 所有入口共用，改了就不可跨版本比 |
+| `mask_weight` | 背景损失权重 | 纯头 surface 下实际为 0；full 时保持 1 |
+| `mask.dilate` | surface 外扩像素 | 给发梢/颈部留余量；太大会吃进衣服 |
+| `mask.outside_alpha` | surface 外 alpha 压 0 的权重 | 有漂浮/尖刺时调高，通常 0.05–0.2 |
+| `ssim_weight` | SSIM 权重（相对 L1） | 0.05–0.15；过高会糊 |
+| `lpips_weight` | LPIPS 权重（相对 L1） | 默认 0；后训练再开 0.01–0.03 |
+| `lpips_from` | 第几步开始 LPIPS | 后训练用；从零训保持较大 |
+| `eval_every` | 验证间隔 | 影响早停粒度/耗时 |
+| `patience` | 连续多少次验证无提升就停 | 默认 4 |
+| `min_delta` | 视为提升的最小 dB | 默认 0.05 |
+| `save_every` | 定期存档间隔 | 只影响 output/train |
+| `prefetch_workers` | 取数线程 | PNG 解码瓶颈时调高 |
+| `max_frames` | 只取前 N 帧 | 调试用；null=全部 |
 
-## 5. train.yaml
+`train.pipeline.selection`：`ssim/lpips/perceptual_frames` 控制组合分。
+组合分 = `PSNR + ssim·SSIM + lpips·(1−LPIPS)`；权重全 0 时退化为 PSNR。
+`perceptual_frames=0` 时验证不计算 SSIM/LPIPS（也跳过 LPIPS 模型加载）。
 
-### 基础训练 `train.pipeline`
+`train.pipeline.geometry`：UV 邻域几何正则，默认关闭。base 配方启用：
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `iterations` | `10000` | 总步数上限（三个训练入口共用） |
-| `batch_size` | `10` | 每步真实帧数 |
-| `blend_start` | `3000` | 开始启用形变基 |
-| `scene_extent` | `1.0` | 位置类学习率尺度 |
-| `test_ratio` | `0.3` | 末尾留出比例 |
-| `mask_weight` | `1.0` | 背景/前景权重 |
-| `ssim_weight` | `0.1` | SSIM 相对 L1 权重 |
-| `lpips_weight` | `0.0` | LPIPS 权重 |
-| `lpips_from` | `20000` | 从第几步启用 LPIPS |
-| `eval_every` | `500` | 验证间隔 |
-| `patience` | `4` | 连续无提升次数（三个训练入口共用） |
-| `min_delta` | `0.05` | 视为提升的最小 dB |
-| `robust_eval` | `true` | 大角度验证 + 缺口惩罚 |
-| `robust_eval_frames` | `24` | 大角度验证帧数 |
-| `robust_eval_weight` | `10.0` | 缺口折算 dB 权重 |
-| `alpha_weight` | `0.2` | alpha 向 GT 前景 mask 回归的权重 |
+| 键 | 作用 |
+|---|---|
+| `enabled` | 总开关 |
+| `neighbors` | UV 邻接数 |
+| `skin_offset_mm` | 只正则离 FLAME 表面近的高斯 |
+| `offset_smooth` | 切空间 offset 的邻域平滑 |
+| `uv_diffuse` | 未观测 texel 的颜色扩散强度 |
+| `uv_diffuse_every/steps/start` | 扩散节奏 |
+| `uv_diffuse_residual` | 同时扩散 pose 颜色残差 |
+| `visibility_frames` | 可见性统计帧数 |
 
-### 选模型/早停 `train.pipeline.selection`
+unified 通过 `unified.mechanisms.geometry_reg=true` 复用此块，但 `rows` 只取
+静态段 O；它是几何先验实验，不替代精确静态冻结。
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `ssim` | `50.0` | 组合分里 SSIM 的权重 |
-| `lpips` | `50.0` | 组合分里 (1−LPIPS) 的权重 |
-| `perceptual_frames` | `240` | SSIM/LPIPS 的抽样帧数（全量太慢） |
+`configs/torso.yaml` 的 `torso.fit` 是躯干形状拟合参数（帧数、轮廓取法、
+宽度/深度夹紧、环间平滑）；默认关闭，只影响可选的 `init_torso --fit`，不进入训练循环。
+键：`enabled/frames/min_frames/min_pixels/band_px/smooth/mode/asymmetric/
+centerline/blend_rings/blend_shape_rings/min_scale/max_scale/depth_scale_min/
+depth_scale_max/max_offset_px`。
 
-组合分 `score = PSNR + ssim·SSIM + lpips·(1−LPIPS)` 只在 base 阶段作为
-`--early-metric` 的默认值（遗留的 `--stage hard_surface` 用 `psnr_surface`）。
+`configs/torso.yaml` 的 `torso.use_template/use_profile/template` 决定躯干形状来源：
+默认用 `configs/torso_template.npz` 的旧 20 环轮廓按当前颈环 Kabsch 对齐；
+`torso_profile.yaml` 是纯参数化的椭圆后备。`drop/shoulder_at/depth_front/
+depth_back/transition_rings` 只在没有模板/profile 时生效。
 
-### 单阶段训练 `train.pipeline.avatar`（`train_avatar.sh` 读取）
+`configs/torso.yaml` 的 `torso.align` 是逐帧对齐实验：`enabled/reference_frame/
+min_area/smooth/max_scale_delta/max_shift_px`。开启后生成 `torso_pose.npz`，
+由 `StaticLayer` 按帧应用；首版默认关闭。
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `steps` / `batch` | `10000` / `8` | 步数上限 / 批大小 |
-| `repair` | `2` | 每批混入的修复图张数（0 = 关） |
-| `repair_schedule` | `ratio` | 退火：`ratio` 只改占比（2/8→1/8）；`linear`/`cosine` 只改 L1 权重 |
-| `repair_final_weight` | `0.2` | `linear`/`cosine` 结束时的修复图权重（仅 L1） |
-| `blend_start` | `0` | 形变基启用步（0 = 立即） |
-| `ssim_weight` / `lpips_weight` / `lpips_from` | `0.1` / `0.01` / `5000` | 感知项；LPIPS 只在 `--lpips` 时启用 |
-| `tex_size` | `512` | 统一集合的 UV 纹理边长 |
-| `patience` | `4` | 早停耐心 |
-| `densify.*` | 见下 | 加密挂载项（默认关） |
+`train.pipeline.novel_view`：新视角 spill。`every` 频率、`spill_weight` 权重、
+`spill_margin` 表面外余量、`alpha_min/max` 只罚半透明带；`hole_weight` 默认 0。
 
-加密 `train.pipeline.avatar.densify`（`--densify` 打开）：
+## 3. 配方
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `every` / `count` / `max_gaussians` | `300` / `900` / `200000` | split 间隔/每次数量/上限 |
-| `prune_opacity` | `0.01` | 剪枝阈值 |
-| `split_jitter` | `0.8` | 分裂副本位移（1σ） |
-| `split_hole_weight` | `0.0` | 选点权重（缺口 vs 颜色残差） |
-| `split_pattern` / `split_mode` / `split_scale` | `random` / `copy` / `0.7` | 分裂方向/方式/尺度 |
+### rgb / base / avatar
 
-### 新视角监督 `train.pipeline.novel_view`
+| 键 | 作用 |
+|---|---|
+| `family` | 家族名 |
+| `model_config` | 结构模板 |
+| `xyz_lr` | null=默认；avatar 用低 lr |
+| `ssim_weight/lpips_weight/lpips_from` | 损失覆盖 |
+| `spill_weight/alpha_weight` | 新视角/alpha |
+| `repair_schedule/repair_per_batch/repair_alpha_weight/repair_final_weight` | 修复图混采（avatar） |
+| `merge_tex` | 合并后的 UV 容量（avatar） |
+| `densify` | 残差加密（avatar；默认不启用，`--densify` 打开） |
+| `repair` | 修复图生成参数（avatar） |
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `every` | `4` | 每几步采一个视角 |
-| `spill_weight` | `0.05` | 表面外溢（薄雾）惩罚 |
-| `hole_weight` | `0.0` | 孔洞惩罚，默认关 |
-| `spill_margin` | `12` | 表面外扩像素 |
-| `alpha_min` / `alpha_max` | `0.05` / `0.6` | 半透明外溢范围 |
-| `frames` | `80` | 支持统计帧数 |
-| `yaws` | `±10…±50` | 候选角度 |
-| `robust_spill_weight` | `0.0` | 验证指标中的外溢权重 |
+`avatar.repair` 由 `make_repairs.py` 读取：
+
+| 键 | 作用 |
+|---|---|
+| `version` | 算法版本；变了就使旧修复图失效 |
+| `base_expression_weight` | 选基帧时表情中性权重 |
+| `auto_quantile/auto_extrapolate/step/yaw_only` | 目标角度范围 |
+| `view_bg/refs_auto/ref_size` | 渲染背景与参考图 |
+| `max_hole_px/max_invented_px/invented_dilate` | 破洞/幻觉过滤 |
+| `min_coverage` | 渲染覆盖率下限 |
+| `mask/key_threshold/inpaint/max_head_black` | 抠图 |
+| `syncfix_batch/sharpen` | SyncFix 推理 |
+
+### unified
+
+初始头层取 `configs/models.yaml` 的 `unified.head`（avatar）；命令行 `--head-work` 可覆盖。
+
+| 键 | 作用 |
+|---|---|
+| `torso_work` | 躯干 work；空=按当前 work 生成 `<work>_torso`；显式指定则使用成品 |
+| `torso_rings` | 保留躯干圈数；0=完整上半身（默认） |
+| `torso_tex` | 躯干 UV 边长；默认 256² |
+| `torso_fit` | 是否用多帧轮廓重新拟合顶部各环；默认 false（使用 `torso_template.npz`） |
+| `torso.weld` | 是否把躯干顶环焊到 FLAME 边界环；默认 false（见 `docs/ISSUES.md`） |
+| `torso.skin_band_rings` | 顶部蒙皮带圈数；默认 4，顶部 4 环按权重跟随当帧 FLAME 颈环 |
+| `render_test --head-turn` | 渲染过程：头/颈按 neck LBS 转 0/30/60/90，躯干静止；不加时 showcase 仍是相机绕转（看 3D） |
+| `torso.transition_rings` | 造模板时颈环到水平管的过渡环数；默认 0，肩部不被收窄 |
+| `tex_size` | 合并后 UV 容量；默认 384（头 512² + 躯干 256²） |
+| `init_suffix` | 合并产物后缀 |
+| `iterations` | 续训步数 |
+| `free_static_geometry` | 躯干几何是否可动；默认 false（每步写回快照的精确冻结） |
+| `lr_scale` | 整体学习率缩放 |
+| `densify.*` | 当前关闭；E1 用来隔离静态 O 的几何问题；E2 OutsideDensify 验证后再开 |
+| `unified.head_freeze` | E1：整块冻结 avatar 头 |
+| `unified.loss_domain` | full / inside / outside；E1 用 outside |
+| `unified.ownership` | 是否用渲染导出归属 |
+| `unified.ownership_scale` | 归属图分辨率比例 |
+| `unified.region_coefs` | 头/颈带/躯干损失系数 |
+| `unified.alpha_weight` | alpha 监督权重 |
+| `unified.offset_cap_mm` | 切空间偏移上限 |
+| `unified.mechanisms.*` | 显式机制：l1/alpha 开；ssim/lpips/novel_view/repairs/surface_mask/region_masks/head_turn 关；geometry_reg 是实验开关，开启时只对 O |
+| `unified.torso_loss.*` | 实验：O-only 渲一张图，在 outside 域内加 L1/SSIM；默认 enabled=false |
+| 统一模型选模 | 组合分 | SSIM/LPIPS 只用于选 checkpoint，不进入训练损失 |
+| `unified.hair` | hair 接口；当前 enabled=false |
+
+### growth
+
+`iterations` 在配方顶层；`growth` 块只影响躯干出生：
+`ring_step_mm/ring_spacing_mm/ring_margin_mm/max_rings/birth_opacity/anchor_mm/
+alpha_weight/ref_frames`。训练固定读取 `datasets/<对象>/region_masks.npz`，
+缺失时入口报错。
+
+## 4. 区域掩码与区域损失
+
+`region_masks.npz` 由 `scripts/build_dataset.py` 在建数据集时自动生成
+（参数在 `configs/dataset.yaml` 的 `dataset.regions`），用于：
+
+- `growth` 训练的区域 L1（数据侧，按图像行）；
+- `unified` 不读它，区域归一化用渲染导出的 ownership；
+- 评测的区域指标只读它。
+
+权重与接缝宽度使用代码默认（head/collar/torso = 1.0/0.8/0.6，band 20 px），
+没有单独的 YAML。`train.py --regions` 仍可用于纯头层实验。
+
+## 5. system.yaml / render.yaml
+
+`system.yaml`：`paths.*`、`tracking.*`、`runtime.device`、`app.*`。
+`render.yaml`：背景、缩放、推流、批大小、模型结构 `model.network.*`。
+模型结构必须与 `.ply` 内嵌的 `gaussian_config` 一致；加载时会校验。
 
 ## 6. 环境变量
 
-| 变量 | 用途 |
+| 变量 | 覆盖 |
 |---|---|
-| `MAIN_ENV` | 主 conda 环境名，默认 `live3dgs` |
-| `LIVE3DGS_DATA_ROOT` | 覆盖数据根目录 |
-| `LIVE3DGS_OUTPUT_DIR` | 覆盖产物根目录 |
-| `LIVE3DGS_MODELS_DIR` | 覆盖模型根目录 |
-| `LIVE3DGS_SUBJECT` / `LIVE3DGS_WORK_NAME` | 覆盖当前对象/版本 |
-| `LIVE3DGS_DEVICE` | 覆盖运行设备 |
+| `LIVE3DGS_DATA_ROOT/OUTPUT_DIR/MODELS_DIR` | `paths.*` |
+| `LIVE3DGS_FLAME_DIR` | `paths.flame_dir` |
+| `LIVE3DGS_SYNCFIX_REPO/_PYTHON/_MODEL` | `syncfix.*` |
+| `LIVE3DGS_SUBJECT/WORK_NAME` | 当前对象/版本 |
+| `LIVE3DGS_DEVICE` | `runtime.device` |
+| `LIVE3DGS_HOST/PORT` | `app.*` |
+
+`python scripts/show_config.py --sources` 查看实际加载与生效值。

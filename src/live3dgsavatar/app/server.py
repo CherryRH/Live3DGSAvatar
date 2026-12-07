@@ -187,6 +187,23 @@ def _install_routes(app: FastAPI, session: Session) -> None:
         app.state.target_key = None
         return JSONResponse(state)
 
+    @app.get("/api/mesh_view")
+    async def api_mesh_view(yaw: float | None = None,
+                            pitch: float | None = None,
+                            frame: int | None = None,
+                            torso: str = "trans"):
+        """当前帧的网格线框（FLAME + 躯干），前端"网格视图"轮询用。"""
+        from fastapi import Response
+
+        if not session.ready:
+            raise HTTPException(status_code=409, detail="还没有加载模型")
+        try:
+            png = await asyncio.to_thread(session.mesh_view_png, yaw, pitch, frame, torso)
+        except Exception as e:  # noqa: BLE001
+            logger.exception("mesh_view 失败")
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return Response(content=png, media_type="image/png")
+
     @app.post("/api/model")
     async def api_model(payload: dict) -> JSONResponse:
         subject = (payload or {}).get("subject")

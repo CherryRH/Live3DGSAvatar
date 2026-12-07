@@ -1,5 +1,7 @@
-# base 配方：各向同性初始化 + 高 lr + spill/alpha（与 rgb 只差这两项）。
+# base：各向同性初始化 + 高 lr + spill/alpha + 近表面/UV 颜色正则。
+# 参数唯一来源是这里；train_base.sh 只传 --recipe base。
 recipe: base
+family: base
 model_config: configs/model_rgb.yaml
 xyz_lr: null
 ssim_weight: 0.1
@@ -11,3 +13,15 @@ repair: 0
 repair_schedule: none
 repair_final_weight: 0.2
 merge_tex: null
+
+geometry:
+  enabled: true
+  neighbors: 4
+  skin_offset_mm: 12.0
+  offset_smooth: 0.0001
+  uv_diffuse: 1.0
+  uv_diffuse_every: 500
+  uv_diffuse_steps: 32
+  uv_diffuse_start: 1000
+  uv_diffuse_residual: true
+  visibility_frames: 96

@@ -25,8 +25,7 @@
     <span>丢帧 <b id="stat-dropped">0</b></span>
     <span>显存 <b id="stat-mem">–</b> MiB</span>
   </div>
-  <button id="btn-settings" class="icon topbar__gear" aria-expanded="false"
-          title="设置">⚙</button>
+  <button id="btn-mesh-view" class="icon" title="网格视图（FLAME + 躯干）">网格</button>
 </header>
 
 <main>
@@ -36,6 +35,7 @@
            开启对比时给 .stage 加 is-compare，用 CSS 改布局。 -->
       <canvas id="canvas-target" width="512" height="512" hidden></canvas>
       <canvas id="canvas" width="512" height="512"></canvas>
+      <img id="mesh-view" class="mesh-view" alt="网格视图" hidden>
       <div class="stage-overlay" id="overlay">
         <p id="overlay-text">等待连接…</p>
       </div>
@@ -65,11 +65,11 @@
           幅度 <output id="o-amp">0.10</output>
           <input id="f-amp" type="range" min="0" max="0.5" step="0.01" value="0.1">
         </label>
-        <label class="inline" title="绕头心水平旋转（与缺陷定位同一语义）">
+        <label class="inline" title="水平旋转。纯头模型=绕颈转头；带躯干的合并模型=整体旋转（与渲染同一语义）">
           水平 <output id="o-yaw">0°</output>
           <input id="f-yaw" type="range" min="-90" max="90" step="1" value="0">
         </label>
-        <label class="inline" title="绕头心俯仰旋转">
+        <label class="inline" title="俯仰旋转。语义同「水平」">
           俯仰 <output id="o-pitch">0°</output>
           <input id="f-pitch" type="range" min="-30" max="30" step="1" value="0">
         </label>
@@ -130,6 +130,17 @@
       </div>
     </details>
 
+    <details open>
+      <summary>运行时参数</summary>
+      <div class="fields">
+        <label>帧数上限 <input id="rt-fps" type="number" min="1" max="120" step="1"></label>
+        <label>分辨率比例 <input id="rt-scale" type="number" min="0.25" max="1" step="0.05"></label>
+        <label>JPEG 质量 <input id="rt-quality" type="number" min="10" max="100" step="1"></label>
+        <label>高斯缩放 <input id="rt-scaling" type="number" min="0.3" max="3" step="0.05"></label>
+        <p class="hint" id="rt-status">仅本次运行生效，不写文件</p>
+      </div>
+    </details>
+
     <details>
       <summary>操作</summary>
       <div class="fields">
@@ -144,26 +155,6 @@
     </p>
   </aside>
 </main>
-
-<!-- 设置浮窗：内容由 app/settings.py 的注册表驱动，前端不硬编码控件 -->
-<div class="dialog" id="settings-dialog" hidden>
-  <div class="dialog__panel" role="dialog" aria-modal="true" aria-label="设置">
-    <header class="dialog__head">
-      <h2>设置</h2>
-      <span class="hint" id="settings-source">–</span>
-      <span class="spacer"></span>
-      <button id="btn-settings-close" class="icon" title="关闭（Esc）">✕</button>
-    </header>
-    <nav class="tabs" id="settings-tabs" role="tablist"></nav>
-    <div class="dialog__body" id="settings-body"></div>
-    <footer class="dialog__foot">
-      <button id="btn-settings-reset">放弃修改</button>
-      <span class="hint" id="settings-status">–</span>
-      <span class="spacer"></span>
-      <button id="btn-settings-save" class="primary">应用（仅本次）</button>
-    </footer>
-  </div>
-</div>
 
 <script type="module" src="js/main.js"></script>
 </body>

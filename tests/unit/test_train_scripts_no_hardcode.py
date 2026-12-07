@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ("train_base.sh", "train_rgb.sh", "train_avatar.sh")
+SCRIPTS = ("train_base.sh", "train_rgb.sh", "train_avatar.sh",
+           "train_unified.sh")
 
 # 这些必须来自 configs/train.yaml（或命令行 -- 透传），不能写在脚本里
 FORBIDDEN = (

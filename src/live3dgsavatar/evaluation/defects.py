@@ -35,11 +35,12 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from .robustness import HOLE_THRESHOLD
+#: 判定"洞"的 alpha 阈值。训练/离线缺陷评估共用，并随报告记录。
+HOLE_THRESHOLD = 0.5
 
 __all__ = ["DefectMap", "attribute_to_faces", "per_texel", "coverage_counts",
            "floater_offsets", "alpha_hole_ratio", "sharpness_map",
-           "refine_delta", "refine_weight_map"]
+           "refine_delta", "refine_weight_map", "HOLE_THRESHOLD"]
 
 
 @dataclass

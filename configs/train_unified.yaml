@@ -1,0 +1,79 @@
+# 统一模型配方（`train_unified.sh`）：一个高斯集同时画头 + 躯干。
+#
+# 家族定义见 configs/models.yaml：unified = head + torso(static) + hair(optional)。
+# 头层用纯头模型；躯干层由 torso_asset 初始化；合并后在复合拓扑上续训。
+recipe: unified
+family: unified
+
+# ---- 初始化 ----
+# head：configs/models.yaml 的 unified.head（avatar）；结构/尺度取该模型的
+#       config.yaml，不在这里重复写初始化数值。
+# torso：默认由 scripts/init_torso.py 从 datasets/<对象>/torso_asset.npz
+#        自动拟合并生成；产物落在 models/<对象>/<work>_torso。
+#        torso_work 为空 = 每次按当前 work 生成；显式 --torso-work 则使用成品。
+# 0 = 完整上半身（默认，防止轻微晃动后露出底面）；>0 才裁前 N 圈。
+torso_work: null
+torso_rings: 0
+torso_tex: 256
+torso_fit: false         # 使用 profile；需要重新拟合时改为 true
+
+# 合并产物落在 models/<对象>/<work>_init/，便于 A/B 回看未训权重。
+init_suffix: _init
+# 头层 512² + 躯干 256² 的合并容量；开 OutsideDensify 时再调大。
+tex_size: 384
+
+# 续训步数（从已收敛的合并模型出发，不需要从零训）。
+iterations: 5500
+# 本地 6 GB 显存：batch 8 容易 OOM；按需调到 4 或 2。
+batch_size: 4
+# 验证每 1000 步一次（默认 500 步）；配合 eval_frames 240 降低开销。
+eval_every: 1000
+
+# 躯干几何：形变基始终冻结；free_static_geometry 控制 xyz/scaling/rotation。
+# 默认冻结是**精确冻结**（每步写回快照），不是只清梯度：Adam 的一步已经
+# 把参数推走，只清梯度挡不住偏移/尺度漂移。颜色/不透明度照常学。
+free_static_geometry: false
+lr_scale: 0.25
+
+# 当前关闭 densify（E1 基线）；E2 的 OutsideDensify 代码保留，验证后再开。
+densify: false
+densify_every: 500
+densify_count: 4000
+densify_shares: [0.35, 0.65]
+
+# 统一模型策略（脚本读，Python 也读同一份）。
+unified:
+  # E1：avatar 头整块冻结；只训 surface 外的 O。
+  head_freeze: true
+  loss_domain: outside
+  # 归属由渲染导出（逐像素），不读数据侧掩码。
+  ownership: true
+  ownership_scale: 0.5
+  # 损失系数（头/颈带/躯干）；颈带恒 0，交界处靠归属概率淡出。
+  region_coefs: [1.0, 0.0, 1.0]
+  # alpha 直接监督：防止漂到轮廓外的高斯被训练成“画背景”。
+  alpha_weight: 0.1
+  # 切空间偏移上限（毫米）；0 = 不限制。
+  offset_cap_mm: 0.0
+  # 统一模型显式启用的机制。未列出的旧机制不要偷偷打开。
+  mechanisms:
+    l1: true
+    ssim: false          # 当前 SSIM 是整幅图，梯度会跨 H/O；先关
+    lpips: false          # 当前阶段不用；避免和 H/O 解耦混变量
+    alpha: true
+    geometry_reg: false   # 实验开关：开启后只对 O 做 train.pipeline.geometry
+    novel_view: false     # 按 FLAME 表面的 spill，不用于 unified
+    repairs: false        # unified 不混修复图
+    surface_mask: false   # unified 必须 full
+    region_masks: false   # 用 ownership，不读数据侧区域权重
+    head_turn: false      # unified 按整体旋转
+  # 躯干单独监督（实验）：只渲 O，再在 outside 域内算 L1/SSIM。
+  # 当前关闭；开启方式见 docs/UNIFIED.md §3.2。
+  torso_loss:
+    enabled: false
+    l1: 1.0
+    ssim: 0.1
+  # 头发扩展：当前只声明接口，不训练。
+  hair:
+    enabled: false
+    mode: rigid

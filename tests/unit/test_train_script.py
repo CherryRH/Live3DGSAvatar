@@ -22,7 +22,8 @@ SCRIPT = REPO_ROOT / "scripts" / "train.py"
 
 
 def _load():
-    return load_script(SCRIPT.name)
+    from live3dgsavatar import pipeline
+    return pipeline
 
 
 def _write(path: Path, text: str = "model:\n  tex_size: 128\n") -> Path:
@@ -137,8 +138,8 @@ def test_promote_copies_model_structure_and_report(tmp_path) -> None:
     assert (target / "report.json").is_file()
 
 
-def test_promote_refuses_to_overwrite_without_force(tmp_path) -> None:
-    """覆盖已有模型是破坏性操作，必须显式 --force。"""
+def test_promote_overwrites_existing_model(tmp_path) -> None:
+    """同名版本直接覆盖：训练产物就落在 models/<对象>/<版本>，没有 promote 流程。"""
     m = _load()
     src = tmp_path / "model.ply"
     src.write_bytes(b"x")
@@ -147,12 +148,9 @@ def test_promote_refuses_to_overwrite_without_force(tmp_path) -> None:
     target = tmp_path / "models" / "s" / "w"
     promote_model(source_ply=src, structure_config=cfg, report=None, target=target)
 
-    with pytest.raises(FileExistsError, match="force"):
-        promote_model(source_ply=src, structure_config=cfg, report=None,
-                        target=target)
-    # 加了 force 就可以
-    promote_model(source_ply=src, structure_config=cfg, report=None,
-                    target=target, force=True)
+    src.write_bytes(b"y")
+    promote_model(source_ply=src, structure_config=cfg, report=None, target=target)
+    assert (target / "model.ply").read_bytes() == b"y"
 
 
 def test_promote_reports_missing_source(tmp_path) -> None:
@@ -182,11 +180,11 @@ def test_promote_without_report_is_allowed(tmp_path) -> None:
 def test_build_dataset_new_dataset_from_baked_source(tmp_path) -> None:
     """已烘焙的来源 → 数据集（images/ + render_inputs.npz）。
 
-    这是 `build_dataset.sh` 的后半段：前端只负责拿到跟踪结果，整理交给这里。
+    这是 `scripts/build_dataset.py` 的后半段：前端只负责拿到跟踪结果，整理交给这里。
     """
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     n, v = 3, 6
@@ -214,7 +212,7 @@ def test_build_dataset_new_dataset_from_baked_source(tmp_path) -> None:
 
 
 def test_build_dataset_refuses_to_overwrite(tmp_path) -> None:
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     out = tmp_path / "ds"
     out.mkdir()
     (out / "render_inputs.npz").write_bytes(b"x")
@@ -227,7 +225,7 @@ def test_build_dataset_requires_images_for_every_frame(tmp_path) -> None:
     """图像与跟踪结果必须一一对应：缺一张就报错，不能悄悄跳过。"""
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     np.savez(src / "render_inputs.npz",
@@ -245,7 +243,7 @@ def test_build_dataset_renames_images_to_five_digits(tmp_path) -> None:
     """构建出的数据集图像一律 `00000.png …`，与 npz 行序一致。"""
     import numpy as np
 
-    m = load_script("build_dataset.py")
+    from live3dgsavatar.pipeline import build_dataset as m
     src = tmp_path / "src"
     (src / "images").mkdir(parents=True)
     n = 2
@@ -270,3 +268,34 @@ def test_build_dataset_renames_images_to_five_digits(tmp_path) -> None:
 
 
 # ------------------------------------------------------- 缺陷定位脚本 --
+
+
+def test_structure_config_fallback_skips_merged_works(tmp_path) -> None:
+    """合并模型（带 static_mesh.npz）的结构不能当新模型的结构。"""
+    m = _load()
+    merged = tmp_path / "models" / "s" / "layered"
+    merged.mkdir(parents=True)
+    (merged / "config.yaml").write_text("model:\n  tex_size: 456\n",
+                                        encoding="utf-8")
+    (merged / "static_mesh.npz").write_bytes(b"")
+    plain = tmp_path / "models" / "s" / "head"
+    plain.mkdir(parents=True)
+    (plain / "config.yaml").write_text("model:\n  tex_size: 256\n",
+                                       encoding="utf-8")
+    got = m.resolve_structure_config(tmp_path / "models", "s", "brand_new")
+    assert got == plain / "config.yaml"
+
+
+def test_structure_config_fallback_falls_back_to_repo_default(tmp_path) -> None:
+    m = _load()
+    merged = tmp_path / "models" / "s" / "layered"
+    merged.mkdir(parents=True)
+    (merged / "config.yaml").write_text("model:\n  tex_size: 456\n",
+                                        encoding="utf-8")
+    (merged / "static_mesh.npz").write_bytes(b"")
+    default = tmp_path / "configs" / "model.yaml"
+    default.parent.mkdir(parents=True)
+    default.write_text("model:\n  tex_size: 256\n", encoding="utf-8")
+    got = m.resolve_structure_config(tmp_path / "models", "s", "brand_new",
+                                     repo_default=default)
+    assert got == default
