@@ -48,7 +48,7 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
    `0.02 <= alpha < 1` 的 RGB 用最近的不透明前景色替换
    （`live3dgsavatar.data.rgba.clean_edge_rgb`）。只改 RGB，不改 alpha；
    否则软边里会保留采集背景色，黑底 GT 上就是白边。
-   这一步由 `build_dataset` 内部的 BiRefNet 抠图完成。
+   这一步由 `build_dataset` 内部的 BiRefNet 抠图完成；边缘 RGB 用空间+颜色联合取色（`clean_edge_rgb`），避免发丝被染成肤色。
 6. 再用 SegFormer 衣服解析去掉 Upper-clothes/Dress，保留脸、头发、脖子和
    露出的胸口；肩部衣服变透明，不额外增加训练 mask。
    模型目录：`data/matting/birefnet_portrait/`、`data/matting/clothes_seg/`。

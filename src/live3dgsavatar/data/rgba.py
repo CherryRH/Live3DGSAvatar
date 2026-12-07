@@ -73,25 +73,20 @@ def composite_rgba_uint8(arr: np.ndarray, background=(0.0, 0.0, 0.0)
 
 
 def clean_edge_rgb(rgba: np.ndarray, *, alpha_lo: float = EDGE_ALPHA_LO,
-                   opaque: float = EDGE_OPAQUE, core_iters: int = 2
-                   ) -> np.ndarray:
-    """把软边/硬边内侧的直通 RGB 换成最近的不透明前景颜色。
+                   opaque: float = EDGE_OPAQUE, core_iters: int = 2,
+                   color_weight: float = 0.06,
+                   neighbors: int = 32) -> np.ndarray:
+    """把软边/硬边内侧的直通 RGB 换成**附近且颜色相近**的不透明前景色。
 
-    只改 RGB，不改 alpha。这样：
-
-    - `alpha` 仍保留发丝软边；
-    - 边缘 RGB 不再带采集白墙/灰墙；
-    - `alpha < alpha_lo` 的 RGB 置黑，符合数据集约定。
-
-    算法故意很简单（不跑第二个 matting 模型）：对不透明前景做一次
-    距离变换，软边像素取最近的不透明像素颜色；不透明边缘再内缩
-    `core_iters` 像素，边缘环也从内部取色，消掉 matte 掩码多出的
-    1–2 px 背景色。
+    只改 RGB，不改 alpha。纯空间最近会在发丝/脸颊交界处把发丝涂成肤色；
+    这里在最近的核心像素里按 `空间距离 + color_weight·RGB 距离` 选一个，
+    深色发丝会优先取到发丝核心色，背景污染的边仍会被替换。
     """
     arr = np.asarray(rgba)
     if arr.ndim != 3 or arr.shape[-1] != 4:
         raise ValueError(f"clean_edge_rgb 需要 HWC RGBA，实际 {arr.shape}")
     from scipy.ndimage import binary_erosion, distance_transform_edt
+    from scipy.spatial import cKDTree
 
     rgb = arr[..., :3].astype(np.float32)
     alpha = arr[..., 3].astype(np.float32) / 255.0
@@ -105,13 +100,26 @@ def clean_edge_rgb(rgba: np.ndarray, *, alpha_lo: float = EDGE_ALPHA_LO,
     src = core if bool(core.any()) else fg
     _, indices = distance_transform_edt(~src, return_indices=True)
     filled = rgb[tuple(indices)]
-
     out_rgb = rgb.copy()
-    soft = (alpha > float(alpha_lo)) & ~fg
-    out_rgb[soft] = filled[soft]
-    # 掩码内部的多余背景环：不透明但不在 core 内的 1–2 px 边
-    ring = fg & ~src
-    out_rgb[ring] = filled[ring]
+    fill_mask = ((alpha > float(alpha_lo)) & ~fg) | (fg & ~src)
+    ys, xs = np.nonzero(fill_mask)
+    if ys.size:
+        cy, cx = np.nonzero(src)
+        cand_colors = rgb[cy, cx]
+        if len(cy) and int(neighbors) > 1:
+            k = min(int(neighbors), len(cy))
+            tree = cKDTree(np.stack([cy, cx], axis=1))
+            dist, idx = tree.query(np.stack([ys, xs], axis=1), k=k)
+            if k == 1:
+                dist = dist[:, None]; idx = idx[:, None]
+            colors = cand_colors[idx]                      # [Q,k,3]
+            base = rgb[ys, xs][:, None, :]
+            col = np.linalg.norm(colors - base, axis=-1)   # [Q,k]
+            score = dist + float(color_weight) * col
+            pick = score.argmin(axis=1)
+            out_rgb[ys, xs] = colors[np.arange(ys.size), pick]
+        else:
+            out_rgb[ys, xs] = filled[ys, xs]
     out_rgb[alpha <= float(alpha_lo)] = 0.0
 
     out = arr.copy()
