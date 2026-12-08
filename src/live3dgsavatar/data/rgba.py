@@ -75,12 +75,14 @@ def composite_rgba_uint8(arr: np.ndarray, background=(0.0, 0.0, 0.0)
 def clean_edge_rgb(rgba: np.ndarray, *, alpha_lo: float = EDGE_ALPHA_LO,
                    opaque: float = EDGE_OPAQUE, core_iters: int = 2,
                    color_weight: float = 0.06,
-                   neighbors: int = 32) -> np.ndarray:
+                   neighbors: int = 32,
+                   candidate_alpha: float = 0.8) -> np.ndarray:
     """把软边/硬边内侧的直通 RGB 换成**附近且颜色相近**的不透明前景色。
 
     只改 RGB，不改 alpha。纯空间最近会在发丝/脸颊交界处把发丝涂成肤色；
-    这里在最近的核心像素里按 `空间距离 + color_weight·RGB 距离` 选一个，
-    深色发丝会优先取到发丝核心色，背景污染的边仍会被替换。
+    这里在 `alpha >= candidate_alpha` 的候选里按
+    `空间距离 + color_weight·RGB 距离` 选一个；若原图像素明显比填充色更暗
+    （alpha≥0.5），保留原色。细发丝因此不会被脸颊色提亮。
     """
     arr = np.asarray(rgba)
     if arr.ndim != 3 or arr.shape[-1] != 4:
@@ -104,7 +106,10 @@ def clean_edge_rgb(rgba: np.ndarray, *, alpha_lo: float = EDGE_ALPHA_LO,
     fill_mask = ((alpha > float(alpha_lo)) & ~fg) | (fg & ~src)
     ys, xs = np.nonzero(fill_mask)
     if ys.size:
-        cy, cx = np.nonzero(src)
+        cand_mask = alpha >= float(candidate_alpha)
+        if not bool(cand_mask.any()):
+            cand_mask = src
+        cy, cx = np.nonzero(cand_mask)
         cand_colors = rgb[cy, cx]
         if len(cy) and int(neighbors) > 1:
             k = min(int(neighbors), len(cy))
@@ -120,6 +125,10 @@ def clean_edge_rgb(rgba: np.ndarray, *, alpha_lo: float = EDGE_ALPHA_LO,
             out_rgb[ys, xs] = colors[np.arange(ys.size), pick]
         else:
             out_rgb[ys, xs] = filled[ys, xs]
+        # 深色发丝/衣物：原图本来就比填充色暗时保留原色，避免被提亮成肤色。
+        keep = (alpha >= 0.5) & (rgb.mean(axis=-1) + 10.0
+                                 < out_rgb.mean(axis=-1))
+        out_rgb[keep] = rgb[keep]
     out_rgb[alpha <= float(alpha_lo)] = 0.0
 
     out = arr.copy()
