@@ -247,7 +247,14 @@ def run(args, cfg) -> int:
         pins.append(ParamSnapshot(
             avatar, ~avatar.detached_rows,
             ("xyz", "scaling", "rotation", "opacity", "color")))
-        print("  冻结   : 头部整块钉死（只训生出来的行）")
+        # 头层的 blendshape 基列也属于"头"，漏冻结会让颈/肩继续变形。
+        pins.append(ParamSnapshot(avatar, ~avatar.detached_rows,
+                                  COLUMN_PARAMS, axis=1))
+        if getattr(avatar.config, "use_weight_proj", False):
+            # 共享的权重投影 MLP 同时影响头层；头层冻结时必须一起关掉。
+            for p in avatar.weight_module.parameters():
+                p.requires_grad_(False)
+        print("  冻结   : 头部整块钉死（base + 基列 + weight MLP；只训生出来的行）")
     # Step 1：躯干几何固定在出生曲面上，只训颜色/透明度。
     if settings.surface_fixed:
         pins.append(ParamSnapshot(avatar, avatar.detached_rows,
@@ -355,8 +362,13 @@ def run(args, cfg) -> int:
         make_mesh=make_mesh, camera=camera, data_w2c=data_w2c, glctx=glctx,
         train_faces=train_faces, pose_driver=None, supported_face=None,
         surfaces=None, setup=setup, forwards=forwards)
+    params = avatar.parameter_groups()
+    if settings.freeze_head and getattr(avatar.config, "use_weight_proj", False):
+        # 头层冻结后 weight MLP 没有可训参数，不能作为空组传给优化器。
+        params.pop("weight_module", None)
+        plan.groups.pop("weight_module", None)
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
-                      render_fn=render_fn, params=avatar.parameter_groups,
+                      render_fn=render_fn, params=params,
                       iterations=train.iterations, batch_size=train.batch_size,
                       blend_start=train.blend_start, hooks=ckpt.hooks,
                       device=device, post_step=_post_step)
