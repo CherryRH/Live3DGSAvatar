@@ -72,6 +72,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="残差子行相对父行的不透明度倍率（默认 0.7）")
     g.add_argument("--residual-jitter", type=float, default=None,
                    help="残差子行沿父尺度的偏移倍率（默认 0.8）")
+    g.add_argument("--residual-novel-view", action="store_true",
+                   help="E6 显式开启新视角 spill（默认关；配合 --nv-* 使用）")
+    g.add_argument("--residual-scale-cap-mm", type=float, default=None,
+                   help="E6 残差行切向尺度硬上限（毫米，默认 0=不限）")
+    g.add_argument("--residual-normal-cap-mm", type=float, default=None,
+                   help="E6 残差行法向尺度硬上限（毫米，默认 0=不限）")
+    # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
+    g.add_argument("--geo-scale-soft", type=float, default=None,
+                   help="E6：切向尺度过大的软惩罚权重（0=关）")
+    g.add_argument("--geo-scale-soft-mm", type=float, default=None,
+                   help="E6：scale_soft 的切向阈值（毫米）")
+    g.add_argument("--geo-scale-smooth", type=float, default=None,
+                   help="E6：UV 邻域 log-scale 平滑权重")
+    g.add_argument("--geo-offset-smooth", type=float, default=None,
+                   help="E6：UV 邻域 offset 平滑权重")
+    g.add_argument("--geo-normal-smooth", type=float, default=None,
+                   help="E6：UV 邻域法向平滑权重")
+    g.add_argument("--geo-color-smooth", type=float, default=None,
+                   help="E6：UV 邻域颜色平滑权重")
+    g.add_argument("--geo-basis-l2", type=float, default=None,
+                   help="E6：残差行形变基 L2 权重")
+    g.add_argument("--geo-normal-align", type=float, default=None,
+                   help="E6：法向对齐 FLAME 面法线的权重")
+    g.add_argument("--geo-skin-mm", type=float, default=None,
+                   help="E6：只正则离 FLAME 表面该距离内的高斯（毫米）")
+    g.add_argument("--geo-start", type=int, default=None,
+                   help="E6：从第几步开始几何正则")
     return p.parse_args(argv)
 
 

@@ -51,7 +51,10 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 新行继承父行的 FLAME 面/重心，因此跟头姿/表情；
 - 新行只追加在末尾，不改变原行索引，不 prune 原行；
 - 父行选择为颈根带 + 后脑/发区（`neck_mm/top_quantile/back_quantile`）；
-- 新行共享冻结 MLP，先学颜色/不透明度/基。
+- 新行共享冻结 MLP，先学颜色/不透明度/基；
+- 可选 `--geo-*` 复用 `GeometrySpec`，但 `rows` 只含残差行；
+- 可选 `--residual-scale-cap-mm/--residual-normal-cap-mm` 对残差行做硬尺度上限；
+- 可选 `--residual-novel-view` + `--nv-*` 开启相机绕转的 spill 观测。
 
 这一模式没有 body rig，仍然只做头绑定；它是 2D 优先的折中，不解决
 肩部应当跟随身体运动的问题。参数见 `configs/train_growth.yaml` 的

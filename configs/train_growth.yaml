@@ -22,3 +22,24 @@ growth:
     scale_factor: 0.5
     opacity_factor: 0.7
     jitter: 0.8
+    novel_view: false
+    scale_cap_mm: 0.0
+    normal_cap_mm: 0.0
+
+# E6 通用几何正则（只作用于追加的残差行；默认全关）
+# 这些键复用 train.pipeline.geometry 的 GeometrySpec。
+geometry:
+  enabled: false
+  neighbors: 4
+  skin_offset_mm: 0.0
+  color_sigma: 0.0
+  color_smooth: 0.0
+  uv_diffuse: 0.0
+  offset_smooth: 0.0
+  normal_smooth: 0.0
+  scale_smooth: 0.0
+  basis_l2: 0.0
+  normal_align: 0.0
+  scale_soft: 0.0
+  scale_soft_mm: 3.0
+  start: 0

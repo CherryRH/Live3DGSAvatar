@@ -32,6 +32,11 @@ class HeadResidualSettings:
     scale_factor: float = 0.5
     opacity_factor: float = 0.7
     jitter: float = 0.8
+    #: E6 显式开启新视角 spill（默认关；--nv-* 只配置权重）
+    novel_view: bool = False
+    #: E6 残差行的尺度硬上限（毫米；0=不限）
+    scale_cap_mm: float = 0.0
+    normal_cap_mm: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,14 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         jitter=float(getattr(args, "residual_jitter", None)
                      if getattr(args, "residual_jitter", None) is not None
                      else res_block.get("jitter", 0.8)),
+        novel_view=bool(getattr(args, "residual_novel_view", False)
+                        or res_block.get("novel_view", False)),
+        scale_cap_mm=float(getattr(args, "residual_scale_cap_mm", None)
+                           if getattr(args, "residual_scale_cap_mm", None) is not None
+                           else res_block.get("scale_cap_mm", 0.0)),
+        normal_cap_mm=float(getattr(args, "residual_normal_cap_mm", None)
+                            if getattr(args, "residual_normal_cap_mm", None) is not None
+                            else res_block.get("normal_cap_mm", 0.0)),
     )
     return GrowthSettings(
         train=train,

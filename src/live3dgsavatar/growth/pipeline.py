@@ -23,6 +23,7 @@ from __future__ import annotations
 import random
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -128,6 +129,7 @@ def run(args, cfg) -> int:
                                                 make_render_fn)
     from live3dgsavatar.pipeline.settings import snapshot_structure_config
     from live3dgsavatar.tracking import view_turn
+    from live3dgsavatar.training.geometry_reg import GeometryRegularizer, GeometrySpec
     from live3dgsavatar.training.objectives import Objective
     from live3dgsavatar.training.plans import ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
@@ -306,6 +308,17 @@ def run(args, cfg) -> int:
         pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
                                   axis=1))
     static_hook = chain(*pins)
+    residual_scale_cap = None
+    if residual and (settings.head_residual.scale_cap_mm > 0
+                     or settings.head_residual.normal_cap_mm > 0):
+        residual_rows = torch.arange(avatar.num_gaussians,
+                                     device=device) >= n_head
+        residual_scale_cap = ScaleCap(
+            settings.head_residual.scale_cap_mm / 1000.0,
+            settings.head_residual.normal_cap_mm / 1000.0,
+            residual_rows)
+        print(f"  残差尺度: 切向 ≤{settings.head_residual.scale_cap_mm:g} mm / "
+              f"法向 ≤{settings.head_residual.normal_cap_mm:g} mm")
     anchor = (None if residual else
               PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
                              origin))
@@ -335,6 +348,39 @@ def run(args, cfg) -> int:
     if anchor is not None and anchor.enabled:
         print(f"  锚     : 生出来的行漂移半径 ≤ {settings.anchor_mm:g} mm")
 
+    # E6 通用几何正则：只作用于追加的残差行。
+    geo_reg = None
+    if residual:
+        geo_spec = GeometrySpec.from_config(cfg)
+        overrides = {}
+        for arg, key in (("geo_scale_soft", "scale_soft"),
+                         ("geo_scale_soft_mm", "scale_soft_mm"),
+                         ("geo_scale_smooth", "scale_smooth"),
+                         ("geo_offset_smooth", "offset_smooth"),
+                         ("geo_normal_smooth", "normal_smooth"),
+                         ("geo_color_smooth", "color_smooth"),
+                         ("geo_basis_l2", "basis_l2"),
+                         ("geo_normal_align", "normal_align"),
+                         ("geo_skin_mm", "skin_offset_mm"),
+                         ("geo_start", "start")):
+            value = getattr(args, arg, None)
+            if value is not None:
+                overrides[key] = value
+        if overrides:
+            geo_spec = replace(geo_spec, **overrides)
+        if any(float(getattr(geo_spec, k)) > 0 for k in (
+                "scale_soft", "scale_smooth", "offset_smooth",
+                "normal_smooth", "color_smooth", "basis_l2",
+                "normal_align")):
+            geo_spec = replace(geo_spec, enabled=True)
+        if geo_spec.active:
+            residual_rows = torch.arange(
+                avatar.num_gaussians, device=device) >= n_head
+            geo_reg = GeometryRegularizer(
+                geo_spec, avatar, train_uvs, train_uv_faces,
+                rows=residual_rows)
+            print(f"  几何正则: {geo_spec.describe()}（只作用于残差行）")
+
     # ------------------------------------------------------------ 优化 --
     plan = ParameterPlan.rgba_avatar_defaults(
         scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
@@ -346,6 +392,7 @@ def run(args, cfg) -> int:
     objective.lpips = train.lpips_weight
     objective.lpips_from = train.lpips_from
     objective.alpha = float(cfg.get("train.pipeline.growth.alpha_weight", 0.1))
+    objective.geometry = 1.0 if geo_reg is not None else 0.0
     if region_masks is not None:
         objective.region_l1 = train.regions.loss
         objective.region_ssim = train.regions.ssim
@@ -353,14 +400,24 @@ def run(args, cfg) -> int:
           f"{objective.alpha:g}"
           + (f" + regions" if region_masks is not None else ""))
 
-    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=False,
-                        nv_every=train.nv_every, nv_spill=0.0, nv_hole=0.0,
+    nv_on = bool(residual and settings.head_residual.novel_view
+                 and train.nv_enabled and train.nv_spill > 0)
+    if nv_on:
+        objective.nv_spill = float(train.nv_spill)
+    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=nv_on,
+                        nv_every=train.nv_every,
+                        nv_spill=(float(train.nv_spill) if nv_on else 0.0),
+                        nv_hole=0.0,
                         nv_margin=train.nv_margin, nv_alpha_min=train.nv_alpha_min,
                         nv_alpha_max=train.nv_alpha_max,
                         nv_yaws=tuple(float(v) for v in train.nv_yaws),
-                        ownership=None)
+                        ownership=None, geometry=geo_reg)
     forwards = ForwardBundle.from_setup(setup)
-    print("  新视角 : 关闭（spill 的判据是 FLAME 表面，会把躯干判成溢出）")
+    if nv_on:
+        print(f"  新视角 : 每 {train.nv_every} 步，yaw {list(train.nv_yaws)}，"
+              f"spill {train.nv_spill:g}（相机绕转；hole 关闭）")
+    else:
+        print("  新视角 : 关闭")
 
     last_eval: dict[str, float] = {}
     evaluate = make_evaluator(
@@ -390,6 +447,8 @@ def run(args, cfg) -> int:
         # 否则冻结行会被快照还原、卡尺度的效果当场丢失。
         if static_hook is not None:
             static_hook()
+        if residual_scale_cap is not None:
+            residual_scale_cap(avatar)
         if anchor is not None:
             anchor(avatar)
         if scale_cap is not None:
