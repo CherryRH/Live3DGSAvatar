@@ -73,6 +73,20 @@ def _mask(width_px: int = 20, rows=(42, 52), w: int = 64, h: int = 64):
     return m
 
 
+def test_build_surface_front_arc_has_fewer_points() -> None:
+    v, f = _tube()
+    K, R, T = _camera()
+    ring = v[neck_ring(v, f)]
+    mask = _mask()
+    image = np.full((64, 64, 3), 0.5)
+    full = build_surface(ring, K=K, R=R, T=T, mask=mask, image=image,
+                         step=0.006, spacing=0.02, margin=0.0, max_rings=40)
+    arc = build_surface(ring, K=K, R=R, T=T, mask=mask, image=image,
+                        step=0.006, spacing=0.02, margin=0.0, max_rings=40,
+                        arc_deg=180.0)
+    assert 0 < arc.count < full.count
+
+
 def test_build_surface_follows_image_and_stops() -> None:
     v, f = _tube()
     K, R, T = _camera()

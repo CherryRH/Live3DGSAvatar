@@ -212,14 +212,15 @@ def run(args, cfg) -> int:
         step=settings.ring_step_mm / 1000.0,
         spacing=settings.ring_spacing_mm / 1000.0,
         margin=settings.ring_margin_mm / 1000.0,
-        max_rings=settings.max_rings)
+        max_rings=settings.max_rings,
+        arc_deg=settings.ring_arc_deg)
     # 出生尺度先压到上限之内，否则第一步就会渲染出一堆大盘片
     if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
         t = settings.cap_tangent_mm / 1000.0 if settings.cap_tangent_mm > 0 else np.inf
         n = settings.cap_normal_mm / 1000.0 if settings.cap_normal_mm > 0 else np.inf
         surf.scaling = np.minimum(surf.scaling, np.array([t, t, n]))
     print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
-    print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样 = "
+    print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样（弧 {settings.ring_arc_deg:g}°）= "
           f"{surf.count} 个自由高斯，高度 {surf.height_m * 100:.0f} cm")
     if not args.dry_run:
         avatar.append_free(
@@ -247,16 +248,23 @@ def run(args, cfg) -> int:
             avatar, ~avatar.detached_rows,
             ("xyz", "scaling", "rotation", "opacity", "color")))
         print("  冻结   : 头部整块钉死（只训生出来的行）")
+    # Step 1：躯干几何固定在出生曲面上，只训颜色/透明度。
+    if settings.surface_fixed:
+        pins.append(ParamSnapshot(avatar, avatar.detached_rows,
+                                  ("xyz", "scaling", "rotation")))
+        print("  曲面   : 固定出生形态（几何冻结，只训颜色/透明度）")
     # 形变基：生出来的行必须是零且永不为零（否则躯干会跟着头动）。
     pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
                               axis=1))
     static_hook = chain(*pins)
-    anchor = PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
-                            origin)
+    anchor = (None if settings.surface_fixed
+              else PositionAnchor(settings.anchor_mm / 1000.0,
+                                  born.to(device), origin))
 
     # 尺度上限：作用范围按"谁"选（头层颈部 / 生出来的行 / 全部）
     scale_cap = None
-    if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
+    if (not settings.surface_fixed
+            and (settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0)):
         with torch.no_grad():
             ref_verts = scene.frames_tensor([ref], device=device)
             ref_w = scene.weights_tensor([ref], device=device)
@@ -276,7 +284,7 @@ def run(args, cfg) -> int:
         print(f"  尺度上限: 切向 {settings.cap_tangent_mm:g} mm / 法向 "
               f"{settings.cap_normal_mm:g} mm（范围 {scope}，命中 "
               f"{int(cap_mask.sum())} 行）")
-    if anchor.enabled:
+    if anchor is not None and anchor.enabled:
         print(f"  锚     : 生出来的行漂移半径 ≤ {settings.anchor_mm:g} mm")
 
     # ------------------------------------------------------------ 优化 --
@@ -334,7 +342,8 @@ def run(args, cfg) -> int:
         # 否则冻结行会被快照还原、卡尺度的效果当场丢失。
         if static_hook is not None:
             static_hook()
-        anchor(avatar)
+        if anchor is not None:
+            anchor(avatar)
         if scale_cap is not None:
             scale_cap(avatar)
 

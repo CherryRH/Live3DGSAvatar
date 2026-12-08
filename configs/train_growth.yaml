@@ -8,7 +8,9 @@ growth:
   ring_spacing_mm: 10.0
   ring_margin_mm: 4.0
   max_rings: 64
+  ring_arc_deg: 220.0       # 前向布面；360=整圈（旧行为）
   birth_opacity: 0.7
+  surface_fixed: true       # Step 1：固定初始曲面，只训颜色/透明度
   anchor_mm: 10.0
   alpha_weight: 0.1
   ref_frames: 8

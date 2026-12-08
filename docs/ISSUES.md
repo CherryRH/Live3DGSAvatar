@@ -83,6 +83,7 @@
 | 验证内存 | 验证集逐批产出（`iter_batches(limit=...)`），默认 `eval_frames=240`、LPIPS 抽样 64 | 旧实现 `list(iter_batches())` 会把 1000 帧全部读入内存（约 3 GB），unified 在 500 步验证时 OOM |
 | 本机 GPU 性能 | 3060 Laptop 当前功耗上限约 35 W（默认 80 W），负载时约 3 TFLOPS、1–2 it/s | 与 4090 的差距主要来自功耗/频率限制，不是训练代码；需要 Windows 性能模式与足够功率的电源 |
 | 边缘 RGB | `clean_edge_rgb` 改为空间+颜色联合取色（`color_weight=0.06`，候选 `alpha≥0.8`），并保留 alpha≥0.5 且比填充色更暗的原色；alpha 不变 | 细发丝 alpha 0.75–0.98 原先被 `opaque=0.98` 排除，只剩脸颊色可选；crh 前 5 帧“暗发丝→肤色”38–50/帧 → 0，user1 20 帧 1501 → 1214（再降到 <60/5帧） |
+| growth Step 1 | `growth.surface_fixed=true`：冻结出生曲面几何，只训颜色/透明度 | 先验证“颈根环曲面 + 纹理高斯”的视觉闭环；Step 2 再做姿态驱动曲面形变 |
 | 脚本清理 | `compare_defects`、`analyze_uv_density`、`eval_unified_e0` 移入 `tmp/legacy/`，不再作为入口 | unified 冻结后这些诊断工具与当前 growth 路线无关；需要时从 tmp 取回，不留在 scripts/ |
 | 数据集轻资产 | `build_dataset` 自动生成 surface/region mask 与清单；`images.npy` 缓存默认关（约 3.5 GB） | 减少入口，避免漏生成；缓存体积大，按需开启 |
 

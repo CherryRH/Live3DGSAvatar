@@ -30,11 +30,15 @@ class GrowthSettings:
     ring_spacing_mm: float = 10.0
     ring_margin_mm: float = 4.0
     max_rings: int = 64
+    #: 环采样弧段（度）：360=整圈，<360 只铺前向布面
+    ring_arc_deg: float = 360.0
     #: 生出来的高斯的初始不透明度（logit 之前的概率）
     birth_opacity: float = 0.7
     #: 头部（绑定行）是否整块冻结（几何 + 颜色 + 不透明度）。
     #: 头已经收敛，再训只会漂：实测「只冻几何」会掉 0.3 dB。
     freeze_head: bool = True
+    #: Step 1：固定出生曲面（冻结 detached 行几何，只训颜色/透明度）
+    surface_fixed: bool = False
     #: 生出来的行允许漂移的半径（米）；0 = 不限制
     anchor_mm: float = 10.0
     #: 计算"GT 轮廓/颜色"用多少帧取中位
@@ -61,9 +65,11 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                              or block.get("ring_margin_mm", 4.0)),
         max_rings=int(getattr(args, "max_rings", None)
                       or block.get("max_rings", 64)),
+        ring_arc_deg=float(block.get("ring_arc_deg", 360.0)),
         birth_opacity=float(getattr(args, "birth_opacity", None)
                             or block.get("birth_opacity", 0.7)),
         freeze_head=not bool(getattr(args, "free_head", False)),
+        surface_fixed=bool(block.get("surface_fixed", False)),
         anchor_mm=float(getattr(args, "anchor_mm", None)
                         if getattr(args, "anchor_mm", None) is not None
                         else block.get("anchor_mm", 10.0)),

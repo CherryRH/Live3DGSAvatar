@@ -144,7 +144,8 @@ def build_surface(ring_pts: np.ndarray, *, K: np.ndarray, R: np.ndarray,
                   step: float = 0.008, spacing: float = 0.009,
                   margin: float = 0.004, max_rings: int = 64,
                   max_slope: float = 0.6,
-                  normal_scale: float = 0.0004) -> GrownSurface:
+                  normal_scale: float = 0.0004,
+                  arc_deg: float = 360.0) -> GrownSurface:
     """从颈根环往下铺出躯干表面。
 
     Args:
@@ -158,6 +159,7 @@ def build_surface(ring_pts: np.ndarray, *, K: np.ndarray, R: np.ndarray,
         max_rings: 最多铺多少环
         max_slope: 相邻环半宽的相对变化上限（`|Δhx| ≤ max_slope·step`）
         normal_scale: 法向厚度（米）
+        arc_deg: 环采样弧段（度）；360=整圈，<360 只铺前向布面
 
     Returns:
         `GrownSurface`
@@ -202,9 +204,13 @@ def build_surface(ring_pts: np.ndarray, *, K: np.ndarray, R: np.ndarray,
         hx = max(hx, 0.35 * hx_prev)
         hz = max(ratio * hx, 1e-3)
 
-        n = int(max(24, round(2 * np.pi * np.sqrt(0.5 * (hx * hx + hz * hz))
+        arc = float(np.clip(arc_deg, 30.0, 360.0)) * np.pi / 180.0
+        n = int(max(12, round(arc * np.sqrt(0.5 * (hx * hx + hz * hz))
                               / spacing)))
-        ang = np.linspace(0.0, 2 * np.pi, n, endpoint=False)
+        if arc >= 2 * np.pi - 1e-6:
+            ang = np.linspace(0.0, 2 * np.pi, n, endpoint=False)
+        else:
+            ang = np.linspace(-0.5 * arc, 0.5 * arc, n, endpoint=True)
         px = cx + hx * np.sin(ang)
         pz = c0[2] + hz * np.cos(ang)
         pts = np.stack([px, np.full(n, y), pz], axis=1)
