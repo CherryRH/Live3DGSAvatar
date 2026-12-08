@@ -56,6 +56,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument("--scale-cap-scope", choices=("all", "neck", "born"),
                    default=None,
                    help="尺度上限作用范围：all=全部 / neck=头层颈部+生出来的行（默认）/ born=只生出来的行")
+    g.add_argument("--head-residual", action="store_true",
+                   help="E6：冻结原头层，在颈根/头顶追加头绑定残差行")
+    g.add_argument("--residual-neck-mm", type=float, default=None,
+                   help="颈根残差带半高（毫米，默认 40）")
+    g.add_argument("--residual-top-quantile", type=float, default=None,
+                   help="头顶/发区按 world y 的分位阈值（默认 0.75）")
+    g.add_argument("--residual-back-quantile", type=float, default=None,
+                   help="头顶/发区只取 z 的后半分位（默认 0.5，去掉前脸）")
+    g.add_argument("--residual-rows", type=int, default=None,
+                   help="最多追加多少头绑定残差行（默认 8000）")
+    g.add_argument("--residual-scale", type=float, default=None,
+                   help="残差子行相对父行的尺度倍率（默认 0.5）")
+    g.add_argument("--residual-opacity", type=float, default=None,
+                   help="残差子行相对父行的不透明度倍率（默认 0.7）")
+    g.add_argument("--residual-jitter", type=float, default=None,
+                   help="残差子行沿父尺度的偏移倍率（默认 0.8）")
     return p.parse_args(argv)
 
 

@@ -112,6 +112,10 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 区域损失读数据侧 `region_masks.npz`；
 - 视角按整体旋转。
 
+E6 可选 `--head-residual`：不追加自由行，改为在原头层做 append-only 残差行；
+原头 base/基列/MLP 冻结，新行仍是 FLAME 绑定、跟随头动；视角按头转。
+参数见 `configs/train_growth.yaml` 的 `growth.head_residual`。
+
 实现与限制见 [`GROWTH.md`](GROWTH.md)。
 
 ## 6. 损失与训练循环

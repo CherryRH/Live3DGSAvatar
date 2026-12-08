@@ -21,6 +21,7 @@ from live3dgsavatar.growth.pipeline import PositionAnchor
 from live3dgsavatar.training.param_mask import ParamSnapshot, ScaleCap
 from live3dgsavatar.growth.ring import (boundary_loops, build_surface,
                                         neck_ring)
+from live3dgsavatar.growth.residual import head_residual_parents
 
 
 # --------------------------------------------------------------- 合成网格 --
@@ -244,3 +245,48 @@ def test_param_snapshot_survives_adam_momentum() -> None:
         snap()
     assert torch.allclose(avatar.scaling.data[0], torch.tensor([1.0, 2.0, 3.0]))
     assert not torch.allclose(avatar.scaling.data[1], before[1])
+
+
+# ------------------------------------------------------- 头绑定残差行 --
+def test_head_residual_parents_selects_neck_and_top() -> None:
+    world = np.zeros((10, 3), dtype=np.float64)
+    world[:, 1] = np.linspace(-0.2, 0.25, 10)
+    valid = np.ones(10, dtype=bool)
+    idx = head_residual_parents(world, valid, neck_y=0.0, neck_mm=30.0,
+                                top_quantile=0.8, max_rows=100)
+    assert idx.tolist() == sorted(idx.tolist())
+    selected = set(idx.tolist())
+    # 颈根带：-0.03..0.03；头顶 20%：y >= 0.16
+    assert 4 in selected
+    assert 8 in selected and 9 in selected
+    assert 0 not in selected and 3 not in selected and 5 not in selected
+    assert head_residual_parents(world, valid, neck_y=0.0, neck_mm=30.0,
+                                 top_quantile=0.8, max_rows=3,
+                                 seed=0).size == 3
+
+
+def test_head_residual_parents_respects_valid_and_invalid_args() -> None:
+    world = np.zeros((6, 3), dtype=np.float64)
+    world[:, 1] = np.arange(6) * 0.1
+    valid = np.array([False, True, True, True, False, True])
+    idx = head_residual_parents(world, valid, neck_y=0.0, neck_mm=1000.0,
+                                top_quantile=1.0, max_rows=100)
+    assert idx.tolist() == [1, 2, 3, 5]
+    try:
+        head_residual_parents(world, np.ones(5, bool), neck_y=0.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("valid 长度不匹配应当报错")
+
+
+def test_head_residual_parents_back_quantile_removes_front_face() -> None:
+    world = np.zeros((6, 3), dtype=np.float64)
+    world[:, 1] = 1.0
+    world[:, 2] = np.arange(6, dtype=np.float64)
+    valid = np.ones(6, dtype=bool)
+    idx = head_residual_parents(world, valid, neck_y=0.0,
+                                neck_mm=0.0, top_quantile=1.0,
+                                back_quantile=0.5, max_rows=100)
+    # z 中位数 2.5 → 只保留 z <= 2.5 的前/后侧？这里 z 越小越靠后。
+    assert idx.tolist() == [0, 1, 2]

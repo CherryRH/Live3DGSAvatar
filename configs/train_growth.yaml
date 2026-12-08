@@ -12,3 +12,13 @@ growth:
   anchor_mm: 10.0
   alpha_weight: 0.1
   ref_frames: 8
+  # E6：冻结原头层，在颈根/头顶追加头绑定残差行（不追加 detached）
+  head_residual:
+    enabled: false
+    neck_mm: 40.0
+    top_quantile: 0.75
+    back_quantile: 0.5
+    max_rows: 8000
+    scale_factor: 0.5
+    opacity_factor: 0.7
+    jitter: 0.8

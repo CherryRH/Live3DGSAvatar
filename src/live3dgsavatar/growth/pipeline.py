@@ -30,6 +30,7 @@ import torch
 
 from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
+from live3dgsavatar.growth.residual import head_residual_parents
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)
 
@@ -159,7 +160,9 @@ def run(args, cfg) -> int:
         raise SystemExit(
             "[error] 生长路线不接受复合拓扑（带 static_mesh 的模型）。"
             "它要的是纯头模型：--init-ply models/<对象>/base/model.ply")
-    scene.body_rotation = True          # 躯干是自由高斯：视角整体旋转
+    residual = bool(settings.head_residual.enabled)
+    # 自由高斯是躯干，视角整体旋转；头绑定残差行仍属于头，按头转。
+    scene.body_rotation = not residual
 
     train_src = ManifestSource(
         train.data_dir, split=train.train_split, test_ratio=train.test_ratio,
@@ -177,7 +180,7 @@ def run(args, cfg) -> int:
     avatar = load_ply(train.init_path, config=avatar_cfg, device=str(device))
     view_turn.mark_body(scene, avatar)
 
-    print(f"训练 {train.subject}/{train.work}（生长模型）")
+    print(f"训练 {train.subject}/{train.work}（{'头绑定残差' if residual else '生长模型'}）")
     print(f"  头层   : {train.init_path}（{avatar.num_gaussians} 个高斯）")
     print(f"  数据   : {train.data_dir}")
     print(f"  训练集 : {len(train_src)} 帧    验证集 : {len(val_src)} 帧")
@@ -204,34 +207,66 @@ def run(args, cfg) -> int:
     ref = pick[len(pick) // 2]
     verts_mid = scene.frames_tensor([ref], device="cpu")[0].numpy()
     ring_idx = neck_ring(verts_mid, scene.faces.detach().cpu().numpy())
-    K_np = scene.K.detach().cpu().numpy().astype(np.float64)
-    R_np = scene.R.detach().cpu().numpy().astype(np.float64)
-    T_np = scene.T.detach().cpu().numpy().astype(np.float64)
-    surf = build_surface(
-        verts_mid[ring_idx], K=K_np, R=R_np, T=T_np, mask=mask, image=image,
-        step=settings.ring_step_mm / 1000.0,
-        spacing=settings.ring_spacing_mm / 1000.0,
-        margin=settings.ring_margin_mm / 1000.0,
-        max_rings=settings.max_rings)
-    # 出生尺度先压到上限之内，否则第一步就会渲染出一堆大盘片
-    if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
-        t = settings.cap_tangent_mm / 1000.0 if settings.cap_tangent_mm > 0 else np.inf
-        n = settings.cap_normal_mm / 1000.0 if settings.cap_normal_mm > 0 else np.inf
-        surf.scaling = np.minimum(surf.scaling, np.array([t, t, n]))
-    print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
-    print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样 = "
-          f"{surf.count} 个自由高斯，高度 {surf.height_m * 100:.0f} cm")
-    if not args.dry_run:
-        avatar.append_free(
-            torch.from_numpy(surf.xyz).float(),
-            rgb2sh0(torch.from_numpy(surf.color).float()).unsqueeze(1),
-            torch.from_numpy(surf.scaling).float(),
-            torch.from_numpy(surf.rotation).float(),
-            torch.full((surf.count, 1), inverse_sigmoid(settings.birth_opacity)))
-        born = avatar.detached_rows.clone()
-        origin = avatar.xyz.detach().clone()
-        print(f"  总数   : {avatar.num_gaussians}（头 {n_head} + 躯干 "
-              f"{avatar.num_detached}）")
+    born = None
+    origin = None
+    if residual:
+        # E6：原头层完全冻结，只 append 头绑定的残差子行。
+        with torch.no_grad():
+            ref_verts = scene.frames_tensor([ref], device=device)
+            ref_w = scene.weights_tensor([ref], device=device)
+            world = avatar.deform(make_mesh(ref_verts), ref_w).xyz[0]
+        neck_y = float(verts_mid[ring_idx][:, 1].mean())
+        valid = (~avatar.detached_rows).detach().cpu().numpy()
+        parents = head_residual_parents(
+            world.detach().cpu().numpy(), valid, neck_y,
+            neck_mm=settings.head_residual.neck_mm,
+            top_quantile=settings.head_residual.top_quantile,
+            back_quantile=settings.head_residual.back_quantile,
+            max_rows=settings.head_residual.max_rows,
+            seed=train.seed)
+        print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
+        print(f"  残差   : 选 {parents.size} 个头绑定父行"
+              f"（颈根 ±{settings.head_residual.neck_mm:g} mm + "
+              f"top q={settings.head_residual.top_quantile:g} / "
+              f"back q={settings.head_residual.back_quantile:g}）")
+        if not args.dry_run:
+            added = avatar.split_unified(
+                torch.from_numpy(parents).to(device),
+                scale_factor=settings.head_residual.scale_factor,
+                opacity_factor=settings.head_residual.opacity_factor,
+                jitter=settings.head_residual.jitter,
+                mode="copy")
+            print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
+                  f"头绑定残差 {added}）")
+    else:
+        K_np = scene.K.detach().cpu().numpy().astype(np.float64)
+        R_np = scene.R.detach().cpu().numpy().astype(np.float64)
+        T_np = scene.T.detach().cpu().numpy().astype(np.float64)
+        surf = build_surface(
+            verts_mid[ring_idx], K=K_np, R=R_np, T=T_np, mask=mask, image=image,
+            step=settings.ring_step_mm / 1000.0,
+            spacing=settings.ring_spacing_mm / 1000.0,
+            margin=settings.ring_margin_mm / 1000.0,
+            max_rings=settings.max_rings)
+        # 出生尺度先压到上限之内，否则第一步就会渲染出一堆大盘片
+        if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
+            t = settings.cap_tangent_mm / 1000.0 if settings.cap_tangent_mm > 0 else np.inf
+            n = settings.cap_normal_mm / 1000.0 if settings.cap_normal_mm > 0 else np.inf
+            surf.scaling = np.minimum(surf.scaling, np.array([t, t, n]))
+        print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
+        print(f"  生长   : {surf.rings} 环 × ~{surf.samples} 采样 = "
+              f"{surf.count} 个自由高斯，高度 {surf.height_m * 100:.0f} cm")
+        if not args.dry_run:
+            avatar.append_free(
+                torch.from_numpy(surf.xyz).float(),
+                rgb2sh0(torch.from_numpy(surf.color).float()).unsqueeze(1),
+                torch.from_numpy(surf.scaling).float(),
+                torch.from_numpy(surf.rotation).float(),
+                torch.full((surf.count, 1), inverse_sigmoid(settings.birth_opacity)))
+            born = avatar.detached_rows.clone()
+            origin = avatar.xyz.detach().clone()
+            print(f"  总数   : {avatar.num_gaussians}（头 {n_head} + 躯干 "
+                  f"{avatar.num_detached}）")
 
     if args.dry_run:
         print("  [dry-run] 未执行训练（需要 GPU）")
@@ -239,7 +274,18 @@ def run(args, cfg) -> int:
 
     # ------------------------------------------------- 冻结与锚（约束） --
     pins = []
-    if settings.freeze_head:
+    freeze_mlp = False
+    if residual:
+        # 原头层完全冻结；追加的残差行（索引 >= n_head）可训练。
+        old_rows = torch.arange(avatar.num_gaussians, device=device) < n_head
+        pins.append(ParamSnapshot(
+            avatar, old_rows,
+            ("xyz", "scaling", "rotation", "opacity", "color")))
+        pins.append(ParamSnapshot(avatar, old_rows, COLUMN_PARAMS, axis=1))
+        freeze_mlp = True
+        print(f"  冻结   : 原头 {n_head} 行（base + 基列）；残差行可训，"
+              "weight MLP 冻结")
+    elif settings.freeze_head:
         # 头已经收敛：整块钉死（几何 + 颜色 + 不透明度）。
         # ⚠️ 只清梯度不够 —— Adam 的动量会把第一步的残留继续推几百步
         #    （实测头部尺度 36 mm → 120 mm），冻结要的是"一格都不动"。
@@ -249,21 +295,24 @@ def run(args, cfg) -> int:
         # 头层的 blendshape 基列也属于“头”，漏冻结会让颈/肩继续变形。
         pins.append(ParamSnapshot(avatar, ~avatar.detached_rows,
                                   COLUMN_PARAMS, axis=1))
-        if getattr(avatar.config, "use_weight_proj", False):
-            # 共享的权重投影 MLP 同时影响头层；头层冻结时必须一起关掉。
-            for p in avatar.weight_module.parameters():
-                p.requires_grad_(False)
+        freeze_mlp = True
         print("  冻结   : 头部整块钉死（base + 基列 + weight MLP；只训生出来的行）")
-    # 形变基：生出来的行必须是零且永不为零（否则躯干会跟着头动）。
-    pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
-                              axis=1))
+    if freeze_mlp and getattr(avatar.config, "use_weight_proj", False):
+        # 共享的权重投影 MLP 同时影响头层；头层冻结时必须一起关掉。
+        for p in avatar.weight_module.parameters():
+            p.requires_grad_(False)
+    # 自由行的形变基必须为零且永不为零；残差行是头绑定，基可以训练。
+    if not residual:
+        pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
+                                  axis=1))
     static_hook = chain(*pins)
-    anchor = PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
-                            origin)
+    anchor = (None if residual else
+              PositionAnchor(settings.anchor_mm / 1000.0, born.to(device),
+                             origin))
 
     # 尺度上限：作用范围按"谁"选（头层颈部 / 生出来的行 / 全部）
     scale_cap = None
-    if settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0:
+    if not residual and (settings.cap_tangent_mm > 0 or settings.cap_normal_mm > 0):
         with torch.no_grad():
             ref_verts = scene.frames_tensor([ref], device=device)
             ref_w = scene.weights_tensor([ref], device=device)
@@ -283,7 +332,7 @@ def run(args, cfg) -> int:
         print(f"  尺度上限: 切向 {settings.cap_tangent_mm:g} mm / 法向 "
               f"{settings.cap_normal_mm:g} mm（范围 {scope}，命中 "
               f"{int(cap_mask.sum())} 行）")
-    if anchor.enabled:
+    if anchor is not None and anchor.enabled:
         print(f"  锚     : 生出来的行漂移半径 ≤ {settings.anchor_mm:g} mm")
 
     # ------------------------------------------------------------ 优化 --
@@ -341,7 +390,8 @@ def run(args, cfg) -> int:
         # 否则冻结行会被快照还原、卡尺度的效果当场丢失。
         if static_hook is not None:
             static_hook()
-        anchor(avatar)
+        if anchor is not None:
+            anchor(avatar)
         if scale_cap is not None:
             scale_cap(avatar)
 
@@ -354,7 +404,7 @@ def run(args, cfg) -> int:
         train_faces=train_faces, pose_driver=None, supported_face=None,
         surfaces=None, setup=setup, forwards=forwards)
     params = avatar.parameter_groups()
-    if settings.freeze_head and getattr(avatar.config, "use_weight_proj", False):
+    if freeze_mlp and getattr(avatar.config, "use_weight_proj", False):
         # 头层冻结后 weight MLP 没有可训参数，不能作为空组传给优化器。
         params.pop("weight_module", None)
         plan.groups.pop("weight_module", None)

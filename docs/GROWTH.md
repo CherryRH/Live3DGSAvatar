@@ -41,6 +41,22 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 新视角监督关闭（spill 的判据是 FLAME 表面，会把躯干判成溢出）；
 - 视角按整体旋转。
 
+
+### E6：头绑定残差行
+
+`growth.head_residual.enabled=true` 时不追加 detached 自由行，而是在原
+`avatar` 头层里选父行做 append-only split：
+
+- 原头行用 `ParamSnapshot` 冻结 base + 基列，weight MLP 冻结；
+- 新行继承父行的 FLAME 面/重心，因此跟头姿/表情；
+- 新行只追加在末尾，不改变原行索引，不 prune 原行；
+- 父行选择为颈根带 + 后脑/发区（`neck_mm/top_quantile/back_quantile`）；
+- 新行共享冻结 MLP，先学颜色/不透明度/基。
+
+这一模式没有 body rig，仍然只做头绑定；它是 2D 优先的折中，不解决
+肩部应当跟随身体运动的问题。参数见 `configs/train_growth.yaml` 的
+`growth.head_residual`，入口加 `--head-residual`。
+
 ## 4. 限制
 
 - 一层前表面，侧视会露馅（没有厚度/背面）；

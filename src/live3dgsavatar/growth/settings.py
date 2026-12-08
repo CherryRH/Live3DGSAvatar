@@ -21,6 +21,20 @@ GROWTH_KEY = "train.pipeline.growth"
 
 
 @dataclass(frozen=True)
+class HeadResidualSettings:
+    """E6：冻结原头层，在颈根/头顶追加头绑定残差行。"""
+
+    enabled: bool = False
+    neck_mm: float = 40.0
+    top_quantile: float = 0.75
+    back_quantile: float = 0.5
+    max_rows: int = 8000
+    scale_factor: float = 0.5
+    opacity_factor: float = 0.7
+    jitter: float = 0.8
+
+
+@dataclass(frozen=True)
 class GrowthSettings:
     """一次生长训练的输入。"""
 
@@ -44,6 +58,8 @@ class GrowthSettings:
     cap_normal_mm: float = 0.0
     #: 尺度上限作用在谁身上：all / neck（头层颈部 + 生出来的行）/ born
     cap_scope: str = "neck"
+    #: E6：头绑定残差行（不追加 detached 自由行）
+    head_residual: HeadResidualSettings = HeadResidualSettings()
 
 
 def build_growth_settings(args, cfg) -> GrowthSettings:
@@ -51,6 +67,32 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
     train = build_settings(args, cfg)
     cfg.set("work_name", train.work)
     block = cfg.get(GROWTH_KEY, {}) or {}
+    res_block = block.get("head_residual", {}) or {}
+    head_residual = HeadResidualSettings(
+        enabled=bool(getattr(args, "head_residual", False)
+                     or res_block.get("enabled", False)),
+        neck_mm=float(getattr(args, "residual_neck_mm", None)
+                      if getattr(args, "residual_neck_mm", None) is not None
+                      else res_block.get("neck_mm", 40.0)),
+        top_quantile=float(getattr(args, "residual_top_quantile", None)
+                           if getattr(args, "residual_top_quantile", None) is not None
+                           else res_block.get("top_quantile", 0.75)),
+        back_quantile=float(getattr(args, "residual_back_quantile", None)
+                            if getattr(args, "residual_back_quantile", None) is not None
+                            else res_block.get("back_quantile", 0.5)),
+        max_rows=int(getattr(args, "residual_rows", None)
+                     if getattr(args, "residual_rows", None) is not None
+                     else res_block.get("max_rows", 8000)),
+        scale_factor=float(getattr(args, "residual_scale", None)
+                           if getattr(args, "residual_scale", None) is not None
+                           else res_block.get("scale_factor", 0.5)),
+        opacity_factor=float(getattr(args, "residual_opacity", None)
+                             if getattr(args, "residual_opacity", None) is not None
+                             else res_block.get("opacity_factor", 0.7)),
+        jitter=float(getattr(args, "residual_jitter", None)
+                     if getattr(args, "residual_jitter", None) is not None
+                     else res_block.get("jitter", 0.8)),
+    )
     return GrowthSettings(
         train=train,
         ring_step_mm=float(getattr(args, "ring_step_mm", None)
@@ -76,6 +118,7 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                             else block.get("scale_cap_normal_mm", 0.0)),
         cap_scope=str(getattr(args, "scale_cap_scope", None)
                       or block.get("scale_cap_scope", "neck")),
+        head_residual=head_residual,
     )
 
 

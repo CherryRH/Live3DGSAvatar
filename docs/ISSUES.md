@@ -55,6 +55,7 @@
 
 | 主题 | 决策 | 原因 |
 |---|---|---|
+| E6 头绑定残差 | `head_residual.enabled=true`：原头完全冻结，append-only 追加 FLAME 绑定的残差行；新行共享冻结 MLP；父行取颈根 + 后脑/发区 | 避免 body rig 与自由行静态；原头可保持逐位不变，新行跟头动，适合 2D 优先；侧视仍有头绑定肩部拉丝，3D 另论 |
 | 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
 | 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
 | `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |
