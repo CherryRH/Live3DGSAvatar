@@ -97,6 +97,8 @@ bash train_unified.sh --subject user1 -- --no-densify
 
 ## 5. 生长模型
 
+当前主线配置与最新结果见 [`GROWTH_STATUS.md`](GROWTH_STATUS.md)。
+
 ```bash
 bash train_growth.sh --subject <对象> --init-work avatar
 ```
@@ -104,13 +106,17 @@ bash train_growth.sh --subject <对象> --init-work avatar
 前置：`datasets/<对象>/region_masks.npz`。入口固定传 `--regions`；缺失时训练
 会自动调用 `data/build/ensure.py` 补全（需要 `data/matting/clothes_seg`）。
 
-行为：
+行为（早期自由高斯分支）：
 
 - 头部整块冻结；
 - 躯干是世界坐标、无绑定、无形变；
 - 不做归属推理，也不做配额加密；
 - 区域损失读数据侧 `region_masks.npz`；
 - 视角按整体旋转。
+
+当前主线（E18+）改用 no-neck root-follow + 独立 torso MLP，行为见
+[`GROWTH_STATUS.md`](GROWTH_STATUS.md)：基础跟随由 `T_root` 提供，局部由
+独立 MLP/基提供，不再使用旧自由行。
 
 E6 可选 `--head-residual`：不追加自由行，改为在原头层做 append-only 残差行；
 原头 base/基列/MLP 冻结，新行仍是 FLAME 绑定、跟随头动；视角按头转。

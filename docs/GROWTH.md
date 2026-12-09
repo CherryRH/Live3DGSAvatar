@@ -1,7 +1,13 @@
 # 生长模型（growth）
 
-`growth` 从已收敛的纯头模型出发，用颈根环按图像向下铺出肩/衣领自由高斯；
-一次渲染，头部保持冻结。
+> 当前主线、已验证配置与最新结果见 [`GROWTH_STATUS.md`](GROWTH_STATUS.md)。
+
+`growth` 从已收敛的纯头模型出发，头部冻结，肩/衣领用独立 seed 表达。
+
+> **当前主线（E18–E24）**不是早期的 `binding_detached` 自由世界行，而是：
+> 少量颈根/自适应 seed → detached 世界 rest → 每帧全局 `T_root` 基础跟随 →
+> 独立 torso MLP（pose-only 9D）+ 独立基 → 一次渲染。
+> 旧自由高斯路线仍保留为 `--head-residual` 之外的分支；不要把它和当前主线混读。
 
 ## 1. 与 unified 的差别
 
@@ -23,8 +29,9 @@
 - 只在画面内、有前景的行出生；
 - 每个采样点是一个切向/竖向面片，颜色取参考帧中位。
 
-自由高斯不占 UV texel，`face_id=-1`；`Binding.detached` 把 `xyz` 当世界坐标，
-不参与形变。躯干因此不跟头、不跟表情。
+早期的自由高斯不占 UV texel，`face_id=-1`；`Binding.detached` 把 `xyz` 当世界坐标，
+不参与形变（躯干不跟头）。当前主线的 root-follow 行同样是 detached，但通过
+`follow_root` + `T_root` 获得基础跟随，再叠加独立 torso MLP 的局部变形。
 
 ## 3. 训练
 
@@ -76,9 +83,8 @@ bash train_growth.sh --subject <对象> --init-work avatar
 
 ## 4. 限制
 
-- 一层前表面，侧视会露馅（没有厚度/背面）；
-- 只按参考帧一次性出生，没有按残差继续出生；
-- 躯干深度是椭圆外推，不是观测；
-- 接缝按参考姿态对齐，极端头姿仍有缝。
-
-当前实现只做 2.5D 前表面，不追求躯干 3D。
+- 当前 root 组仍是**单参考帧、单层前表面**，侧视/厚度仍是主要限制；
+- 纹理高频受 seed 密度和固定 2.5mm 尺度限制；均匀加行已饱和；
+- root rest 的 z std≈2.9cm、range≈19cm，空间凝实度不足；
+- neck seam 暂缓；head 31.83，比有 neck 低约 0.1；
+- `scaling/color_b` 裸开会导致变糊/异色，当前关闭；`rotation_b` 保留。
