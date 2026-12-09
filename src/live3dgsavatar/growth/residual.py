@@ -44,8 +44,10 @@ def head_residual_parents(
         raise ValueError(f"world 应为 [N,3]，实际 {v.shape}")
     if ok.shape != (v.shape[0],):
         raise ValueError(f"valid 应为 [{v.shape[0]}]，实际 {ok.shape}")
-    if max_rows <= 0:
-        raise ValueError(f"max_rows 必须为正，实际 {max_rows}")
+    if max_rows < 0:
+        raise ValueError(f"max_rows 不能为负，实际 {max_rows}")
+    if max_rows == 0:
+        return np.empty(0, dtype=np.int64)
     if not 0.0 < top_quantile <= 1.0:
         raise ValueError(f"top_quantile 应在 (0,1]，实际 {top_quantile}")
     if not 0.0 < back_quantile <= 1.0:

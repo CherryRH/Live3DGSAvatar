@@ -236,6 +236,8 @@ def run(args, cfg) -> int:
               f"（颈根 ±{settings.head_residual.neck_mm:g} mm + "
               f"top q={settings.head_residual.top_quantile:g} / "
               f"back q={settings.head_residual.back_quantile:g}）")
+        if parents.size == 0:
+            print("  残差   : 0（无 neck residual，只保留独立/自适应 root 组）")
         if not args.dry_run:
             added = avatar.split_unified(
                 torch.from_numpy(parents).to(device),

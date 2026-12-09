@@ -60,7 +60,8 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - E13 可选 `--residual-shoulder`：独立肩部表面，肩部行是 **detached 世界 rest**，
   逐帧共享一个由颈根环 Kabsch 得到的全局 `T_root`（基础跟随），不绑定任何
   FLAME 面，也不继承父行局部 TBN/残差基；位置/尺度/颜色独立出生；
-  `--residual-max-abs-x-mm` 可把颈根残差限制在内侧，避免与肩部组重叠。
+  `--residual-max-abs-x-mm` 可把颈根残差限制在内侧，避免与肩部组重叠；
+  `--residual-rows 0` 可完全关闭 neck residual，只保留独立/自适应 root 组。
   `T_root` 元数据写在 `model.ply.follow.npz` sidecar，随 promote 复制。
 - E16 可选 `--residual-shoulder-adaptive`：从参考帧躯干前景/轮廓补独立
   root-follow 种子（边缘优先 + 网格补齐，`--residual-shoulder-stride` 控制密度）。
