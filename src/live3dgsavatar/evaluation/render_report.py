@@ -940,6 +940,11 @@ def run(args, cfg) -> int:
         "model_path": m["model_path"],
         "model_config": m["model_config"],
     } for m in models]
+    # `--regions` 必须在加载 region mask 之前解析；否则命令行会被静默忽略。
+    if getattr(args, "regions", None) is None:
+        args._regions = bool((cfg.get("regions", {}) or {}).get("enabled", False))
+    else:
+        args._regions = bool(args.regions)
     region_masks = None
     if bool(getattr(args, "_regions", False)):
         try:
@@ -1027,9 +1032,6 @@ def run(args, cfg) -> int:
                                if indices else []),
                "test_ratio": args.test_ratio,
                "showcase_frames": 8 if primary["showcase"] is not None else 0})
-    args._regions = (bool((cfg.get("regions", {}) or {}).get("enabled", False))
-                     if getattr(args, "regions", None) is None
-                     else bool(args.regions))
     report: dict = result.to_dict()
 
     print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",

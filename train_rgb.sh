@@ -54,10 +54,10 @@ info "RGBAvatar 基线：$SUBJECT/$WORK（各向同性球、L1+SSIM 0.1、黑底
   $( (( FORCE )) && echo "--force" ) "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"
-info "评测：python scripts/render_test.py --no-lpips --subject $SUBJECT --work-name $WORK"
+info "评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK"
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
   echo "[eval] 评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK"
   echo "[eval] 输出：output/render_test/$SUBJECT/$WORK"
-  "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" --frame-mode heldout --frames -1
+  "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" --frame-mode heldout --frames -1 --lpips-frames 30
 fi

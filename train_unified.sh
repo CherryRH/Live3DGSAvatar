@@ -140,5 +140,5 @@ info "评测：python scripts/render_test.py --subject $SUBJECT --work-name $WOR
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
   info "评测输出：output/render_test/$SUBJECT/$WORK（report.json + 两张 showcase）"
   "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" \
-    --frame-mode heldout --frames -1 --lpips-frames 0
+    --frame-mode heldout --frames -1 --lpips-frames 30
 fi
