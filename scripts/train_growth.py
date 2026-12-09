@@ -116,6 +116,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="自适应种子的网格步长（像素，默认 6）")
     g.add_argument("--residual-shoulder-max-rows", type=int, default=None,
                    help="自适应种子上限（默认 6000）")
+    g.add_argument("--residual-torso-mlp", action="store_true",
+                   help="E18：给 root-follow 躯干加独立小 MLP")
+    g.add_argument("--residual-torso-hidden", type=int, default=None,
+                   help="torso MLP 隐藏层宽度（默认 32）")
+    g.add_argument("--residual-torso-lr", type=float, default=None,
+                   help="torso MLP 学习率（默认 1e-3）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

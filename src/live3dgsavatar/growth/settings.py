@@ -61,6 +61,10 @@ class HeadResidualSettings:
     shoulder_adaptive: bool = False
     shoulder_stride: int = 6
     shoulder_max_rows: int = 6000
+    #: E18：独立 torso 小 MLP（root 组局部低频变形）
+    torso_mlp: bool = False
+    torso_hidden: int = 32
+    torso_lr: float = 1e-3
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,14 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         shoulder_max_rows=int(getattr(args, "residual_shoulder_max_rows", None)
                               if getattr(args, "residual_shoulder_max_rows", None) is not None
                               else res_block.get("shoulder_max_rows", 6000)),
+        torso_mlp=bool(getattr(args, "residual_torso_mlp", False)
+                       or res_block.get("torso_mlp", False)),
+        torso_hidden=int(getattr(args, "residual_torso_hidden", None)
+                         if getattr(args, "residual_torso_hidden", None) is not None
+                         else res_block.get("torso_hidden", 32)),
+        torso_lr=float(getattr(args, "residual_torso_lr", None)
+                       if getattr(args, "residual_torso_lr", None) is not None
+                       else res_block.get("torso_lr", 1e-3)),
     )
     return GrowthSettings(
         train=train,

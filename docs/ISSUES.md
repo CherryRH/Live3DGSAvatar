@@ -61,6 +61,7 @@
 | E13 独立肩部 | 肩部独立表面 + detached 世界 rest + 每帧颈根环 Kabsch 的全局 `T_root`；不绑定 FLAME 面、不继承父行局部 TBN/残差；几何先冻结，只训颜色/不透明度 | E13a/b/c 低于 E6（22.41/22.50/22.47 vs 22.73）；E15 真正 `T_root` 为 22.46/19.90，仍低于 E6，说明独立表面只有 17 环/8cm、2343 行，尚未替代 E6 外侧大行；下一步是表面覆盖/密度，不是局部参数 |
 | E16 自适应种子 | 从参考帧躯干前景/轮廓补 2533 个独立 root-follow 行（边缘优先 + stride=6 网格；几何冻结，只训色/不透明度） | overall 22.63、torso 20.14、LPIPS 0.084，接近/超过 E6 的感知；但固定深度反投影导致侧视 haze 0.112，neck 大行仍占 74.6% 面积；需要 depth-aware/边缘带约束并替换大行 |
 | E17 无 neck | `--residual-rows 0` 只保留 root-follow 静态组；训练 9,316 / 16,502 行两个容量 | 9,316 行：21.20 / torso 18.49 / LPIPS 0.104 / haze 0.026，覆盖 0.997、hole 0.003，3D 稳定、无大洞；16,502 行仅 +0.07 dB，说明瓶颈不是裸行数，而是固定深度/固定几何的种子放置与表达 |
+| E18 torso MLP | 无 neck + 9,316 静态 root 种子 + 独立 `D→32→K` torso MLP + 可训 torso 基；root 做基础跟随，MLP 只在 root-local 做低频局部变形；head 完全冻结 | 同样的 9,316 种子：no-neck 静态 21.20/18.49/LPIPS 0.104 → 22.52/20.00/LPIPS 0.079；haze 0.027；接近 E16（22.63/20.14），LPIPS 更好，3D 更稳。head 31.80，主要差在无 neck 接缝 |
 | 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
 | 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
 | `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |

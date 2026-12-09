@@ -130,6 +130,9 @@ def promote_run(*, out_dir: Path, report_path: Path, target: Path,
     side = src.with_suffix(src.suffix + ".follow.npz")
     if side.is_file():
         shutil.copyfile(side, Path(target) / "model.ply.follow.npz")
+    torso_side = src.with_suffix(src.suffix + ".torso.npz")
+    if torso_side.is_file():
+        shutil.copyfile(torso_side, Path(target) / "model.ply.torso.npz")
     # 复合拓扑的模型目录必须带 `static_mesh.npz`，否则载入时面表对不上。
     # （`promote_model` 是三条路线共用的，只管 ply/config/report 三样。）
     for extra in extra_files:

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from .schedule import expon_lr
 
 #: 模型里可优化的参数组（与 `GaussianAvatar.parameter_groups()` 一致）
+#: 默认配方覆盖的组；`torso_mlp` 是 E18 可选组，由 growth 管线按需追加。
 ALL_GROUPS = ("xyz", "opacity", "scaling", "rotation", "f_dc",
               "xyz_b", "rotation_b", "f_dc_b", "weight_module")
 

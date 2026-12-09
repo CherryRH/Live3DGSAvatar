@@ -44,6 +44,9 @@ growth:
     shoulder_adaptive: false
     shoulder_stride: 6
     shoulder_max_rows: 6000
+    torso_mlp: false
+    torso_hidden: 32
+    torso_lr: 0.001
 
 # E6 通用几何正则（只作用于追加的残差行；默认全关）
 # 这些键复用 train.pipeline.geometry 的 GeometrySpec。

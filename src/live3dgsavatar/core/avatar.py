@@ -217,6 +217,18 @@ class GaussianAvatar(nn.Module):
         self.color_b = nn.Parameter(torch.zeros(k, n, 1, 3))
 
         self.weight_module = config.build_weight_module()
+        # E18：root-follow torso 行独立的小 MLP（与头 MLP 解耦）。
+        self.torso_mlp: nn.Module | None = None
+
+    def enable_torso_mlp(self, hidden: int = 32) -> None:
+        """创建独立的 torso 小 MLP：D → hidden → K。"""
+        if self.torso_mlp is not None:
+            return
+        d = int(self.config.num_basis_in)
+        k = int(self.num_basis)
+        self.torso_mlp = nn.Sequential(
+            nn.Linear(d, int(hidden)), nn.ReLU(), nn.Linear(int(hidden), k)).to(
+                self.xyz.device)
 
     # ------------------------------------------------------------ 属性分组 --
     def parameter_groups(self) -> dict[str, nn.Parameter]:
@@ -234,6 +246,7 @@ class GaussianAvatar(nn.Module):
             # 它不属于上面的基，但优化器必须能单独配置它。
             **({"weight_module": self.weight_module} if
                self.config.use_weight_proj else {}),
+            **({"torso_mlp": self.torso_mlp} if self.torso_mlp is not None else {}),
         }
 
     def to_binding(self) -> Binding:
@@ -302,7 +315,7 @@ class GaussianAvatar(nn.Module):
         tangent = field(blend_weight, batch_size=mesh.batch_size)
         tangent = tangent.to(mesh.verts.device)
         out = self.build_binder().bind(tangent, mesh)
-        return self._apply_root_follow(out, mesh)
+        return self._apply_root_follow(out, mesh, blend_weight)
 
     def set_root_follow(self, rows: torch.Tensor, rest_xyz: torch.Tensor,
                         rest_rotation: torch.Tensor,
@@ -349,13 +362,21 @@ class GaussianAvatar(nn.Module):
         t = cur_mean[:, 0] - (R @ rest_mean[0].unsqueeze(-1)).squeeze(-1)
         return R, t
 
-    def _apply_root_follow(self, gaussians: GaussianSet,
-                           mesh: Mesh) -> GaussianSet:
+    def _apply_root_follow(self, gaussians: GaussianSet, mesh: Mesh,
+                           blend_weight: torch.Tensor | None = None) -> GaussianSet:
         if not bool(self.follow_root.any()):
             return gaussians
         R, t = self._root_transform(mesh)                       # [B,3,3]/[B,3]
         rest = self.follow_rest_xyz                             # [N,3]
-        world = (rest[None] @ R.transpose(-1, -2)) + t[:, None, :]
+        local = rest[None].expand(mesh.batch_size, -1, -1)
+        if self.torso_mlp is not None and blend_weight is not None:
+            # 小 MLP 只在 root 局部空间输出低频变形；不碰 head 的冻结 MLP。
+            w = self.torso_mlp(blend_weight)                    # [B,K]
+            rows = self.follow_root
+            delta = torch.einsum("bk,knc->bnc", w, self.xyz_b[:, rows])
+            local = local.clone()
+            local[:, rows] = local[:, rows] + delta
+        world = (local @ R.transpose(-1, -2)) + t[:, None, :]
         qR = matrix_to_quaternion(R)                            # [B,4]
         from .deform.bind import quaternion_multiply
         rot = quaternion_multiply(qR[:, None, :],

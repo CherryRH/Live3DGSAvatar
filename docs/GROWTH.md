@@ -65,6 +65,9 @@ bash train_growth.sh --subject <对象> --init-work avatar
   `T_root` 元数据写在 `model.ply.follow.npz` sidecar，随 promote 复制。
 - E16 可选 `--residual-shoulder-adaptive`：从参考帧躯干前景/轮廓补独立
   root-follow 种子（边缘优先 + 网格补齐，`--residual-shoulder-stride` 控制密度）。
+- E18 可选 `--residual-torso-mlp`：给 root-follow 躯干加独立小 MLP
+  （`D → hidden → K`），与冻结 head MLP 分开；躯干基可训，几何仍冻结。
+  torso MLP 状态写在 `model.ply.torso.npz` sidecar。
 
 这一模式没有 body rig，仍然只做头绑定；它是 2D 优先的折中，不解决
 肩部应当跟随身体运动的问题。参数见 `configs/train_growth.yaml` 的

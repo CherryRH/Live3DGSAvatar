@@ -134,7 +134,7 @@ def run(args, cfg) -> int:
     from live3dgsavatar.tracking import view_turn
     from live3dgsavatar.training.geometry_reg import GeometryRegularizer, GeometrySpec
     from live3dgsavatar.training.objectives import Objective
-    from live3dgsavatar.training.plans import ParameterPlan
+    from live3dgsavatar.training.plans import GroupPlan, ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
 
     torch.manual_seed(train.seed)
@@ -327,6 +327,10 @@ def run(args, cfg) -> int:
                             torch.ones(n_adapt, dtype=torch.bool, device=device)])
                     print(f"  自适应 : 躯干前景/边缘 + {n_adapt} 行"
                           f"（neck_row={neck_row}, stride={settings.head_residual.shoulder_stride}）")
+                if settings.head_residual.torso_mlp:
+                    avatar.enable_torso_mlp(settings.head_residual.torso_hidden)
+                    print(f"  torsoMLP: D→{settings.head_residual.torso_hidden}→K"
+                          f"（独立于冻结 head MLP）")
                 print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                       f"颈根/残差 {n_before_shoulder - n_head} + "
                       f"独立/自适应 {int(shoulder_mask.sum())}）")
@@ -401,9 +405,12 @@ def run(args, cfg) -> int:
         # E13a：肩部只学外观；位置/尺度/旋转与局部基先冻结。
         pins.append(ParamSnapshot(avatar, shoulder_mask,
                                   ("xyz", "scaling", "rotation")))
-        pins.append(ParamSnapshot(avatar, shoulder_mask,
-                                  ("xyz_b", "rotation_b"), axis=1))
-        print("  肩部   : 几何/局部基冻结（只训颜色/不透明度）")
+        if avatar.torso_mlp is None:
+            pins.append(ParamSnapshot(avatar, shoulder_mask,
+                                      ("xyz_b", "rotation_b"), axis=1))
+            print("  肩部   : 几何/局部基冻结（只训颜色/不透明度）")
+        else:
+            print("  肩部   : 几何冻结；基由独立 torso MLP 驱动（可训）")
     static_hook = chain(*pins)
     residual_scale_cap = None
     if residual and (settings.head_residual.scale_cap_mm > 0
@@ -497,6 +504,9 @@ def run(args, cfg) -> int:
     # ------------------------------------------------------------ 优化 --
     plan = ParameterPlan.rgba_avatar_defaults(
         scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
+    if avatar.torso_mlp is not None:
+        plan.groups["torso_mlp"] = GroupPlan(
+            lr=float(settings.head_residual.torso_lr))
     if train.lr_scale != 1.0:
         plan = plan.scaled(train.lr_scale)
     objective = Objective.rgba_avatar_defaults()

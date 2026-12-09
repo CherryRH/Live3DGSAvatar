@@ -141,6 +141,13 @@ def save_ply(avatar: GaussianAvatar, path: str | Path) -> None:
                  rest_rotation=avatar.follow_rest_rotation.detach().cpu().numpy(),
                  root_ids=avatar.root_vertex_ids.detach().cpu().numpy(),
                  root_rest=avatar.root_rest_verts.detach().cpu().numpy())
+    if avatar.torso_mlp is not None:
+        state = avatar.torso_mlp.state_dict()
+        # hidden 由第一层 out_features 反推，避免额外配置
+        payload = {"hidden": np.array([int(state["0.weight"].shape[0])])}
+        for i, (k, v) in enumerate(state.items()):
+            payload[f"p{i}"] = v.detach().cpu().numpy()
+        np.savez(path.with_suffix(path.suffix + ".torso.npz"), **payload)
 
 
 def _read_config_comment(plydata: PlyData) -> dict | None:
@@ -316,6 +323,17 @@ def load_ply(
                 np.asarray(z["root_ids"], dtype=np.int64)).to(device)
             avatar.root_rest_verts = torch.from_numpy(
                 np.asarray(z["root_rest"], dtype=np.float32)).to(device)
+    torso_side = path.with_suffix(path.suffix + ".torso.npz")
+    if torso_side.is_file():
+        with np.load(torso_side) as z:
+            hidden = int(np.asarray(z["hidden"]).reshape(-1)[0])
+            avatar.enable_torso_mlp(hidden)
+            state = avatar.torso_mlp.state_dict()
+            for i, key in enumerate(state):
+                state[key] = torch.from_numpy(
+                    np.asarray(z[f"p{i}"], dtype=np.float32)).to(device)
+            avatar.torso_mlp.load_state_dict(state)
+            avatar.torso_mlp.to(device)
     if train:
         avatar.requires_grad_(True)
     return avatar
