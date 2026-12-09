@@ -39,6 +39,17 @@ bash train_growth.sh --subject user1 --init-work avatar \
 
 3D：±45° coverage 0.997 / hole 0.003 / haze 0.029（E20 口径；E24 同 root 组）。
 
+训练脚本的自动评测已统一走 `render_test.py`，不再调用独立 `eval_work.py`：
+
+```bash
+bash train_growth.sh --subject user1 --work-name growth_torso_rotbasis
+# 自动输出：
+# output/render_test/user1/growth_torso_rotbasis/
+#   report.json
+#   showcase.png             camera yaw
+#   showcase_head_turn.png   head yaw（blend rot6d，非颈部蒙皮）
+```
+
 ## 2. 关键实验结论
 
 | 实验 | 结论 |

@@ -77,8 +77,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="相机绕转指标用的 yaw（默认 45,-45,60,-60）")
     p.add_argument("--showcase", dest="showcase", action="store_true",
                    default=True,
-                   help="额外输出大角度展示视频（默认开）：yaw 0→40→-40→0，"
-                        "再 pitch 20→-20，共 30 帧")
+                   help="额外输出两张展示拼图（默认开）：camera yaw 与 head yaw")
     p.add_argument("--no-showcase", dest="showcase", action="store_false",
                    help="不输出展示视频")
     p.add_argument("--showcase-frames", type=int, default=8,
@@ -94,6 +93,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="只渲染朝向相机的高斯（背面剔除）")
     p.add_argument("--no-lpips", action="store_true",
                    help="跳过 LPIPS（首次使用需下载 AlexNet 权重）")
+    p.add_argument("--lpips-frames", type=int, default=None,
+                   help="LPIPS 抽样帧数；缺省=全部，0=不算")
+    p.add_argument("--ply", type=Path, default=None,
+                   help="直接评一个 PLY（如 output/train 的 checkpoint）；"
+                        "需同时给 --subject/--work-name 作为报告名")
     p.add_argument("--profile", action="store_true",
                    help="额外输出 deform / 光栅化分阶段耗时（诊断用）")
     p.add_argument("--regions", dest="regions", action="store_true",
@@ -150,6 +154,8 @@ def _validate(args: argparse.Namespace) -> None:
         raise SystemExit("[error] --showcase-fps 必须为正")
     if args.showcase_frame is not None and args.showcase_frame < 0:
         raise SystemExit("[error] --showcase-frame 不能为负")
+    if args.lpips_frames is not None and args.lpips_frames < 0:
+        raise SystemExit("[error] --lpips-frames 不能为负")
 
 
 def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
@@ -175,6 +181,8 @@ def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
     if args.subject is not None:
         cfg.set("subject", args.subject)
     names = _work_name_list(args.work_name, args.work_names)
+    if not names and args.ply is not None:
+        names = [Path(args.ply).parent.name]
     if not (str(cfg.get("subject") or "").strip() and names):
         raise SystemExit(
             "[error] 需要指定模型：--subject 与 --work-name/--work-names\n"
@@ -195,12 +203,22 @@ def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
     # 改了就会去找 `models/<数据集>/<版本>/model.ply`（渲染别的数据集时必错）
     try:
         args.data = resolve_dataset_dir(cfg, args.dataset)
-        args.plies = []
-        args.model_configs = []
-        for name in names:
-            cfg.set("work_name", name)
-            args.plies.append(resolve_model_ply(cfg))
-            args.model_configs.append(resolve_model_config(cfg))
+        if args.ply is not None:
+            ply = Path(args.ply).expanduser()
+            if not ply.is_file():
+                raise SystemExit(f"[error] --ply 不存在：{ply}")
+            if len(names) != 1:
+                raise SystemExit("[error] --ply 只支持单模型（一个 --work-name）")
+            args.plies = [ply]
+            sibling = ply.parent / "config.yaml"
+            args.model_configs = [sibling if sibling.is_file() else None]
+        else:
+            args.plies = []
+            args.model_configs = []
+            for name in names:
+                cfg.set("work_name", name)
+                args.plies.append(resolve_model_ply(cfg))
+                args.model_configs.append(resolve_model_config(cfg))
     except (FileNotFoundError, ValueError) as e:
         # 模型/数据集缺一不可，错误要能直接指出该补哪个
         raise SystemExit(f"[error] {e}") from None

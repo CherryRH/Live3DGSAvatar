@@ -135,9 +135,10 @@ TRAIN_ARGS=(--subject "$SUBJECT" --work-name "$WORK" --recipe unified
     "${GEOM_ARGS[@]}" "${DENSIFY_ARGS[@]}" "${PASSTHRU[@]}"
 
 info "完成：models/$SUBJECT/$WORK"
-info "评测：python scripts/eval_work.py --subject $SUBJECT --work $WORK"
-info "      python scripts/render_test.py --subject $SUBJECT --work-name $WORK --frame-mode heldout --frames -1"
+info "评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK --frame-mode heldout --frames -1"
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
-  "${PY_RUN[@]}" scripts/eval_work.py --subject "$SUBJECT" --work "$WORK" --lpips-frames 0
+  info "评测输出：output/render_test/$SUBJECT/$WORK（report.json + 两张 showcase）"
+  "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" \
+    --frame-mode heldout --frames -1 --lpips-frames 0
 fi

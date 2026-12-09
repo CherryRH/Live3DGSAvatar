@@ -103,7 +103,7 @@ src/live3dgsavatar/
 | `train_rgb.sh` / `train_base.sh` / `train_avatar.sh` | 纯头家族 |
 | `train_unified.sh` | 头 + 静态躯干 |
 | `train_growth.sh` | 头 + 自由肩壳 |
-| `scripts/render_test.py` / `scripts/eval_work.py` | 评测 |
+| `scripts/render_test.py` | 评测（指标、report、camera/head showcase） |
 | `run_gui.sh` / `run_tracking.sh` | GUI / 实时驱动 |
 
 ## 6. 核心接口

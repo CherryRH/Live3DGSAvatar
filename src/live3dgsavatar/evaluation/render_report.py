@@ -786,13 +786,23 @@ def _evaluate_images(images: dict[int, np.ndarray], gt, args,
                   flush=True)
     per_frame: dict[int, dict] = {}
     lpips_acc: list[float] = []
-    for i in sorted(gt):
+    lpips_n = getattr(args, "lpips_frames", None)
+    keys = sorted(gt)
+    lpips_set = None
+    if lpips_n is not None:
+        if int(lpips_n) == 0:
+            lpips_set = set()
+        else:
+            step = max(1, len(keys) // int(lpips_n))
+            lpips_set = set(keys[::step][:int(lpips_n)])
+    for i in keys:
         ref_rgb, ref_mask = gt[i]
         img = images.get(i)
         if img is None or img.shape != ref_rgb.shape:
             continue
-        m = frame_metrics(img, ref_rgb, ref_mask,
-                          with_lpips=not args.no_lpips)
+        use_lpips = (not args.no_lpips
+                     and (lpips_set is None or i in lpips_set))
+        m = frame_metrics(img, ref_rgb, ref_mask, with_lpips=use_lpips)
         if m.get("lpips") is not None:
             lpips_acc.append(float(m["lpips"]))
         per_frame[i] = {"frame": int(i), **m}

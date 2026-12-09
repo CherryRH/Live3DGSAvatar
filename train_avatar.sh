@@ -262,5 +262,6 @@ run "${PY_RUN[@]}" scripts/train.py \
   "${DENSIFY_ARGS[@]}" "${FORCE_FLAG[@]}" "${EXTRA[@]}"
 
 info "完成：$MODELS/$NAME"
+(( RUN_EVAL )) && info "评测输出：output/render_test/$SUBJECT/$NAME"
 (( RUN_EVAL )) && "${PY_RUN[@]}" scripts/render_test.py --no-lpips --subject "$SUBJECT" --work-name "$NAME" --frame-mode heldout --frames -1
 info "评测：python scripts/render_test.py --subject $SUBJECT --work-name $NAME"

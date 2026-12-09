@@ -38,7 +38,7 @@ bash train_unified.sh --subject <对象>
 
 # 评测
 python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mode heldout --frames -1
-python scripts/eval_work.py --subject <对象> --work <版本>
+# 产物：output/render_test/<对象>/<版本>/{report.json, showcase.png, showcase_head_turn.png}
 ```
 
 修复图由纯头模型渲染（默认 `base`），只决定修复图来源，不是初始化权重；

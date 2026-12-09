@@ -58,5 +58,6 @@ info "评测：python scripts/render_test.py --no-lpips --subject $SUBJECT --wor
 
 if (( RUN_EVAL )) && [[ -f "$REPO_ROOT/models/$SUBJECT/$WORK/model.ply" ]]; then
   echo "[eval] 评测：python scripts/render_test.py --subject $SUBJECT --work-name $WORK"
+  echo "[eval] 输出：output/render_test/$SUBJECT/$WORK"
   "${PY_RUN[@]}" scripts/render_test.py --subject "$SUBJECT" --work-name "$WORK" --frame-mode heldout --frames -1
 fi

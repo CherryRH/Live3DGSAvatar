@@ -122,7 +122,7 @@ densify: true
 - **产物**：拟合/生成在 `models/<对象>/<work>_torso/`；合并写到
   `<work>_init/static_mesh.npz`、`torso_asset.npz`、`torso_fit.json`；训练收尾
   会把这些一起装进最终 work；
-- **渲染**：GUI / `render_test` / `eval_work` 载入 work 的 `static_mesh.npz`，
+- **渲染**：GUI / `render_test` 载入 work 的 `static_mesh.npz`，
   不需要知道拟合细节；`torso_asset.npz` 只用于复现/重新生成。
 
 躯干默认**精确冻结**几何，只学颜色/不透明度。`free_static_geometry=true` 只作为
@@ -174,7 +174,7 @@ hair:
 - 头层默认：`configs/models.yaml` 的 `unified.head`（avatar）；
 - 通用参数：`configs/train.yaml`；
 - 入口：`bash train_unified.sh --subject <对象>`；
-- 评测：`eval_work.py` 会读模型目录的 `mask.json`；统一模型写 `full`。
+- 评测：`render_test.py` 会读模型目录的 `mask.json`；统一模型写 `full`。
 
 `regions` 的区域损失是实验路径；统一模型默认用渲染导出的 ownership，不读
 `region_masks.npz`。区域掩码仍可用于评测的区域指标。

@@ -13,16 +13,18 @@
   区域掩码是 `前景 ∩ region_masks.npz` 的逐帧权重；全图 PSNR 会被衣服面积主导，
   判断带肩数据是否伤头要看这里。
 
-`eval_work.py` 默认评**全部留出集**（末尾 `test_ratio`，与训练验证同一批帧）；
+`render_test.py` 默认评全部留出集（`--frame-mode heldout --frames -1`）；
 `--frames N` 只做等间隔抽样，适合快速迭代，不要和全量结果混表。
-`render_test.py` 用同一套协议出报告、对比视频和 showcase。两者都读模型目录的
-`mask.json`。
+它用 `evaluation/protocol.py` 的官方指标出报告、对比视频和两张 showcase，
+并读取模型目录的 `mask.json`。旧 `eval_work.py` 的快速指标能力已合并到
+`render_test.py`（`--lpips-frames`、`--ply`、`--frame-mode heldout`），不再保留
+单独入口。
 
 ## 2. mask
 
 - 纯头模型：默认 `surface`（FLAME 支撑面 + 外扩）；只对头负责。
 - 统一/生长模型：默认 `full`；躯干在 FLAME 外，必须看全图前景。
-- 模型没有 `mask.json` 时，`eval_work.py` 按拓扑兜底：有 `static_mesh.npz`
+- 模型没有 `mask.json` 时，`render_test.py` 按拓扑兜底：有 `static_mesh.npz`
   或 `num_detached>0` 就用 full，否则 surface。
 
 不要在同一个表里混用 surface 与 full 的数字：它们的像素域不同。
