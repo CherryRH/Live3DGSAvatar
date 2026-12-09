@@ -23,11 +23,11 @@ init_suffix: _init
 tex_size: 384
 
 # 续训步数（从已收敛的合并模型出发，不需要从零训）。
-iterations: 5500
-# 本地 6 GB 显存：batch 8 容易 OOM；按需调到 4 或 2。
-batch_size: 4
-# 验证每 1000 步一次（默认 500 步）；配合 eval_frames 240 降低开销。
-eval_every: 1000
+iterations: 5000
+# 批大小与公共项一致（8）；6 GB 显存若 OOM 再降到 4/2。
+batch_size: 8
+# 与公共项一致：每 500 步验证一次；配合 eval_frames 240 降低开销。
+eval_every: 500
 
 # 躯干几何：形变基始终冻结；free_static_geometry 控制 xyz/scaling/rotation。
 # 默认冻结是**精确冻结**（每步写回快照），不是只清梯度：Adam 的一步已经

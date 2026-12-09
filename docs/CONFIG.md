@@ -57,11 +57,29 @@ families:
 | `lpips_weight` | LPIPS 权重（相对 L1） | 默认 0；后训练再开 0.01–0.03 |
 | `lpips_from` | 第几步开始 LPIPS | 后训练用；从零训保持较大 |
 | `eval_every` | 验证间隔 | 影响早停粒度/耗时 |
-| `patience` | 连续多少次验证无提升就停 | 默认 4 |
+| `patience` | 连续多少次验证无提升就停 | 默认 2 |
 | `min_delta` | 视为提升的最小 dB | 默认 0.05 |
 | `save_every` | 定期存档间隔 | 只影响 output/train |
 | `prefetch_workers` | 取数线程 | PNG 解码瓶颈时调高 |
 | `max_frames` | 只取前 N 帧 | 调试用；null=全部 |
+
+### 公共项一致性（2026-12-09）
+
+各 family 共用 `configs/train.yaml`；配方只覆盖真正 family-specific 的项。
+当前公共值：
+
+| 键 | 值 | 说明 |
+|---|---:|---|
+| `batch_size` | 8 | 所有入口一致；6 GB 显存 OOM 时统一降 |
+| `eval_every` | 500 | 所有入口一致 |
+| `eval_frames` | 240 | 验证抽样一致 |
+| `prefetch_workers` | 4 | 所有入口一致 |
+| `test_ratio` | 0.3 | 留出集口径一致 |
+| `patience` | 2 | 早停一致 |
+| `scene_extent` | 1.0 | 尺度一致 |
+
+`iterations` 是 family-specific：纯头 20,000；growth 3,000；unified 5,000
+（续训）。`ssim_weight/lpips_weight` 也按 family 语义保留差异，不做强行统一。
 
 `train.pipeline.selection`：`ssim/lpips/perceptual_frames` 控制组合分。
 组合分 = `PSNR + ssim·SSIM + lpips·(1−LPIPS)`；权重全 0 时退化为 PSNR。

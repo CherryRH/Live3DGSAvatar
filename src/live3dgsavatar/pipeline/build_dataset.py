@@ -277,7 +277,10 @@ def _run_video(args, cfg) -> int:
     if _run_module("live3dgsavatar.commands.prepare_video", argv) != 0:
         return 1
 
-    keep_clothes = bool(_cfg(args, cfg, "keep_clothes", "keep_clothes", False))
+    if getattr(args, "remove_clothes", False):
+        keep_clothes = False
+    else:
+        keep_clothes = bool(_cfg(args, cfg, "keep_clothes", "keep_clothes", True))
     print(f"[build_dataset] BiRefNet 抠图{'（保留衣服）' if keep_clothes else ' + 去衣服'}",
           flush=True)
     matte_argv = ["--input", str(stage / "input"),

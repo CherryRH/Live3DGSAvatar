@@ -24,8 +24,9 @@ conda activate live3dgs
 # 数据：视频 → input/ + images/ + render_inputs.npz，并自动生成
 # surface mask、region mask、images.npy 缓存
 bash build_dataset.sh --video videos/<对象> --name <对象>
-# 需要肩部/躯干监督（growth、unified、全图评测）时保留上衣
-bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes
+# 默认保留上衣；去衣是显式可选项（SegFormer 效果不稳定）
+bash build_dataset.sh --video videos/<对象> --name <对象>
+bash build_dataset.sh --video videos/<对象> --name <对象> --remove-clothes
 
 # 纯头
 bash train_base.sh --subject <对象>
