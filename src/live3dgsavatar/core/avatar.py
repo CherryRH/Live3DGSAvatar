@@ -25,7 +25,7 @@ from typing import Sequence
 import torch
 from torch import nn
 
-from .deform.bind import Binding, MeshBinder
+from .deform.bind import Binding, MeshBinder, matrix_to_quaternion
 from .deform.blend import GaussianBlendField
 from .types import GaussianSet, Mesh
 
@@ -174,6 +174,13 @@ class GaussianAvatar(nn.Module):
             "binding_detached",
             (torch.zeros(n, dtype=torch.bool) if binding.detached is None
              else binding.detached.to(torch.bool)))
+        # E13 root-follow 组：detached 行为世界 rest 坐标，逐帧乘一个全局 T_root。
+        self.register_buffer("follow_root", torch.zeros(n, dtype=torch.bool))
+        self.register_buffer("follow_rest_xyz", torch.zeros(n, 3))
+        self.register_buffer("follow_rest_rotation",
+                             torch.tensor([1.0, 0.0, 0.0, 0.0]).repeat(n, 1))
+        self.register_buffer("root_vertex_ids", torch.empty(0, dtype=torch.long))
+        self.register_buffer("root_rest_verts", torch.zeros(0, 3))
         self.num_gaussians = n
         self.num_basis = k
         # `valid_binding_mask` 有两种语义：
@@ -294,7 +301,72 @@ class GaussianAvatar(nn.Module):
         # blend_weight=None → 只用基态（对应参照 blend_start_iter 之前的行为）
         tangent = field(blend_weight, batch_size=mesh.batch_size)
         tangent = tangent.to(mesh.verts.device)
-        return self.build_binder().bind(tangent, mesh)
+        out = self.build_binder().bind(tangent, mesh)
+        return self._apply_root_follow(out, mesh)
+
+    def set_root_follow(self, rows: torch.Tensor, rest_xyz: torch.Tensor,
+                        rest_rotation: torch.Tensor,
+                        root_vertex_ids: torch.Tensor,
+                        root_rest_verts: torch.Tensor) -> int:
+        """把一批 detached 行标记为 root-follow：逐帧共享一个 T_root。"""
+        rows = rows.to(self.xyz.device).bool()
+        k = int(rows.sum())
+        if k == 0:
+            return 0
+        with torch.no_grad():
+            self.follow_root[rows] = True
+            self.follow_rest_xyz[rows] = rest_xyz.to(
+                device=self.xyz.device, dtype=self.xyz.dtype)
+            self.follow_rest_rotation[rows] = rest_rotation.to(
+                device=self.xyz.device, dtype=self.xyz.dtype)
+            self.root_vertex_ids = root_vertex_ids.to(
+                device=self.xyz.device, dtype=torch.long)
+            self.root_rest_verts = root_rest_verts.to(
+                device=self.xyz.device, dtype=self.xyz.dtype)
+        return k
+
+    def _root_transform(self, mesh: Mesh) -> tuple[torch.Tensor, torch.Tensor]:
+        """颈根顶点 Kabsch：返回每 batch 的 R [B,3,3] 与 t [B,3]。"""
+        ids = self.root_vertex_ids
+        rest = self.root_rest_verts
+        if ids.numel() == 0:
+            raise RuntimeError("follow_root 行存在，但没有 root_vertex_ids")
+        cur = mesh.verts[:, ids]                                # [B,V,3]
+        rest_mean = rest.mean(dim=0, keepdim=True)
+        cur_mean = cur.mean(dim=1, keepdim=True)
+        A = rest - rest_mean
+        B = cur - cur_mean
+        H = A.transpose(0, 1) @ B                               # [B,3,3]
+        U, _, Vt = torch.linalg.svd(H)
+        R = Vt.transpose(-1, -2) @ U.transpose(-1, -2)
+        det = torch.linalg.det(R)
+        fix = torch.ones((R.shape[0], 3), device=R.device, dtype=R.dtype)
+        fix[:, 2] = torch.where(det < 0, -torch.ones_like(det), torch.ones_like(det))
+        # 用 Vt 的最后一列翻转修正镜像
+        Vt = Vt.clone()
+        Vt[:, -1, :] = Vt[:, -1, :] * fix[:, 2:3]
+        R = Vt.transpose(-1, -2) @ U.transpose(-1, -2)
+        t = cur_mean[:, 0] - (R @ rest_mean[0].unsqueeze(-1)).squeeze(-1)
+        return R, t
+
+    def _apply_root_follow(self, gaussians: GaussianSet,
+                           mesh: Mesh) -> GaussianSet:
+        if not bool(self.follow_root.any()):
+            return gaussians
+        R, t = self._root_transform(mesh)                       # [B,3,3]/[B,3]
+        rest = self.follow_rest_xyz                             # [N,3]
+        world = (rest[None] @ R.transpose(-1, -2)) + t[:, None, :]
+        qR = matrix_to_quaternion(R)                            # [B,4]
+        from .deform.bind import quaternion_multiply
+        rot = quaternion_multiply(qR[:, None, :],
+                                  self.follow_rest_rotation[None])
+        keep = self.follow_root.view(1, -1, 1)
+        xyz = torch.where(keep, world, gaussians.xyz)
+        rotation = torch.where(keep, rot, gaussians.rotation)
+        return GaussianSet(xyz=xyz, rotation=rotation,
+                           scaling=gaussians.scaling,
+                           opacity=gaussians.opacity,
+                           color=gaussians.color, space="world")
 
     def split_unified(self, indices: torch.Tensor, *,
                       scale_factor: float = 0.5,
@@ -395,6 +467,11 @@ class GaussianAvatar(nn.Module):
             [self.rotation_b.data, self.rotation_b.data[:, idx]], dim=1))
         self.color_b = nn.Parameter(torch.cat(
             [self.color_b.data, self.color_b.data[:, idx]], dim=1))
+        self.follow_root = cat(self.follow_root, self.follow_root[idx])
+        self.follow_rest_xyz = cat(self.follow_rest_xyz,
+                                   self.follow_rest_xyz[idx])
+        self.follow_rest_rotation = cat(self.follow_rest_rotation,
+                                        self.follow_rest_rotation[idx])
         self.num_gaussians = total
         self._binder_cache = None
         return int(idx.numel())
@@ -417,6 +494,9 @@ class GaussianAvatar(nn.Module):
         self.xyz_b = nn.Parameter(self.xyz_b.data[:, keep].clone())
         self.rotation_b = nn.Parameter(self.rotation_b.data[:, keep].clone())
         self.color_b = nn.Parameter(self.color_b.data[:, keep].clone())
+        self.follow_root = self.follow_root[keep].clone()
+        self.follow_rest_xyz = self.follow_rest_xyz[keep].clone()
+        self.follow_rest_rotation = self.follow_rest_rotation[keep].clone()
         self.num_gaussians = int(keep.sum())
         self._binder_cache = None
         return removed
@@ -488,6 +568,13 @@ class GaussianAvatar(nn.Module):
         self.color_b = nn.Parameter(cat(
             [self.color_b.data, torch.zeros(self.num_basis, m, 1, 3,
                                             device=dev, dtype=dt)], dim=1))
+        self.follow_root = cat([self.follow_root,
+                                torch.zeros(m, dtype=torch.bool, device=dev)])
+        self.follow_rest_xyz = cat([self.follow_rest_xyz,
+                                    torch.zeros(m, 3, device=dev, dtype=dt)])
+        self.follow_rest_rotation = cat([
+            self.follow_rest_rotation,
+            torch.tensor([1.0, 0.0, 0.0, 0.0], device=dev, dtype=dt).repeat(m, 1)])
         self.num_gaussians = int(self.num_gaussians) + m
         self._binder_cache = None
         return m

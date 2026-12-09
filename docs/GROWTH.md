@@ -57,9 +57,11 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 可选 `--geo-*` 复用 `GeometrySpec`，但 `rows` 只含残差行；
 - 可选 `--residual-scale-cap-mm/--residual-normal-cap-mm` 对残差行做硬尺度上限；
 - 可选 `--residual-novel-view` + `--nv-*` 开启相机绕转的 spill 观测；
-- E13 可选 `--residual-shoulder`：独立肩部表面，所有肩部行共享**一个**颈根面
-  TBN（只提供基础跟随），位置/尺度/颜色独立出生，不继承父行局部 TBN/残差基；
+- E13 可选 `--residual-shoulder`：独立肩部表面，肩部行是 **detached 世界 rest**，
+  逐帧共享一个由颈根环 Kabsch 得到的全局 `T_root`（基础跟随），不绑定任何
+  FLAME 面，也不继承父行局部 TBN/残差基；位置/尺度/颜色独立出生；
   `--residual-max-abs-x-mm` 可把颈根残差限制在内侧，避免与肩部组重叠。
+  `T_root` 元数据写在 `model.ply.follow.npz` sidecar，随 promote 复制。
 
 这一模式没有 body rig，仍然只做头绑定；它是 2D 优先的折中，不解决
 肩部应当跟随身体运动的问题。参数见 `configs/train_growth.yaml` 的

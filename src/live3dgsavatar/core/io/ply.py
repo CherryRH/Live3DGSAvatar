@@ -134,6 +134,13 @@ def save_ply(avatar: GaussianAvatar, path: str | Path) -> None:
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     PlyData([el], text=False, comments=[CONFIG_COMMENT_PREFIX + json.dumps(config)]).write(str(path))
+    if bool(avatar.follow_root.any()):
+        np.savez(path.with_suffix(path.suffix + ".follow.npz"),
+                 mask=avatar.follow_root.detach().cpu().numpy(),
+                 rest_xyz=avatar.follow_rest_xyz.detach().cpu().numpy(),
+                 rest_rotation=avatar.follow_rest_rotation.detach().cpu().numpy(),
+                 root_ids=avatar.root_vertex_ids.detach().cpu().numpy(),
+                 root_rest=avatar.root_rest_verts.detach().cpu().numpy())
 
 
 def _read_config_comment(plydata: PlyData) -> dict | None:
@@ -294,6 +301,21 @@ def load_ply(
     _load_flattened_module(flat_module, avatar.weight_module)
 
     avatar = avatar.to(device)
+    side = path.with_suffix(path.suffix + ".follow.npz")
+    if side.is_file():
+        with np.load(side) as z:
+            mask = torch.from_numpy(np.asarray(z["mask"], dtype=bool))
+            if int(mask.numel()) != int(avatar.num_gaussians):
+                raise ValueError(f"{side} 的 follow mask 长度与 PLY 不一致")
+            avatar.follow_root.copy_(mask.to(device))
+            avatar.follow_rest_xyz.copy_(torch.from_numpy(
+                np.asarray(z["rest_xyz"], dtype=np.float32)).to(device))
+            avatar.follow_rest_rotation.copy_(torch.from_numpy(
+                np.asarray(z["rest_rotation"], dtype=np.float32)).to(device))
+            avatar.root_vertex_ids = torch.from_numpy(
+                np.asarray(z["root_ids"], dtype=np.int64)).to(device)
+            avatar.root_rest_verts = torch.from_numpy(
+                np.asarray(z["root_rest"], dtype=np.float32)).to(device)
     if train:
         avatar.requires_grad_(True)
     return avatar

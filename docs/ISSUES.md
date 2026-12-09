@@ -58,7 +58,7 @@
 | E6 头绑定残差 | `head_residual.enabled=true`：原头完全冻结，append-only 追加 FLAME 绑定的残差行；新行共享冻结 MLP；父行取颈根 + 后脑/发区 | 避免 body rig 与自由行静态；原头可保持逐位不变，新行跟头动，适合 2D 优先；侧视仍有头绑定肩部拉丝，3D 另论 |
 | E6 正则 | geometry 项只作用于残差行；可选残差尺度硬上限与相机绕转 nv_spill；目前 scale_soft/geometry bundle 未超过 E6，硬 cap 视觉碎片明显 | 大尺度残差行是主要问题，但通用 geometry 与硬 cap 都有 2D/视觉代价；需要按父行/出生值的残差专用 prior |
 | E6 残差运动 | `--residual-basis-gain 0` 切断父行基继承；`--residual-energy` 对残差基做不透明度加权 L2；只压非刚体残差，不惩罚 TBN 刚体运动 | E6 子行继承父行 `xyz_b/rotation_b/color_b`，p99 从 3.7 升到 6.1 mm；切断/能量可降 haze，但大尺度/高不透明度行仍在，2D/LPIPS 略退 |
-| E13 独立肩部 | 肩部独立表面 + 单一颈根面共享 TBN；不继承父行局部 TBN/残差；几何先冻结，只训颜色/不透明度；`--residual-shoulder-local` 再放开局部几何 | 第一版 E13a/b/c 都低于 E6（22.41/22.50/22.47 vs 22.73），独立表面只有 17 环/8cm、2343 行，尚未替代 E6 外侧大行；需要先诊断肩部组可见性/覆盖，再扩表面 |
+| E13 独立肩部 | 肩部独立表面 + detached 世界 rest + 每帧颈根环 Kabsch 的全局 `T_root`；不绑定 FLAME 面、不继承父行局部 TBN/残差；几何先冻结，只训颜色/不透明度 | E13a/b/c 低于 E6（22.41/22.50/22.47 vs 22.73）；E15 真正 `T_root` 为 22.46/19.90，仍低于 E6，说明独立表面只有 17 环/8cm、2343 行，尚未替代 E6 外侧大行；下一步是表面覆盖/密度，不是局部参数 |
 | 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
 | 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
 | `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |

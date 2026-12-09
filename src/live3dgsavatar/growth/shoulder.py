@@ -51,10 +51,9 @@ def root_frame(verts: np.ndarray, faces: np.ndarray, uvs: np.ndarray,
     return anchor, R.cpu().numpy()
 
 
-def append_shoulder_rows(avatar, surface, *, face_id: int, bary: np.ndarray,
-                         anchor: np.ndarray, R: np.ndarray,
+def append_shoulder_rows(avatar, surface, *, root_ids, root_rest,
                          opacity: float) -> int:
-    """把独立表面 append 成共享颈根 TBN 的绑定行。"""
+    """把独立表面 append 成 detached 行，再用一个全局 T_root 跟随。"""
     n0 = int(avatar.num_gaussians)
     world = torch.from_numpy(np.asarray(surface.xyz, dtype=np.float32))
     color = rgb2sh0(torch.from_numpy(np.asarray(surface.color,
@@ -64,26 +63,10 @@ def append_shoulder_rows(avatar, surface, *, face_id: int, bary: np.ndarray,
     opacity_t = torch.full((int(world.shape[0]), 1), inverse_sigmoid(float(opacity)))
     avatar.append_free(world, color, scaling, world_rot, opacity_t)
 
-    dev = avatar.xyz.device
-    Rt = torch.from_numpy(np.asarray(R, dtype=np.float32)).to(dev)
-    anchor_t = torch.from_numpy(np.asarray(anchor, dtype=np.float32)).to(dev)
-    world_dev = world.to(dev)
-    # world = R @ tangent + anchor  →  tangent = R^{-1} (world - anchor)
-    local = torch.linalg.solve(Rt, (world_dev - anchor_t).T).T
-    qR = matrix_to_quaternion(Rt[None])[0]
-    qR_inv = torch.stack([qR[0], -qR[1], -qR[2], -qR[3]])
-    q_local = quaternion_multiply(qR_inv[None], world_rot.to(dev))
-    q_local = q_local / q_local.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-
-    with torch.no_grad():
-        avatar.binding_face_id[n0:] = int(face_id)
-        avatar.binding_face_bary[n0:] = torch.from_numpy(
-            np.asarray(bary, dtype=np.float32)).to(dev)
-        avatar.binding_detached[n0:] = False
-        avatar.xyz.data[n0:] = local
-        avatar.rotation.data[n0:] = q_local
-        avatar.xyz_b.data[:, n0:] = 0.0
-        avatar.rotation_b.data[:, n0:] = 0.0
-        avatar.color_b.data[:, n0:] = 0.0
-    avatar._binder_cache = None
+    rows = torch.zeros(avatar.num_gaussians, dtype=torch.bool)
+    rows[n0:] = True
+    avatar.set_root_follow(
+        rows, world, world_rot,
+        torch.from_numpy(np.asarray(root_ids, dtype=np.int64)),
+        torch.from_numpy(np.asarray(root_rest, dtype=np.float32)))
     return n0

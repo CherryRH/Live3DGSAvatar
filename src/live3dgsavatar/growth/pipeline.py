@@ -33,8 +33,7 @@ from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
 from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
                                              head_residual_parents)
-from live3dgsavatar.growth.shoulder import (append_shoulder_rows,
-                                            choose_root_face, root_frame)
+from live3dgsavatar.growth.shoulder import append_shoulder_rows
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)
 
@@ -288,23 +287,17 @@ def run(args, cfg) -> int:
                     spacing=settings.ring_spacing_mm / 1000.0,
                     margin=settings.ring_margin_mm / 1000.0,
                     max_rings=settings.max_rings)
-                face_id, bary = choose_root_face(
-                    verts_mid, scene.faces.detach().cpu().numpy(), ring_idx)
-                anchor, root_R = root_frame(
-                    verts_mid, scene.faces.detach().cpu().numpy(),
-                    scene.uvs.detach().cpu().numpy(),
-                    scene.uv_faces.detach().cpu().numpy(), face_id, bary)
                 n_before_shoulder = int(avatar.num_gaussians)
                 append_shoulder_rows(
-                    avatar, surf, face_id=face_id, bary=bary,
-                    anchor=anchor, R=root_R,
+                    avatar, surf, root_ids=ring_idx,
+                    root_rest=verts_mid[ring_idx],
                     opacity=settings.head_residual.shoulder_opacity)
                 shoulder_mask = torch.zeros(avatar.num_gaussians,
                                             dtype=torch.bool, device=device)
                 shoulder_mask[n_before_shoulder:] = True
                 print(f"  肩部   : {surf.rings} 环 × ~{surf.samples} = "
-                      f"{surf.count} 个独立行（共享颈根面 {face_id}，"
-                      f"高度 {surf.height_m * 100:.0f} cm）")
+                      f"{surf.count} 个独立行（detached + 全局 T_root，"
+                      f"颈根 {len(ring_idx)} 顶点，高度 {surf.height_m * 100:.0f} cm）")
                 print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                       f"颈根/残差 {n_before_shoulder - n_head} + "
                       f"独立肩部 {int(shoulder_mask.sum())}）")
