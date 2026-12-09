@@ -246,6 +246,32 @@ def run(args, cfg) -> int:
                         getattr(avatar, name).data[:, n_head:] *= gain
             print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                   f"头绑定残差 {added}，基增益 {gain:g}）")
+            if settings.head_residual.outer_densify:
+                # 只对已有外侧残差行追加更小的子行，不改父行选择。
+                pworld = world.detach().cpu().numpy()[parents]
+                outer = ((np.abs(pworld[:, 0]) >= settings.head_residual.outer_min_x_mm / 1000.0)
+                         & (pworld[:, 1] < neck_y + 0.03))
+                outer_idx = np.flatnonzero(outer)
+                if outer_idx.size:
+                    children = max(1, int(settings.head_residual.outer_children))
+                    idx = np.repeat(n_head + outer_idx, children)
+                    if idx.size > int(settings.head_residual.outer_max_rows):
+                        idx = idx[:int(settings.head_residual.outer_max_rows)]
+                    n_before_outer = int(avatar.num_gaussians)
+                    added_outer = avatar.split_unified(
+                        torch.from_numpy(idx).to(device),
+                        scale_factor=settings.head_residual.outer_scale,
+                        opacity_factor=settings.head_residual.outer_opacity,
+                        jitter=settings.head_residual.outer_jitter,
+                        mode="copy")
+                    if gain != 1.0 and added_outer:
+                        with torch.no_grad():
+                            for name in ("xyz_b", "rotation_b", "color_b"):
+                                getattr(avatar, name).data[:, n_before_outer:] *= gain
+                    print(f"  外侧   : {outer_idx.size} 个父行 × {children} = "
+                          f"{added_outer} 个子行（|x|≥{settings.head_residual.outer_min_x_mm:g} mm）")
+                    print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
+                          f"残差 {avatar.num_gaussians - n_head}）")
     else:
         K_np = scene.K.detach().cpu().numpy().astype(np.float64)
         R_np = scene.R.detach().cpu().numpy().astype(np.float64)
@@ -388,13 +414,18 @@ def run(args, cfg) -> int:
             print(f"  几何正则: {geo_spec.describe()}（只作用于残差行）")
 
     residual_energy = None
-    if residual and settings.head_residual.energy > 0:
+    if residual and (settings.head_residual.energy > 0
+                     or settings.head_residual.scale_energy > 0):
         residual_rows = torch.arange(
             avatar.num_gaussians, device=device) >= n_head
         residual_energy = ResidualBasisEnergy(
             residual_rows, weight=settings.head_residual.energy,
-            start=settings.head_residual.energy_start)
-        print(f"  残差能量: 权重 {settings.head_residual.energy:g}，"
+            start=settings.head_residual.energy_start,
+            scale_weight=settings.head_residual.scale_energy,
+            scale_cap_mm=settings.head_residual.scale_energy_mm)
+        print(f"  残差能量: 基 {settings.head_residual.energy:g} + "
+              f"尺度×不透明度 {settings.head_residual.scale_energy:g}"
+              f"（阈值 {settings.head_residual.scale_energy_mm:g} mm），"
               f"从第 {settings.head_residual.energy_start} 步开始")
     regularizer = geo_reg if geo_reg is not None else residual_energy
 

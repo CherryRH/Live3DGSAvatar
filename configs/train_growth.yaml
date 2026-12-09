@@ -28,6 +28,15 @@ growth:
     basis_gain: 1.0
     energy: 0.0
     energy_start: 0
+    scale_energy: 0.0
+    scale_energy_mm: 6.0
+    outer_densify: false
+    outer_min_x_mm: 80.0
+    outer_children: 3
+    outer_scale: 0.25
+    outer_opacity: 0.7
+    outer_jitter: 0.6
+    outer_max_rows: 4000
 
 # E6 通用几何正则（只作用于追加的残差行；默认全关）
 # 这些键复用 train.pipeline.geometry 的 GeometrySpec。

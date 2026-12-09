@@ -84,6 +84,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="E6 残差基能量权重（0=关）")
     g.add_argument("--residual-energy-start", type=int, default=None,
                    help="E6 从第几步开始残差基能量")
+    g.add_argument("--residual-scale-energy", type=float, default=None,
+                   help="E6 残差行 scale×opacity 软能量权重（0=关）")
+    g.add_argument("--residual-scale-energy-mm", type=float, default=None,
+                   help="E6 scale 软能量阈值（毫米，默认 6）")
+    g.add_argument("--residual-outer-densify", action="store_true",
+                   help="E6 只对已有外侧残差行追加更小残差行")
+    g.add_argument("--residual-outer-min-x-mm", type=float, default=None,
+                   help="外侧残差行 |x| 阈值（毫米，默认 80）")
+    g.add_argument("--residual-outer-children", type=int, default=None,
+                   help="每个外侧父行追加几个子行（默认 3）")
+    g.add_argument("--residual-outer-scale", type=float, default=None,
+                   help="外侧子行相对父行的尺度（默认 0.25）")
+    g.add_argument("--residual-outer-opacity", type=float, default=None,
+                   help="外侧子行相对父行的不透明度（默认 0.7）")
+    g.add_argument("--residual-outer-jitter", type=float, default=None,
+                   help="外侧子行沿父尺度的偏移（默认 0.6）")
+    g.add_argument("--residual-outer-max-rows", type=int, default=None,
+                   help="外侧追加行上限（默认 4000）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

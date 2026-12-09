@@ -79,15 +79,18 @@ class ResidualBasisEnergy:
 
     def __init__(self, rows: torch.Tensor, *, weight: float = 0.0,
                  start: int = 0, rot_weight: float = 0.1,
-                 color_weight: float = 0.1) -> None:
+                 color_weight: float = 0.1, scale_weight: float = 0.0,
+                 scale_cap_mm: float = 6.0) -> None:
         self.rows = rows
         self.weight = float(weight)
         self.start = int(start)
         self.rot_weight = float(rot_weight)
         self.color_weight = float(color_weight)
+        self.scale_weight = float(scale_weight)
+        self.scale_cap_mm = float(scale_cap_mm)
 
     def __call__(self, avatar, mesh, weight, iteration):
-        if self.weight <= 0 or int(iteration) < self.start:
+        if (self.weight <= 0 and self.scale_weight <= 0) or int(iteration) < self.start:
             return None
         rows = self.rows.to(avatar.xyz_b.device).bool()
         if int(rows.numel()) != int(avatar.num_gaussians):
@@ -112,4 +115,8 @@ class ResidualBasisEnergy:
         }
         total = (parts["res_xyz"] + self.rot_weight * parts["res_rot"]
                  + self.color_weight * parts["res_color"]) * self.weight
+        if self.scale_weight > 0 and self.scale_cap_mm > 0:
+            over = torch.relu(scale_mm - self.scale_cap_mm) / self.scale_cap_mm
+            parts["res_scale"] = (over.pow(2) * w).sum()
+            total = total + self.scale_weight * parts["res_scale"]
         return total, {k: float(v.detach()) for k, v in parts.items()}

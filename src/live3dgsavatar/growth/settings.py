@@ -42,6 +42,16 @@ class HeadResidualSettings:
     #: E6 残差基能量权重与起始步
     energy: float = 0.0
     energy_start: int = 0
+    scale_energy: float = 0.0
+    scale_energy_mm: float = 6.0
+    #: E6 外侧（肩部）追加小残差行：只 split 已有外侧残差行，不改父行选择
+    outer_densify: bool = False
+    outer_min_x_mm: float = 80.0
+    outer_children: int = 3
+    outer_scale: float = 0.25
+    outer_opacity: float = 0.7
+    outer_jitter: float = 0.6
+    outer_max_rows: int = 4000
 
 
 @dataclass(frozen=True)
@@ -119,6 +129,32 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         energy_start=int(getattr(args, "residual_energy_start", None)
                          if getattr(args, "residual_energy_start", None) is not None
                          else res_block.get("energy_start", 0)),
+        scale_energy=float(getattr(args, "residual_scale_energy", None)
+                            if getattr(args, "residual_scale_energy", None) is not None
+                            else res_block.get("scale_energy", 0.0)),
+        scale_energy_mm=float(getattr(args, "residual_scale_energy_mm", None)
+                               if getattr(args, "residual_scale_energy_mm", None) is not None
+                               else res_block.get("scale_energy_mm", 6.0)),
+        outer_densify=bool(getattr(args, "residual_outer_densify", False)
+                           or res_block.get("outer_densify", False)),
+        outer_min_x_mm=float(getattr(args, "residual_outer_min_x_mm", None)
+                             if getattr(args, "residual_outer_min_x_mm", None) is not None
+                             else res_block.get("outer_min_x_mm", 80.0)),
+        outer_children=int(getattr(args, "residual_outer_children", None)
+                           if getattr(args, "residual_outer_children", None) is not None
+                           else res_block.get("outer_children", 3)),
+        outer_scale=float(getattr(args, "residual_outer_scale", None)
+                          if getattr(args, "residual_outer_scale", None) is not None
+                          else res_block.get("outer_scale", 0.25)),
+        outer_opacity=float(getattr(args, "residual_outer_opacity", None)
+                            if getattr(args, "residual_outer_opacity", None) is not None
+                            else res_block.get("outer_opacity", 0.7)),
+        outer_jitter=float(getattr(args, "residual_outer_jitter", None)
+                           if getattr(args, "residual_outer_jitter", None) is not None
+                           else res_block.get("outer_jitter", 0.6)),
+        outer_max_rows=int(getattr(args, "residual_outer_max_rows", None)
+                           if getattr(args, "residual_outer_max_rows", None) is not None
+                           else res_block.get("outer_max_rows", 4000)),
     )
     return GrowthSettings(
         train=train,
