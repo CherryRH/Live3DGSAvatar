@@ -87,7 +87,7 @@
 | 视角 | 纯头头转；复合拓扑/自由躯干整体旋转 | 只转头会把静态躯干留在原地 |
 | 分层 | 不再提供训练/评测入口；只保留 core 合成实现供单元测试 | 统一/生长模型一次渲染、一套拓扑 |
 | 文档 | 实现文档只写代码，决策与历史写本文件 | 防止文档累积过期路线 |
-| 数据集口径 | user1 使用 `--keep-clothes`（保留上衣），与 2026-12-07 报告一致 | 去衣服会改变 GT，使旧模型/报告不可比，growth 也失去肩部监督 |
+| 数据集口径 | **默认去上衣**（`configs/dataset.yaml keep_clothes: false`）；需要肩部/全图目标时显式 `--keep-clothes`。user1 的旧报告是显式保留上衣的结果 | 默认去衣符合纯头/评测口径；保留上衣会改变 GT，使旧模型/报告不可比 |
 | torso_rig | `torso_rig.npz` 默认不启用；需要时显式 `use_rig=True` | 训练侧 `ManifestSource` 不传 head，本来就不应用 rig；评测默认启用会让训练/评测看到不同躯干（`unified_fit2` 实测 torso 6.8 dB → 22.1 dB） |
 | `unified_fit2` 的 rig | `neck_ring_indices` 与 FLAME 颈环对应错位（Kabsch 约 146°、450 mm） | 该 rig 属 WIP，不要用于评测；需要 rig 时先重做环序 |
 | 验证内存 | 验证集逐批产出（`iter_batches(limit=...)`），默认 `eval_frames=240`、LPIPS 抽样 64 | 旧实现 `list(iter_batches())` 会把 1000 帧全部读入内存（约 3 GB），unified 在 500 步验证时 OOM |

@@ -10,8 +10,9 @@ dataset:
     size: 512
     head_factor: 2.75
     top_margin: 0.08
-    # 保留上衣：训练/评测需要肩部或全图目标时打开。
-    keep_clothes: true
+    # 默认去除上衣（脸/头发/脖子/胸口保留）；需要肩部或全图目标时显式
+    # `--keep-clothes` 或在本文件改为 true。
+    keep_clothes: false
     keep_images: false
     keep_stage: false
     # RDF 跟踪在独立环境里跑（cpython-311）。
