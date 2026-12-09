@@ -21,7 +21,8 @@ from live3dgsavatar.growth.pipeline import PositionAnchor
 from live3dgsavatar.training.param_mask import ParamSnapshot, ScaleCap
 from live3dgsavatar.growth.ring import (boundary_loops, build_surface,
                                         neck_ring)
-from live3dgsavatar.growth.residual import head_residual_parents
+from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
+                                             head_residual_parents)
 
 
 # --------------------------------------------------------------- 合成网格 --
@@ -290,3 +291,26 @@ def test_head_residual_parents_back_quantile_removes_front_face() -> None:
                                 back_quantile=0.5, max_rows=100)
     # z 中位数 2.5 → 只保留 z <= 2.5 的前/后侧？这里 z 越小越靠后。
     assert idx.tolist() == [0, 1, 2]
+
+
+def test_residual_basis_energy_only_selected_rows() -> None:
+    class A:
+        pass
+    a = A()
+    a.num_gaussians = 2
+    a.xyz_b = torch.zeros(1, 2, 3)
+    a.rotation_b = torch.zeros(1, 2, 4)
+    a.color_b = torch.zeros(1, 2, 1, 3)
+    a.opacity = torch.zeros(2, 1)
+    a.scaling = torch.log(torch.full((2, 3), 0.002))
+    rows = torch.tensor([False, True])
+    energy = ResidualBasisEnergy(rows, weight=1.0)
+    a.xyz_b[0, 1] = 0.01
+    loss, parts = energy(a, None, None, 0)
+    assert float(loss) > 0 and parts["res_xyz"] > 0
+    a.xyz_b[0, 1] = 0.0
+    loss0, parts0 = energy(a, None, None, 0)
+    assert float(loss0) == 0.0 and parts0["res_xyz"] == 0.0
+    a.xyz_b[0, 0] = 0.5                       # 非残差行不应进入
+    loss1, _ = energy(a, None, None, 0)
+    assert float(loss1) == 0.0

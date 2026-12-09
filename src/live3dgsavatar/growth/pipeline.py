@@ -31,7 +31,8 @@ import torch
 
 from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
-from live3dgsavatar.growth.residual import head_residual_parents
+from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
+                                             head_residual_parents)
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)
 
@@ -238,8 +239,13 @@ def run(args, cfg) -> int:
                 opacity_factor=settings.head_residual.opacity_factor,
                 jitter=settings.head_residual.jitter,
                 mode="copy")
+            gain = float(settings.head_residual.basis_gain)
+            if gain != 1.0 and added:
+                with torch.no_grad():
+                    for name in ("xyz_b", "rotation_b", "color_b"):
+                        getattr(avatar, name).data[:, n_head:] *= gain
             print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
-                  f"头绑定残差 {added}）")
+                  f"头绑定残差 {added}，基增益 {gain:g}）")
     else:
         K_np = scene.K.detach().cpu().numpy().astype(np.float64)
         R_np = scene.R.detach().cpu().numpy().astype(np.float64)
@@ -381,6 +387,17 @@ def run(args, cfg) -> int:
                 rows=residual_rows)
             print(f"  几何正则: {geo_spec.describe()}（只作用于残差行）")
 
+    residual_energy = None
+    if residual and settings.head_residual.energy > 0:
+        residual_rows = torch.arange(
+            avatar.num_gaussians, device=device) >= n_head
+        residual_energy = ResidualBasisEnergy(
+            residual_rows, weight=settings.head_residual.energy,
+            start=settings.head_residual.energy_start)
+        print(f"  残差能量: 权重 {settings.head_residual.energy:g}，"
+              f"从第 {settings.head_residual.energy_start} 步开始")
+    regularizer = geo_reg if geo_reg is not None else residual_energy
+
     # ------------------------------------------------------------ 优化 --
     plan = ParameterPlan.rgba_avatar_defaults(
         scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
@@ -392,7 +409,7 @@ def run(args, cfg) -> int:
     objective.lpips = train.lpips_weight
     objective.lpips_from = train.lpips_from
     objective.alpha = float(cfg.get("train.pipeline.growth.alpha_weight", 0.1))
-    objective.geometry = 1.0 if geo_reg is not None else 0.0
+    objective.geometry = 1.0 if regularizer is not None else 0.0
     if region_masks is not None:
         objective.region_l1 = train.regions.loss
         objective.region_ssim = train.regions.ssim
@@ -411,7 +428,7 @@ def run(args, cfg) -> int:
                         nv_margin=train.nv_margin, nv_alpha_min=train.nv_alpha_min,
                         nv_alpha_max=train.nv_alpha_max,
                         nv_yaws=tuple(float(v) for v in train.nv_yaws),
-                        ownership=None, geometry=geo_reg)
+                        ownership=None, geometry=regularizer)
     forwards = ForwardBundle.from_setup(setup)
     if nv_on:
         print(f"  新视角 : 每 {train.nv_every} 步，yaw {list(train.nv_yaws)}，"

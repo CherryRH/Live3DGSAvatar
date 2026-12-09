@@ -37,6 +37,11 @@ class HeadResidualSettings:
     #: E6 残差行的尺度硬上限（毫米；0=不限）
     scale_cap_mm: float = 0.0
     normal_cap_mm: float = 0.0
+    #: E6 出生时继承父行基的比例（0=不继承，1=原样复制）
+    basis_gain: float = 1.0
+    #: E6 残差基能量权重与起始步
+    energy: float = 0.0
+    energy_start: int = 0
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,15 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         normal_cap_mm=float(getattr(args, "residual_normal_cap_mm", None)
                             if getattr(args, "residual_normal_cap_mm", None) is not None
                             else res_block.get("normal_cap_mm", 0.0)),
+        basis_gain=float(getattr(args, "residual_basis_gain", None)
+                         if getattr(args, "residual_basis_gain", None) is not None
+                         else res_block.get("basis_gain", 1.0)),
+        energy=float(getattr(args, "residual_energy", None)
+                     if getattr(args, "residual_energy", None) is not None
+                     else res_block.get("energy", 0.0)),
+        energy_start=int(getattr(args, "residual_energy_start", None)
+                         if getattr(args, "residual_energy_start", None) is not None
+                         else res_block.get("energy_start", 0)),
     )
     return GrowthSettings(
         train=train,

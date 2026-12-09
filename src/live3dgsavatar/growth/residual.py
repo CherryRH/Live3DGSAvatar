@@ -7,8 +7,9 @@ E6 不再追加 detached 自由行，而是在已有 head 层里选一批父行�
 from __future__ import annotations
 
 import numpy as np
+import torch
 
-__all__ = ["head_residual_parents"]
+__all__ = ["ResidualBasisEnergy", "head_residual_parents"]
 
 
 def head_residual_parents(
@@ -64,3 +65,51 @@ def head_residual_parents(
         rng = np.random.default_rng(int(seed))
         cand = np.sort(rng.choice(cand, size=int(max_rows), replace=False))
     return cand.astype(np.int64)
+
+
+class ResidualBasisEnergy:
+    """残差行的非刚体基能量（只作用在追加行）。
+
+    不惩罚 FLAME/TBN 的刚体运动，只惩罚 ``xyz_b/rotation_b/color_b`` 的
+    残差；按不透明度加权，让大而可见的行承担更多能量代价。
+
+    可直接作为 ``RenderSetup.geometry`` 的 callable 使用（签名与
+    ``GeometryRegularizer`` 一致）。
+    """
+
+    def __init__(self, rows: torch.Tensor, *, weight: float = 0.0,
+                 start: int = 0, rot_weight: float = 0.1,
+                 color_weight: float = 0.1) -> None:
+        self.rows = rows
+        self.weight = float(weight)
+        self.start = int(start)
+        self.rot_weight = float(rot_weight)
+        self.color_weight = float(color_weight)
+
+    def __call__(self, avatar, mesh, weight, iteration):
+        if self.weight <= 0 or int(iteration) < self.start:
+            return None
+        rows = self.rows.to(avatar.xyz_b.device).bool()
+        if int(rows.numel()) != int(avatar.num_gaussians):
+            raise ValueError(
+                f"rows 长度 {int(rows.numel())} 与高斯数 "
+                f"{int(avatar.num_gaussians)} 不一致")
+        op = torch.sigmoid(avatar.opacity[rows, 0].detach()).clamp_min(1e-6)
+        w = op / op.sum()
+        # 切空间残差 / 行切向尺度（无量纲）；大尺度行不会被同等放大。
+        scale_mm = torch.exp(avatar.scaling[rows].detach()).max(
+            dim=-1).values.clamp_min(1e-6) * 1000.0
+        xb = avatar.xyz_b[:, rows] * 1000.0
+        e_xyz = (xb.pow(2).sum(-1) / scale_mm.pow(2).unsqueeze(0)).mean(0)
+        rb = avatar.rotation_b[:, rows]
+        e_rot = rb.pow(2).sum(-1).mean(0)
+        cb = avatar.color_b[:, rows]
+        e_color = cb.pow(2).mean(-1).mean(-1).mean(0)
+        parts = {
+            "res_xyz": (e_xyz * w).sum(),
+            "res_rot": (e_rot * w).sum(),
+            "res_color": (e_color * w).sum(),
+        }
+        total = (parts["res_xyz"] + self.rot_weight * parts["res_rot"]
+                 + self.color_weight * parts["res_color"]) * self.weight
+        return total, {k: float(v.detach()) for k, v in parts.items()}

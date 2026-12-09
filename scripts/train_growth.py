@@ -78,6 +78,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="E6 残差行切向尺度硬上限（毫米，默认 0=不限）")
     g.add_argument("--residual-normal-cap-mm", type=float, default=None,
                    help="E6 残差行法向尺度硬上限（毫米，默认 0=不限）")
+    g.add_argument("--residual-basis-gain", type=float, default=None,
+                   help="E6 出生时继承父行基的比例（0=不继承，1=复制，默认 1）")
+    g.add_argument("--residual-energy", type=float, default=None,
+                   help="E6 残差基能量权重（0=关）")
+    g.add_argument("--residual-energy-start", type=int, default=None,
+                   help="E6 从第几步开始残差基能量")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

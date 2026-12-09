@@ -52,6 +52,8 @@ bash train_growth.sh --subject <对象> --init-work avatar
 - 新行只追加在末尾，不改变原行索引，不 prune 原行；
 - 父行选择为颈根带 + 后脑/发区（`neck_mm/top_quantile/back_quantile`）；
 - 新行共享冻结 MLP，先学颜色/不透明度/基；
+- `--residual-basis-gain` 控制出生时继承父行基的比例（0=切断父行残差）；
+- `--residual-energy/--residual-energy-start` 对残差基做不透明度加权能量；
 - 可选 `--geo-*` 复用 `GeometrySpec`，但 `rows` 只含残差行；
 - 可选 `--residual-scale-cap-mm/--residual-normal-cap-mm` 对残差行做硬尺度上限；
 - 可选 `--residual-novel-view` + `--nv-*` 开启相机绕转的 spill 观测。
