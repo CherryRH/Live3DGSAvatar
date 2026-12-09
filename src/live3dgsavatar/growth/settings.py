@@ -28,6 +28,7 @@ class HeadResidualSettings:
     neck_mm: float = 40.0
     top_quantile: float = 0.75
     back_quantile: float = 0.5
+    max_abs_x_mm: float = 0.0
     max_rows: int = 8000
     scale_factor: float = 0.5
     opacity_factor: float = 0.7
@@ -52,6 +53,10 @@ class HeadResidualSettings:
     outer_opacity: float = 0.7
     outer_jitter: float = 0.6
     outer_max_rows: int = 4000
+    #: E13：独立肩部组（不从父行 split；共享一个颈根刚体参考系）
+    shoulder: bool = False
+    shoulder_opacity: float = 0.7
+    shoulder_local: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +105,9 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         back_quantile=float(getattr(args, "residual_back_quantile", None)
                             if getattr(args, "residual_back_quantile", None) is not None
                             else res_block.get("back_quantile", 0.5)),
+        max_abs_x_mm=float(getattr(args, "residual_max_abs_x_mm", None)
+                           if getattr(args, "residual_max_abs_x_mm", None) is not None
+                           else res_block.get("max_abs_x_mm", 0.0)),
         max_rows=int(getattr(args, "residual_rows", None)
                      if getattr(args, "residual_rows", None) is not None
                      else res_block.get("max_rows", 8000)),
@@ -155,6 +163,13 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         outer_max_rows=int(getattr(args, "residual_outer_max_rows", None)
                            if getattr(args, "residual_outer_max_rows", None) is not None
                            else res_block.get("outer_max_rows", 4000)),
+        shoulder=bool(getattr(args, "residual_shoulder", False)
+                      or res_block.get("shoulder", False)),
+        shoulder_opacity=float(getattr(args, "residual_shoulder_opacity", None)
+                               if getattr(args, "residual_shoulder_opacity", None) is not None
+                               else res_block.get("shoulder_opacity", 0.7)),
+        shoulder_local=bool(getattr(args, "residual_shoulder_local", False)
+                            or res_block.get("shoulder_local", False)),
     )
     return GrowthSettings(
         train=train,

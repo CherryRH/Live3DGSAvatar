@@ -64,6 +64,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="头顶/发区按 world y 的分位阈值（默认 0.75）")
     g.add_argument("--residual-back-quantile", type=float, default=None,
                    help="头顶/发区只取 z 的后半分位（默认 0.5，去掉前脸）")
+    g.add_argument("--residual-max-abs-x-mm", type=float, default=None,
+                   help="颈根残差只取 |x| 不超过该值的父行（0=不限）")
     g.add_argument("--residual-rows", type=int, default=None,
                    help="最多追加多少头绑定残差行（默认 8000）")
     g.add_argument("--residual-scale", type=float, default=None,
@@ -102,6 +104,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="外侧子行沿父尺度的偏移（默认 0.6）")
     g.add_argument("--residual-outer-max-rows", type=int, default=None,
                    help="外侧追加行上限（默认 4000）")
+    g.add_argument("--residual-shoulder", action="store_true",
+                   help="E13：追加独立肩部组（共享颈根刚体参考系）")
+    g.add_argument("--residual-shoulder-opacity", type=float, default=None,
+                   help="独立肩部初始不透明度（默认 0.7）")
+    g.add_argument("--residual-shoulder-local", action="store_true",
+                   help="E13：放开肩部局部几何/基（默认冻结几何）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

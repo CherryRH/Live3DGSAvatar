@@ -33,6 +33,8 @@ from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
 from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
                                              head_residual_parents)
+from live3dgsavatar.growth.shoulder import (append_shoulder_rows,
+                                            choose_root_face, root_frame)
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)
 
@@ -212,6 +214,7 @@ def run(args, cfg) -> int:
     ring_idx = neck_ring(verts_mid, scene.faces.detach().cpu().numpy())
     born = None
     origin = None
+    shoulder_mask = None
     if residual:
         # E6：原头层完全冻结，只 append 头绑定的残差子行。
         with torch.no_grad():
@@ -225,6 +228,7 @@ def run(args, cfg) -> int:
             neck_mm=settings.head_residual.neck_mm,
             top_quantile=settings.head_residual.top_quantile,
             back_quantile=settings.head_residual.back_quantile,
+            max_abs_x_mm=settings.head_residual.max_abs_x_mm,
             max_rows=settings.head_residual.max_rows,
             seed=train.seed)
         print(f"  颈根环 : {len(ring_idx)} 顶点（参考帧 {ref}）")
@@ -272,6 +276,38 @@ def run(args, cfg) -> int:
                           f"{added_outer} 个子行（|x|≥{settings.head_residual.outer_min_x_mm:g} mm）")
                     print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                           f"残差 {avatar.num_gaussians - n_head}）")
+            if settings.head_residual.shoulder:
+                # E13：独立肩部组，不从父行 split，也不继承父行局部 TBN。
+                K_np = scene.K.detach().cpu().numpy().astype(np.float64)
+                R_np = scene.R.detach().cpu().numpy().astype(np.float64)
+                T_np = scene.T.detach().cpu().numpy().astype(np.float64)
+                surf = build_surface(
+                    verts_mid[ring_idx], K=K_np, R=R_np, T=T_np, mask=mask,
+                    image=image,
+                    step=settings.ring_step_mm / 1000.0,
+                    spacing=settings.ring_spacing_mm / 1000.0,
+                    margin=settings.ring_margin_mm / 1000.0,
+                    max_rings=settings.max_rings)
+                face_id, bary = choose_root_face(
+                    verts_mid, scene.faces.detach().cpu().numpy(), ring_idx)
+                anchor, root_R = root_frame(
+                    verts_mid, scene.faces.detach().cpu().numpy(),
+                    scene.uvs.detach().cpu().numpy(),
+                    scene.uv_faces.detach().cpu().numpy(), face_id, bary)
+                n_before_shoulder = int(avatar.num_gaussians)
+                append_shoulder_rows(
+                    avatar, surf, face_id=face_id, bary=bary,
+                    anchor=anchor, R=root_R,
+                    opacity=settings.head_residual.shoulder_opacity)
+                shoulder_mask = torch.zeros(avatar.num_gaussians,
+                                            dtype=torch.bool, device=device)
+                shoulder_mask[n_before_shoulder:] = True
+                print(f"  肩部   : {surf.rings} 环 × ~{surf.samples} = "
+                      f"{surf.count} 个独立行（共享颈根面 {face_id}，"
+                      f"高度 {surf.height_m * 100:.0f} cm）")
+                print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
+                      f"颈根/残差 {n_before_shoulder - n_head} + "
+                      f"独立肩部 {int(shoulder_mask.sum())}）")
     else:
         K_np = scene.K.detach().cpu().numpy().astype(np.float64)
         R_np = scene.R.detach().cpu().numpy().astype(np.float64)
@@ -339,6 +375,13 @@ def run(args, cfg) -> int:
     if not residual:
         pins.append(ParamSnapshot(avatar, avatar.detached_rows, COLUMN_PARAMS,
                                   axis=1))
+    if shoulder_mask is not None and not settings.head_residual.shoulder_local:
+        # E13a：肩部只学外观；位置/尺度/旋转与局部基先冻结。
+        pins.append(ParamSnapshot(avatar, shoulder_mask,
+                                  ("xyz", "scaling", "rotation")))
+        pins.append(ParamSnapshot(avatar, shoulder_mask,
+                                  ("xyz_b", "rotation_b"), axis=1))
+        print("  肩部   : 几何/局部基冻结（只训颜色/不透明度）")
     static_hook = chain(*pins)
     residual_scale_cap = None
     if residual and (settings.head_residual.scale_cap_mm > 0

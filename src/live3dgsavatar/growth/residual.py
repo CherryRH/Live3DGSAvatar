@@ -20,6 +20,7 @@ def head_residual_parents(
     neck_mm: float = 40.0,
     top_quantile: float = 0.75,
     back_quantile: float = 0.5,
+    max_abs_x_mm: float = 0.0,
     max_rows: int = 8000,
     seed: int = 0,
 ) -> np.ndarray:
@@ -61,6 +62,8 @@ def head_residual_parents(
     else:
         top = np.zeros_like(ok)
     cand = np.flatnonzero(neck | top)
+    if max_abs_x_mm > 0:
+        cand = cand[np.abs(v[cand, 0]) <= float(max_abs_x_mm) / 1000.0]
     if cand.size > int(max_rows):
         rng = np.random.default_rng(int(seed))
         cand = np.sort(rng.choice(cand, size=int(max_rows), replace=False))
