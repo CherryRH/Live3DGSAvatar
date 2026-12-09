@@ -1000,7 +1000,9 @@ def run(args, cfg) -> int:
             "background": args.background,
             "batch_size": args.batch_size,
             "video_fps": args.video_fps,
-            "lpips": not args.no_lpips,
+            "lpips": bool(not args.no_lpips and (
+                args.lpips_frames is None or int(args.lpips_frames) > 0)),
+            "lpips_frames": args.lpips_frames,
             "multi_model": bool(args._multi),
             "frontface": bool(args.frontface),
             "showcase": bool(args.showcase),
