@@ -33,7 +33,8 @@ from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
 from live3dgsavatar.growth.ring import build_surface, neck_ring
 from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
                                              head_residual_parents)
-from live3dgsavatar.growth.shoulder import append_shoulder_rows
+from live3dgsavatar.growth.shoulder import (append_image_rows,
+                                            append_shoulder_rows, image_seeds)
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)
 
@@ -298,9 +299,35 @@ def run(args, cfg) -> int:
                 print(f"  肩部   : {surf.rings} 环 × ~{surf.samples} = "
                       f"{surf.count} 个独立行（detached + 全局 T_root，"
                       f"颈根 {len(ring_idx)} 顶点，高度 {surf.height_m * 100:.0f} cm）")
+                if settings.head_residual.shoulder_adaptive:
+                    # E16：从参考帧躯干前景/轮廓采样，优先边缘，再网格补齐。
+                    K_np = scene.K.detach().cpu().numpy().astype(np.float64)
+                    R_np = scene.R.detach().cpu().numpy().astype(np.float64)
+                    T_np = scene.T.detach().cpu().numpy().astype(np.float64)
+                    c0 = verts_mid[ring_idx].mean(0)
+                    cam0 = c0 @ R_np.T + T_np
+                    uv0 = (K_np @ cam0)[:2] / max(float(cam0[2]), 1e-6)
+                    neck_row = int(round(float(uv0[1])))
+                    depth = float((np.asarray(surf.xyz) @ R_np.T + T_np)[:, 2].mean())
+                    seeds = image_seeds(
+                        mask, image, K_np, R_np, T_np, neck_row=neck_row,
+                        depth=depth, stride=settings.head_residual.shoulder_stride,
+                        max_rows=settings.head_residual.shoulder_max_rows)
+                    n_before_adapt = int(avatar.num_gaussians)
+                    append_image_rows(
+                        avatar, seeds, root_ids=ring_idx,
+                        root_rest=verts_mid[ring_idx],
+                        opacity=settings.head_residual.shoulder_opacity)
+                    n_adapt = int(avatar.num_gaussians) - n_before_adapt
+                    if n_adapt:
+                        shoulder_mask = torch.cat([
+                            shoulder_mask,
+                            torch.ones(n_adapt, dtype=torch.bool, device=device)])
+                    print(f"  自适应 : 躯干前景/边缘 + {n_adapt} 行"
+                          f"（neck_row={neck_row}, stride={settings.head_residual.shoulder_stride}）")
                 print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                       f"颈根/残差 {n_before_shoulder - n_head} + "
-                      f"独立肩部 {int(shoulder_mask.sum())}）")
+                      f"独立/自适应 {int(shoulder_mask.sum())}）")
     else:
         K_np = scene.K.detach().cpu().numpy().astype(np.float64)
         R_np = scene.R.detach().cpu().numpy().astype(np.float64)

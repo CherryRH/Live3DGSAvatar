@@ -57,6 +57,10 @@ class HeadResidualSettings:
     shoulder: bool = False
     shoulder_opacity: float = 0.7
     shoulder_local: bool = False
+    #: E16：从参考帧躯干前景/轮廓自适应补种子（独立 root-follow 小行）
+    shoulder_adaptive: bool = False
+    shoulder_stride: int = 6
+    shoulder_max_rows: int = 6000
 
 
 @dataclass(frozen=True)
@@ -170,6 +174,14 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                                else res_block.get("shoulder_opacity", 0.7)),
         shoulder_local=bool(getattr(args, "residual_shoulder_local", False)
                             or res_block.get("shoulder_local", False)),
+        shoulder_adaptive=bool(getattr(args, "residual_shoulder_adaptive", False)
+                               or res_block.get("shoulder_adaptive", False)),
+        shoulder_stride=int(getattr(args, "residual_shoulder_stride", None)
+                            if getattr(args, "residual_shoulder_stride", None) is not None
+                            else res_block.get("shoulder_stride", 6)),
+        shoulder_max_rows=int(getattr(args, "residual_shoulder_max_rows", None)
+                              if getattr(args, "residual_shoulder_max_rows", None) is not None
+                              else res_block.get("shoulder_max_rows", 6000)),
     )
     return GrowthSettings(
         train=train,

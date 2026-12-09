@@ -110,6 +110,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="独立肩部初始不透明度（默认 0.7）")
     g.add_argument("--residual-shoulder-local", action="store_true",
                    help="E13：放开肩部局部几何/基（默认冻结几何）")
+    g.add_argument("--residual-shoulder-adaptive", action="store_true",
+                   help="E16：从参考帧躯干前景/轮廓自适应补独立种子")
+    g.add_argument("--residual-shoulder-stride", type=int, default=None,
+                   help="自适应种子的网格步长（像素，默认 6）")
+    g.add_argument("--residual-shoulder-max-rows", type=int, default=None,
+                   help="自适应种子上限（默认 6000）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

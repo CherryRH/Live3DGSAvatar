@@ -15,7 +15,8 @@ from live3dgsavatar.core.deform.bind import (matrix_to_quaternion,
                                              quaternion_multiply)
 from live3dgsavatar.core.deform.tbn import compute_face_tbn
 
-__all__ = ["choose_root_face", "root_frame", "append_shoulder_rows"]
+__all__ = ["choose_root_face", "root_frame", "append_shoulder_rows",
+           "image_seeds", "append_image_rows"]
 
 
 def choose_root_face(verts: np.ndarray, faces: np.ndarray,
@@ -50,6 +51,67 @@ def root_frame(verts: np.ndarray, faces: np.ndarray, uvs: np.ndarray,
     anchor = (v[f[face_id]] * np.asarray(bary, dtype=np.float64)[:, None]).sum(0)
     return anchor, R.cpu().numpy()
 
+
+def image_seeds(mask: np.ndarray, image: np.ndarray, K: np.ndarray,
+                R: np.ndarray, T: np.ndarray, *, neck_row: int,
+                depth: float, stride: int = 6, max_rows: int = 6000,
+                edge: bool = True) -> dict:
+    """从参考帧躯干前景采样独立种子（优先轮廓边缘，再网格补齐）。"""
+    m = np.asarray(mask, dtype=bool).copy()
+    m[:max(0, int(neck_row))] = False
+    h, w = m.shape
+    ys, xs = [], []
+    if edge:
+        er = m.copy()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            er &= np.roll(m, (dy, dx), axis=(0, 1))
+        ey, ex = np.nonzero(m & ~er)
+        ys.extend(ey.tolist()); xs.extend(ex.tolist())
+    step = max(1, int(stride))
+    gy, gx = np.meshgrid(np.arange(0, h, step), np.arange(0, w, step),
+                         indexing="ij")
+    gm = m[gy, gx]
+    ys.extend(gy[gm].tolist()); xs.extend(gx[gm].tolist())
+    if not ys:
+        return {"xyz": np.zeros((0, 3), np.float32),
+                "color": np.zeros((0, 3), np.float32),
+                "scaling": np.zeros((0, 3), np.float32),
+                "rotation": np.zeros((0, 4), np.float32), "count": 0}
+    uv = np.stack([np.asarray(xs, np.float64), np.asarray(ys, np.float64)], 1)
+    # 边缘点优先；去重；截断
+    _, keep = np.unique(np.round(uv).astype(np.int64), axis=0, return_index=True)
+    keep = np.sort(keep)[:max(1, int(max_rows))]
+    uv = uv[keep]
+    z = float(depth)
+    fx, fy = float(K[0, 0]), float(K[1, 1]); cx, cy = float(K[0, 2]), float(K[1, 2])
+    cam = np.stack([(uv[:, 0] - cx) / fx * z,
+                    (uv[:, 1] - cy) / fy * z, np.full(len(uv), z)], 1)
+    xyz = (cam - T) @ R
+    col = image[uv[:, 1].astype(int), uv[:, 0].astype(int)][:, :3]
+    n = len(uv)
+    return {"xyz": xyz.astype(np.float32),
+            "color": np.asarray(col, np.float32),
+            "scaling": np.tile(np.array([0.0025, 0.0025, 0.0003], np.float32), (n, 1)),
+            "rotation": np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float32), (n, 1)),
+            "count": n}
+
+
+def append_image_rows(avatar, seeds: dict, *, root_ids, root_rest,
+                      opacity: float) -> int:
+    n0 = int(avatar.num_gaussians)
+    if int(seeds.get("count", 0)) == 0:
+        return n0
+    world = torch.from_numpy(np.asarray(seeds["xyz"], dtype=np.float32))
+    color = rgb2sh0(torch.from_numpy(np.asarray(seeds["color"], dtype=np.float32))).unsqueeze(1)
+    scaling = torch.from_numpy(np.asarray(seeds["scaling"], dtype=np.float32))
+    rot = torch.from_numpy(np.asarray(seeds["rotation"], dtype=np.float32))
+    op = torch.full((int(world.shape[0]), 1), inverse_sigmoid(float(opacity)))
+    avatar.append_free(world, color, scaling, rot, op)
+    rows = torch.zeros(avatar.num_gaussians, dtype=torch.bool); rows[n0:] = True
+    avatar.set_root_follow(rows, world, rot,
+                           torch.from_numpy(np.asarray(root_ids, dtype=np.int64)),
+                           torch.from_numpy(np.asarray(root_rest, dtype=np.float32)))
+    return n0
 
 def append_shoulder_rows(avatar, surface, *, root_ids, root_rest,
                          opacity: float) -> int:

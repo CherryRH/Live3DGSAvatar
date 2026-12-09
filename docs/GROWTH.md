@@ -62,6 +62,8 @@ bash train_growth.sh --subject <对象> --init-work avatar
   FLAME 面，也不继承父行局部 TBN/残差基；位置/尺度/颜色独立出生；
   `--residual-max-abs-x-mm` 可把颈根残差限制在内侧，避免与肩部组重叠。
   `T_root` 元数据写在 `model.ply.follow.npz` sidecar，随 promote 复制。
+- E16 可选 `--residual-shoulder-adaptive`：从参考帧躯干前景/轮廓补独立
+  root-follow 种子（边缘优先 + 网格补齐，`--residual-shoulder-stride` 控制密度）。
 
 这一模式没有 body rig，仍然只做头绑定；它是 2D 优先的折中，不解决
 肩部应当跟随身体运动的问题。参数见 `configs/train_growth.yaml` 的
