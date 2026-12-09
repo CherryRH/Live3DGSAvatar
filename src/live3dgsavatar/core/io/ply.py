@@ -145,7 +145,12 @@ def save_ply(avatar: GaussianAvatar, path: str | Path) -> None:
         state = avatar.torso_mlp.state_dict()
         # hidden 由第一层 out_features 反推，避免额外配置
         payload = {"hidden": np.array([int(state["0.weight"].shape[0])]),
-                   "pose": np.array([int(bool(avatar.torso_pose))])}
+                   "pose": np.array([int(bool(avatar.torso_pose))]),
+                   "mode": np.array([{"full": 2, "pose": 1, "blend": 0}[
+                       avatar.torso_input_mode]]),
+                   "depth": np.array([int(avatar.torso_depth)]),
+                   "rot_basis": np.array([int(bool(avatar.torso_rotation_basis))]),
+                   "color_basis": np.array([int(bool(avatar.torso_color_basis))])}
         for i, (k, v) in enumerate(state.items()):
             payload[f"p{i}"] = v.detach().cpu().numpy()
         np.savez(path.with_suffix(path.suffix + ".torso.npz"), **payload)
@@ -329,7 +334,16 @@ def load_ply(
         with np.load(torso_side) as z:
             hidden = int(np.asarray(z["hidden"]).reshape(-1)[0])
             pose = bool(np.asarray(z["pose"]).reshape(-1)[0]) if "pose" in z else False
-            avatar.enable_torso_mlp(hidden, pose=pose)
+            mode = ("full" if pose else "blend")
+            if "mode" in z:
+                mode = {2: "full", 1: "pose", 0: "blend"}[
+                    int(np.asarray(z["mode"]).reshape(-1)[0])]
+            depth = int(np.asarray(z["depth"]).reshape(-1)[0]) if "depth" in z else 1
+            rot_basis = bool(np.asarray(z["rot_basis"]).reshape(-1)[0]) if "rot_basis" in z else False
+            color_basis = bool(np.asarray(z["color_basis"]).reshape(-1)[0]) if "color_basis" in z else False
+            avatar.enable_torso_mlp(hidden, input_mode=mode, depth=depth,
+                                    rotation_basis=rot_basis,
+                                    color_basis=color_basis)
             state = avatar.torso_mlp.state_dict()
             for i, key in enumerate(state):
                 state[key] = torch.from_numpy(

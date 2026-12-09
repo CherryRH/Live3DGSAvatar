@@ -328,11 +328,18 @@ def run(args, cfg) -> int:
                     print(f"  自适应 : 躯干前景/边缘 + {n_adapt} 行"
                           f"（neck_row={neck_row}, stride={settings.head_residual.shoulder_stride}）")
                 if settings.head_residual.torso_mlp:
+                    mode = settings.head_residual.torso_input
+                    if settings.head_residual.torso_pose:
+                        mode = "full"
                     avatar.enable_torso_mlp(
                         settings.head_residual.torso_hidden,
-                        pose=settings.head_residual.torso_pose)
-                    print(f"  torsoMLP: D{'+pose9' if settings.head_residual.torso_pose else ''}"
-                          f"→{settings.head_residual.torso_hidden}→K"
+                        input_mode=mode,
+                        depth=settings.head_residual.torso_depth,
+                        rotation_basis=settings.head_residual.torso_rotation_basis,
+                        color_basis=settings.head_residual.torso_color_basis)
+                    print(f"  torsoMLP: {mode} → "
+                          f"{settings.head_residual.torso_hidden}×"
+                          f"{settings.head_residual.torso_depth} → K"
                           f"（独立于冻结 head MLP）")
                 print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                       f"颈根/残差 {n_before_shoulder - n_head} + "
@@ -406,8 +413,9 @@ def run(args, cfg) -> int:
                                   axis=1))
     if shoulder_mask is not None and not settings.head_residual.shoulder_local:
         # E13a：肩部只学外观；位置/尺度/旋转与局部基先冻结。
-        pins.append(ParamSnapshot(avatar, shoulder_mask,
-                                  ("xyz", "scaling", "rotation")))
+        freeze_geo = (("xyz", "rotation") if settings.head_residual.torso_scale
+                      else ("xyz", "scaling", "rotation"))
+        pins.append(ParamSnapshot(avatar, shoulder_mask, freeze_geo))
         if avatar.torso_mlp is None:
             pins.append(ParamSnapshot(avatar, shoulder_mask,
                                       ("xyz_b", "rotation_b"), axis=1))

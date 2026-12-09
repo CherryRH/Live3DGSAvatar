@@ -63,6 +63,7 @@
 | E17 无 neck | `--residual-rows 0` 只保留 root-follow 静态组；训练 9,316 / 16,502 行两个容量 | 9,316 行：21.20 / torso 18.49 / LPIPS 0.104 / haze 0.026，覆盖 0.997、hole 0.003，3D 稳定、无大洞；16,502 行仅 +0.07 dB，说明瓶颈不是裸行数，而是固定深度/固定几何的种子放置与表达 |
 | E18 torso MLP | 无 neck + 9,316 静态 root 种子 + 独立 `D→32→K` torso MLP + 可训 torso 基；root 做基础跟随，MLP 只在 root-local 做低频局部变形；head 完全冻结 | 同样的 9,316 种子：no-neck 静态 21.20/18.49/LPIPS 0.104 → 22.52/20.00/LPIPS 0.079；haze 0.027；接近 E16（22.63/20.14），LPIPS 更好，3D 更稳。head 31.80，主要差在无 neck 接缝 |
 | E19 torso pose | torso MLP 输入从 `D` 扩到 `D+9`（6D root rotation + translation），其余同 E18 | 22.64 / torso 20.07 / SSIM 0.740 / LPIPS 0.076 / haze 0.027；比 E18 小幅提升，说明 root pose 是独立有效条件，表情 blend 权重不是唯一信号 |
+| E20–E25 输入/基消融 | 129 维含 `[100:106]` 头姿、`[126:129]` 平移；对比 pose 9D / full / blend；再逐一放开 scaling / rotation_b / color_b | **pose-only 9D + 64×2 最好**：22.99 / torso 20.50 / SSIM 0.746；scale LPIPS 0.066、rotation_b SSIM 0.748、color_b 无收益。说明表情维是干扰，头姿已足够；下一步组合 scale+rotation_b |
 | 模型家族 | `rgb/base/avatar` 是纯头；`unified` 是头 + 静态躯干；`growth` 是头 + 自由肩壳 | 避免“纯头模型偷偷带躯干”或“统一模型退化成纯头” |
 | 头层来源 | `unified` 与 `growth` 默认用 `avatar`；`base` 只作为基准与修复图来源 | `avatar` 是 surface 内质量更高的头，且带大角度修复 |
 | `train_avatar.sh --repair-work` | 只表示修复图来源，不是初始化权重 | 初始化仍从 UV 开始 |

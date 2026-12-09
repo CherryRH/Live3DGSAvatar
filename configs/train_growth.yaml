@@ -48,6 +48,11 @@ growth:
     torso_hidden: 32
     torso_lr: 0.001
     torso_pose: false
+    torso_input: full
+    torso_depth: 1
+    torso_scale: false
+    torso_rotation_basis: false
+    torso_color_basis: false
 
 # E6 通用几何正则（只作用于追加的残差行；默认全关）
 # 这些键复用 train.pipeline.geometry 的 GeometrySpec。

@@ -66,6 +66,11 @@ class HeadResidualSettings:
     torso_hidden: int = 32
     torso_lr: float = 1e-3
     torso_pose: bool = False
+    torso_input: str = "full"   # full | pose | blend
+    torso_depth: int = 1
+    torso_scale: bool = False
+    torso_rotation_basis: bool = False
+    torso_color_basis: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,6 +202,18 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                        else res_block.get("torso_lr", 1e-3)),
         torso_pose=bool(getattr(args, "residual_torso_pose", False)
                         or res_block.get("torso_pose", False)),
+        torso_input=str(getattr(args, "residual_torso_input", None)
+                        if getattr(args, "residual_torso_input", None) is not None
+                        else res_block.get("torso_input", "full")),
+        torso_depth=int(getattr(args, "residual_torso_depth", None)
+                        if getattr(args, "residual_torso_depth", None) is not None
+                        else res_block.get("torso_depth", 1)),
+        torso_scale=bool(getattr(args, "residual_torso_scale", False)
+                         or res_block.get("torso_scale", False)),
+        torso_rotation_basis=bool(getattr(args, "residual_torso_rotation_basis", False)
+                                  or res_block.get("torso_rotation_basis", False)),
+        torso_color_basis=bool(getattr(args, "residual_torso_color_basis", False)
+                               or res_block.get("torso_color_basis", False)),
     )
     return GrowthSettings(
         train=train,

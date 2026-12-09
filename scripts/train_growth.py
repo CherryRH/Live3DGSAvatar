@@ -123,7 +123,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g.add_argument("--residual-torso-lr", type=float, default=None,
                    help="torso MLP 学习率（默认 1e-3）")
     g.add_argument("--residual-torso-pose", action="store_true",
-                   help="torso MLP 额外吃 root rotation/translation（9 维）")
+                   help="torso MLP 额外吃 root rotation/translation（等价 input=full）")
+    g.add_argument("--residual-torso-input", choices=("full", "pose", "blend"),
+                   default=None, help="torso MLP 输入：full=D+9 / pose=9 / blend=D")
+    g.add_argument("--residual-torso-depth", type=int, default=None,
+                   help="torso MLP 隐藏层数（默认 1）")
+    g.add_argument("--residual-torso-scale", action="store_true",
+                   help="放开 torso 行 scaling（逐行静态尺度）")
+    g.add_argument("--residual-torso-rotation-basis", action="store_true",
+                   help="启用 torso rotation_b 基（MLP 输出旋转残差）")
+    g.add_argument("--residual-torso-color-basis", action="store_true",
+                   help="启用 torso color_b 基（MLP 输出颜色残差）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")
