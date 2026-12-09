@@ -53,6 +53,10 @@ growth:
     torso_scale: false
     torso_rotation_basis: false
     torso_color_basis: false
+    shoulder_densify: false
+    shoulder_densify_count: 2000
+    shoulder_gravity: 0.0
+    shoulder_gravity_iters: 2
 
 # E6 通用几何正则（只作用于追加的残差行；默认全关）
 # 这些键复用 train.pipeline.geometry 的 GeometrySpec。

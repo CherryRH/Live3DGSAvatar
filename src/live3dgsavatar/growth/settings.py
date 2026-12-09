@@ -71,6 +71,11 @@ class HeadResidualSettings:
     torso_scale: bool = False
     torso_rotation_basis: bool = False
     torso_color_basis: bool = False
+    #: E26：出生时对 root 组边缘行做局部 densify + 局部引力平滑
+    shoulder_densify: bool = False
+    shoulder_densify_count: int = 2000
+    shoulder_gravity: float = 0.0
+    shoulder_gravity_iters: int = 2
 
 
 @dataclass(frozen=True)
@@ -214,6 +219,17 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
                                   or res_block.get("torso_rotation_basis", False)),
         torso_color_basis=bool(getattr(args, "residual_torso_color_basis", False)
                                or res_block.get("torso_color_basis", False)),
+        shoulder_densify=bool(getattr(args, "residual_shoulder_densify", False)
+                              or res_block.get("shoulder_densify", False)),
+        shoulder_densify_count=int(getattr(args, "residual_shoulder_densify_count", None)
+                                   if getattr(args, "residual_shoulder_densify_count", None) is not None
+                                   else res_block.get("shoulder_densify_count", 2000)),
+        shoulder_gravity=float(getattr(args, "residual_shoulder_gravity", None)
+                               if getattr(args, "residual_shoulder_gravity", None) is not None
+                               else res_block.get("shoulder_gravity", 0.0)),
+        shoulder_gravity_iters=int(getattr(args, "residual_shoulder_gravity_iters", None)
+                                   if getattr(args, "residual_shoulder_gravity_iters", None) is not None
+                                   else res_block.get("shoulder_gravity_iters", 2)),
     )
     return GrowthSettings(
         train=train,

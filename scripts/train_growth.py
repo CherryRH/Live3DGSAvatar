@@ -134,6 +134,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="启用 torso rotation_b 基（MLP 输出旋转残差）")
     g.add_argument("--residual-torso-color-basis", action="store_true",
                    help="启用 torso color_b 基（MLP 输出颜色残差）")
+    g.add_argument("--residual-shoulder-densify", action="store_true",
+                   help="E26：出生时对 root 组边缘行做局部 densify")
+    g.add_argument("--residual-shoulder-densify-count", type=int, default=None,
+                   help="边缘 densify 行数上限（默认 2000）")
+    g.add_argument("--residual-shoulder-gravity", type=float, default=None,
+                   help="root 组局部引力平滑强度（默认 0）")
+    g.add_argument("--residual-shoulder-gravity-iters", type=int, default=None,
+                   help="局部引力迭代次数（默认 2）")
     # 通用几何正则覆盖（只作用于 E6 的残差行；参数源仍是 configs/）
     g.add_argument("--geo-scale-soft", type=float, default=None,
                    help="E6：切向尺度过大的软惩罚权重（0=关）")

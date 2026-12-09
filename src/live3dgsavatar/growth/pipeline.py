@@ -327,6 +327,59 @@ def run(args, cfg) -> int:
                             torch.ones(n_adapt, dtype=torch.bool, device=device)])
                     print(f"  自适应 : 躯干前景/边缘 + {n_adapt} 行"
                           f"（neck_row={neck_row}, stride={settings.head_residual.shoulder_stride}）")
+                if settings.head_residual.shoulder_densify:
+                    # 只对 root 组靠近 GT 轮廓的行做局部增密；不改 head/neck。
+                    follow_np = avatar.follow_root.detach().cpu().numpy()
+                    f_idx = np.flatnonzero(follow_np)
+                    rest = avatar.follow_rest_xyz.detach().cpu().numpy()[f_idx]
+                    K_np = scene.K.detach().cpu().numpy().astype(np.float64)
+                    R_np = scene.R.detach().cpu().numpy().astype(np.float64)
+                    T_np = scene.T.detach().cpu().numpy().astype(np.float64)
+                    cam = rest @ R_np.T + T_np
+                    uv = (cam @ K_np.T)[:, :2] / np.clip(cam[:, 2:3], 1e-6, None)
+                    u = np.clip(np.round(uv[:, 0]).astype(int), 0, mask.shape[1] - 1)
+                    v = np.clip(np.round(uv[:, 1]).astype(int), 0, mask.shape[0] - 1)
+                    m = mask.astype(bool)
+                    er = m.copy()
+                    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        er &= np.roll(m, (dy, dx), axis=(0, 1))
+                    edge = m & ~er
+                    band = edge.copy()
+                    for _ in range(2):
+                        nb = band.copy()
+                        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            nb |= np.roll(band, (dy, dx), axis=(0, 1))
+                        band = nb
+                    sel = np.flatnonzero(band[v, u])
+                    if sel.size == 0:
+                        sel = np.arange(f_idx.size)
+                    if sel.size > int(settings.head_residual.shoulder_densify_count):
+                        sel = sel[:int(settings.head_residual.shoulder_densify_count)]
+                    idx = torch.from_numpy(f_idx[sel]).to(device)
+                    n_before_dense = int(avatar.num_gaussians)
+                    added = avatar.split_unified(
+                        idx, scale_factor=0.5, opacity_factor=0.8,
+                        jitter=0.6, mode="copy")
+                    if added:
+                        shoulder_mask = torch.cat([
+                            shoulder_mask,
+                            torch.ones(added, dtype=torch.bool, device=device)])
+                    print(f"  局部增密: 边缘 {sel.size} 行 → +{added}（root 组）")
+                if settings.head_residual.shoulder_gravity > 0:
+                    # 局部“引力”：只对 root 组做 kNN 邻域均值的小步吸引。
+                    fol = avatar.follow_root
+                    rest = avatar.follow_rest_xyz[fol]
+                    if int(rest.shape[0]) > 8:
+                        k = min(6, int(rest.shape[0]) - 1)
+                        for _ in range(max(1, settings.head_residual.shoulder_gravity_iters)):
+                            d = torch.cdist(rest, rest)
+                            d.fill_diagonal_(float("inf"))
+                            nn = d.topk(k, largest=False).indices
+                            mean = rest[nn].mean(dim=1)
+                            rest = rest + float(settings.head_residual.shoulder_gravity) * (mean - rest)
+                        avatar.follow_rest_xyz[fol] = rest
+                        print(f"  局部引力: {int(rest.shape[0])} 行，k={k}，"
+                              f"strength={settings.head_residual.shoulder_gravity:g}")
                 if settings.head_residual.torso_mlp:
                     mode = settings.head_residual.torso_input
                     if settings.head_residual.torso_pose:

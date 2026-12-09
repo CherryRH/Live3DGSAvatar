@@ -542,6 +542,15 @@ class GaussianAvatar(nn.Module):
                                    self.follow_rest_xyz[idx])
         self.follow_rest_rotation = cat(self.follow_rest_rotation,
                                         self.follow_rest_rotation[idx])
+        # root-follow 行分裂后，子行的 rest 必须用**新位置**，否则会与父行
+        # 完全重合（rest 是 root 组的真实世界位置，不是切空间 offset）。
+        n_new = int(idx.numel())
+        if n_new > 0:
+            fol = self.follow_root[-n_new:]
+            if bool(fol.any()):
+                rest_new = self.follow_rest_xyz[-n_new:].clone()
+                rest_new[fol] = new_xyz[fol]
+                self.follow_rest_xyz[-n_new:] = rest_new
         self.num_gaussians = total
         self._binder_cache = None
         return int(idx.numel())
