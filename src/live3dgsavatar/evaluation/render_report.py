@@ -34,11 +34,15 @@ def clean_previous_outputs(out_root: Path, share_dir: Path | None) -> int:
             path.unlink()
             removed += 1
     for pattern in ("report.json", "compare.mp4", "compare.webp",
-                    "showcase.mp4", "showcase.webp", "showcase.png"):
+                    "showcase.mp4", "showcase.webp", "showcase.png",
+                    "showcase_head_turn.png"):
         path = Path(out_root) / pattern
         if path.is_file():
             path.unlink()
             removed += 1
+    for path in Path(out_root).glob("showcase_head_turn_*.png"):
+        path.unlink()
+        removed += 1
     return removed
 
 
@@ -486,13 +490,17 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     if args.profile:
         perf["stages_ms"] = {k: float(np.mean(v)) for k, v in stages.items() if v}
     showcase = None
+    showcase_head = None
     if args.showcase:
         base = (int(args.showcase_frame) if args.showcase_frame is not None
                 else _frontal_frame(scene, frames))
         args._showcase_frame_used = base
         showcase = render_showcase(args, scene, avatar, rasterizer, bg, base,
-                                   draw_angle=draw_angle)
-    return images, perf, showcase
+                                   draw_angle=draw_angle, turn_mode="camera")
+        showcase_head = render_showcase(
+            args, scene, avatar, rasterizer, bg, base,
+            draw_angle=draw_angle, turn_mode="head")
+    return images, perf, showcase, showcase_head
 
 
 def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
@@ -523,15 +531,17 @@ def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
 
 def render_showcase(args, scene, avatar, rasterizer, bg,
                     frame_idx: int, *, draw_angle: bool = True,
-                    ) -> np.ndarray:
+                    turn_mode: str = "camera") -> np.ndarray:
     """固定 10 个视角的 2x5 展示拼图（GT + 9 个 yaw）。
 
     第一排：GT、-15、-30、-45、-60
     第二排：0、+15、+30、+45、+60（上下按绝对值对齐）
     只渲染 9 张，不生成视频。
 
-    旧版参数用于
-    GT 头区 mask，必须与模型的 sidecar 一致。
+    `turn_mode="camera"` 是相机角度；`"head"` 是同一组 yaw 的**转头**，
+    使用 `PoseDriver.turn(neck_skin=False)` 修改 blend 的 `[100:106]` rot6d，
+    与 GT 驱动语义一致，不使用颈部 LBS。
+    旧版参数用于 GT 头区 mask，必须与模型的 sidecar 一致。
     """
     import torch
     from PIL import Image, ImageDraw
@@ -560,31 +570,29 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     # 用 --head-turn：骨骼 neck LBS，躯干保持不动。
     from live3dgsavatar.tracking import view_turn
 
-    head_turn = bool(getattr(args, "head_turn", False))
+    head_turn = (turn_mode == "head")
     body = view_turn.is_body_rotation(scene) and not head_turn
     driver = None
     data_dir = getattr(args, "data", None)
     if data_dir is not None and (head_turn or not body):
         from live3dgsavatar.tracking.pose_drive import PoseDriver
         try:
-            driver = PoseDriver(Path(data_dir), neck_skin=head_turn)
+            # head showcase 必须用 blend 的 rot6d/整头转；不用 neck LBS。
+            driver = PoseDriver(Path(data_dir), neck_skin=False)
         except Exception:
             driver = None
 
-    # 相机绕转：第一排 GT/15/30/45/60，第二排 0/-15/-30/-45/-60。
-    # 头转（--head-turn）：0/30/60/90，躯干静止。
-    yaws = ((0.0, 30.0, 60.0, 90.0) if head_turn
-            else (15.0, 30.0, 45.0, 60.0, 0.0, -15.0, -30.0, -45.0, -60.0))
+    # 相机/转头两张图使用**同一组 yaw 值**，只改运动来源。
+    yaws = (15.0, 30.0, 45.0, 60.0, 0.0, -15.0, -30.0, -45.0, -60.0)
     images = []
     for yaw in yaws:
         draw_gs = gs
         mesh_use = mesh
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
-            # 头转只返回 FLAME 顶点；复合拓扑要把（蒙皮后的）躯干接回去。
-            mesh_full = scene.append_static(
-                turned.mesh.unsqueeze(0).cuda(), index=frame_idx)
-            mesh_t = _mesh_from_head(scene, mesh_full, index=frame_idx)
+            # 头转只返回 FLAME 顶点；_mesh_from_head 内部补一次静态躯干。
+            mesh_t = _mesh_from_head(
+                scene, turned.mesh.unsqueeze(0).cuda(), index=frame_idx)
             mesh_use = mesh_t
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())
@@ -603,7 +611,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
                          width=scene.width, height=scene.height).to("cuda")
         if getattr(args, "frontface", False):
             from live3dgsavatar.core.render.frontface import frontface_gaussians
-            draw_gs = frontface_gaussians(draw_gs, cam, mesh,
+            draw_gs = frontface_gaussians(draw_gs, cam, mesh_use,
                                           avatar.binding_face_id)
         out = render_gaussians(draw_gs, rasterizer, cam, bg)
         arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte()
@@ -616,8 +624,9 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         gt_img = gt_rgb.astype(np.uint8)
     else:
         gt_img = np.zeros((scene.height, scene.width, 3), np.uint8)
+    prefix = "head yaw" if head_turn else "camera yaw"
     tiles = [(f"GT {frame_idx:05d}", gt_img)] + [
-        (f"yaw {yaw:+.0f}", img) for yaw, img in zip(yaws, images)]
+        (f"{prefix} {yaw:+.0f}", img) for yaw, img in zip(yaws, images)]
 
     # 相机绕转：5x2 拼图；头转（--head-turn）：GT + 0/30/60/90 一行。
     cols = 5 if len(tiles) == 10 else len(tiles)
@@ -891,7 +900,7 @@ def run(args, cfg) -> int:
             cfg.set("work_name", name)
             scene_model = load_scene(cfg, frames=-1, data_dir=args.data,
                                      static_mesh=static_path)
-        model_images, model_perf, model_showcase = render_core(
+        model_images, model_perf, model_showcase, model_showcase_head = render_core(
             args, scene_model, indices, out_root, model_share,
             ply=args.plies[k], draw_angle=draw_angle)
         if scene_model is not scene:
@@ -904,6 +913,7 @@ def run(args, cfg) -> int:
             "images": model_images,
             "perf": model_perf,
             "showcase": model_showcase,
+            "showcase_head": model_showcase_head,
         })
         gc.collect()
         if torch.cuda.is_available():
@@ -984,6 +994,7 @@ def run(args, cfg) -> int:
             "multi_model": bool(args._multi),
             "frontface": bool(args.frontface),
             "showcase": bool(args.showcase),
+            "showcase_head": bool(args.showcase),
             "showcase_frame": getattr(args, "_showcase_frame_used", None),
             "showcase_frames": args.showcase_frames,
             "showcase_fps": args.showcase_fps,
@@ -1081,11 +1092,14 @@ def run(args, cfg) -> int:
             print(f"\n  对比视频：{video_path}（{len(frames_out)} 帧，"
                   f"{args.video_fps:.0f} FPS；主模型均值 {perf['fps']:.0f} FPS）")
 
+    from PIL import Image
     showcase_path = None
+    showcase_head_path = None
     showcase_grids = [(m["work_name"], m["showcase"]) for m in models
                       if m.get("showcase") is not None]
+    head_grids = [(m["work_name"], m["showcase_head"]) for m in models
+                  if m.get("showcase_head") is not None]
     if showcase_grids:
-        from PIL import Image
         paths = []
         if args._multi:
             for name, grid in showcase_grids:
@@ -1096,7 +1110,19 @@ def run(args, cfg) -> int:
         else:
             showcase_path = out_root / "showcase.png"
             Image.fromarray(showcase_grids[0][1]).save(showcase_path)
-        print(f"  展示拼图：{showcase_path}（2x5；GT/-15/-30/-45/-60 + 0/+15/+30/+45/+60）")
+        print(f"  展示拼图（相机角度）：{showcase_path}")
+    if head_grids:
+        paths = []
+        if args._multi:
+            for name, grid in head_grids:
+                path = out_root / f"showcase_head_turn_{name}.png"
+                Image.fromarray(grid).save(path)
+                paths.append(path)
+            showcase_head_path = paths[0]
+        else:
+            showcase_head_path = out_root / "showcase_head_turn.png"
+            Image.fromarray(head_grids[0][1]).save(showcase_head_path)
+        print(f"  展示拼图（转头角度）：{showcase_head_path}")
 
     report_path = out_root / "report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False),
@@ -1108,7 +1134,9 @@ def run(args, cfg) -> int:
     if video_path is not None:
         print(f"    {video_path.name}  对比视频（原图 | 渲染，带逐帧指标）")
     if showcase_path is not None:
-        print(f"    {showcase_path.name}  大角度展示拼图")
+        print(f"    {showcase_path.name}  相机角度展示拼图")
+    if showcase_head_path is not None:
+        print(f"    {showcase_head_path.name}  转头角度展示拼图")
     if share_dir is not None:
         count = n * len(models)
         extra = "，按版本分子目录" if args._multi else ""

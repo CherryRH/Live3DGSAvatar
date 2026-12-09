@@ -29,8 +29,15 @@
 
 ## 3. 大角度
 
-`render_test.py` 的 showcase 默认 ±15/±30/±45/±60；纯头模型是头转，复合拓扑/
-自由躯干是整体旋转（见 `tracking/view_turn.py`）。
+`render_test.py` 默认输出两张 showcase：
+
+- `showcase.png`：**camera yaw**，相机绕模型转（整体旋转；见 `tracking/view_turn.py`）；
+- `showcase_head_turn.png`：**head yaw**，同一组 yaw 的**转头**。转头使用
+  `PoseDriver.turn(..., neck_skin=False)`，修改 blend 的 `[100:106]` rot6d，
+  与数据集 GT 的整头转头语义一致，不使用颈部 LBS/蒙皮接口。
+
+拼图内标签会明确写 `camera yaw` / `head yaw`；多模型时分别写
+`showcase_<work>.png` 和 `showcase_head_turn_<work>.png`。
 
 `perf.large_angle`（默认 ±45°）只做无 GT 的几何/感知代理：
 
@@ -63,7 +70,8 @@
   解析后配置、Python/torch/CUDA/GPU；
 - `provenance`：git commit/dirty、模型 sha256、metric version、mask 定义。
 
-`--save-video` 才写视频；默认只出报告与 `showcase.png`。
+`--save-video` 才写视频；默认只出报告、`showcase.png` 与
+`showcase_head_turn.png`。
 
 ## 6. 区域指标
 
