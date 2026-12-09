@@ -144,7 +144,8 @@ def save_ply(avatar: GaussianAvatar, path: str | Path) -> None:
     if avatar.torso_mlp is not None:
         state = avatar.torso_mlp.state_dict()
         # hidden 由第一层 out_features 反推，避免额外配置
-        payload = {"hidden": np.array([int(state["0.weight"].shape[0])])}
+        payload = {"hidden": np.array([int(state["0.weight"].shape[0])]),
+                   "pose": np.array([int(bool(avatar.torso_pose))])}
         for i, (k, v) in enumerate(state.items()):
             payload[f"p{i}"] = v.detach().cpu().numpy()
         np.savez(path.with_suffix(path.suffix + ".torso.npz"), **payload)
@@ -327,7 +328,8 @@ def load_ply(
     if torso_side.is_file():
         with np.load(torso_side) as z:
             hidden = int(np.asarray(z["hidden"]).reshape(-1)[0])
-            avatar.enable_torso_mlp(hidden)
+            pose = bool(np.asarray(z["pose"]).reshape(-1)[0]) if "pose" in z else False
+            avatar.enable_torso_mlp(hidden, pose=pose)
             state = avatar.torso_mlp.state_dict()
             for i, key in enumerate(state):
                 state[key] = torch.from_numpy(

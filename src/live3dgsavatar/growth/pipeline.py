@@ -328,8 +328,11 @@ def run(args, cfg) -> int:
                     print(f"  自适应 : 躯干前景/边缘 + {n_adapt} 行"
                           f"（neck_row={neck_row}, stride={settings.head_residual.shoulder_stride}）")
                 if settings.head_residual.torso_mlp:
-                    avatar.enable_torso_mlp(settings.head_residual.torso_hidden)
-                    print(f"  torsoMLP: D→{settings.head_residual.torso_hidden}→K"
+                    avatar.enable_torso_mlp(
+                        settings.head_residual.torso_hidden,
+                        pose=settings.head_residual.torso_pose)
+                    print(f"  torsoMLP: D{'+pose9' if settings.head_residual.torso_pose else ''}"
+                          f"→{settings.head_residual.torso_hidden}→K"
                           f"（独立于冻结 head MLP）")
                 print(f"  总数   : {avatar.num_gaussians}（原头 {n_head} + "
                       f"颈根/残差 {n_before_shoulder - n_head} + "

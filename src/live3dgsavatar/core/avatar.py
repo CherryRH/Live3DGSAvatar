@@ -219,13 +219,17 @@ class GaussianAvatar(nn.Module):
         self.weight_module = config.build_weight_module()
         # E18：root-follow torso 行独立的小 MLP（与头 MLP 解耦）。
         self.torso_mlp: nn.Module | None = None
+        self.torso_pose = False
+        self.torso_input_dim = 0
 
-    def enable_torso_mlp(self, hidden: int = 32) -> None:
-        """创建独立的 torso 小 MLP：D → hidden → K。"""
+    def enable_torso_mlp(self, hidden: int = 32, pose: bool = False) -> None:
+        """创建独立的 torso 小 MLP：D(+9 root pose) → hidden → K。"""
         if self.torso_mlp is not None:
             return
-        d = int(self.config.num_basis_in)
+        d = int(self.config.num_basis_in) + (9 if pose else 0)
         k = int(self.num_basis)
+        self.torso_pose = bool(pose)
+        self.torso_input_dim = int(d)
         self.torso_mlp = nn.Sequential(
             nn.Linear(d, int(hidden)), nn.ReLU(), nn.Linear(int(hidden), k)).to(
                 self.xyz.device)
@@ -369,9 +373,18 @@ class GaussianAvatar(nn.Module):
         R, t = self._root_transform(mesh)                       # [B,3,3]/[B,3]
         rest = self.follow_rest_xyz                             # [N,3]
         local = rest[None].expand(mesh.batch_size, -1, -1)
-        if self.torso_mlp is not None and blend_weight is not None:
+        if self.torso_mlp is not None:
             # 小 MLP 只在 root 局部空间输出低频变形；不碰 head 的冻结 MLP。
-            w = self.torso_mlp(blend_weight)                    # [B,K]
+            if blend_weight is None:
+                bw = torch.zeros(mesh.batch_size, self.config.num_basis_in,
+                                 device=mesh.verts.device, dtype=self.xyz.dtype)
+            else:
+                bw = blend_weight.to(device=mesh.verts.device,
+                                     dtype=self.xyz.dtype)
+            if self.torso_pose:
+                rot6 = R[:, :, :2].reshape(R.shape[0], 6)
+                bw = torch.cat([bw, rot6, t], dim=-1)
+            w = self.torso_mlp(bw)                              # [B,K]
             rows = self.follow_root
             delta = torch.einsum("bk,knc->bnc", w, self.xyz_b[:, rows])
             local = local.clone()

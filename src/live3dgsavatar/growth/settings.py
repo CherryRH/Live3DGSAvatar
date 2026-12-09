@@ -65,6 +65,7 @@ class HeadResidualSettings:
     torso_mlp: bool = False
     torso_hidden: int = 32
     torso_lr: float = 1e-3
+    torso_pose: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,8 @@ def build_growth_settings(args, cfg) -> GrowthSettings:
         torso_lr=float(getattr(args, "residual_torso_lr", None)
                        if getattr(args, "residual_torso_lr", None) is not None
                        else res_block.get("torso_lr", 1e-3)),
+        torso_pose=bool(getattr(args, "residual_torso_pose", False)
+                        or res_block.get("torso_pose", False)),
     )
     return GrowthSettings(
         train=train,
