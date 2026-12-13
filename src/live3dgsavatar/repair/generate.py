@@ -106,10 +106,16 @@ def parse_args(argv=None):
     args.ref_size = max(int(rcfg.get("ref_size", 3)),
                         max(3, int(rcfg.get("refs_auto", 3))))
     args.sharpen = float(rcfg.get("sharpen", 0.35))
-    args.syncfix_repo = Path(str(sxf.get("repo", "/home/test/Projects/SyncFix")))
+    from live3dgsavatar.config import repo_root
+
+    def _syncfix_path(key: str, default: str) -> Path:
+        raw = Path(str(sxf.get(key, default) or default)).expanduser()
+        return raw if raw.is_absolute() else repo_root() / raw
+
+    # SyncFix 以 fork 的 submodule 形式放在仓库内；权重不进 git（见 .gitignore）
+    args.syncfix_repo = _syncfix_path("repo", "submodules/SyncFix")
     args.syncfix_python = str(sxf.get("python", "syncfix"))
-    args.syncfix_model = Path(str(sxf.get("model",
-                                          "/home/test/Projects/SyncFix/models/paper")))
+    args.syncfix_model = _syncfix_path("model", "submodules/SyncFix/models/paper")
     # 把**已合并配方**的 cfg 交给 main：再 `load_config()` 一次会丢掉
     # `train.pipeline.repair.*`，`--ensure` 就会误判成"版本过期"。
     args._merged_cfg = cfg

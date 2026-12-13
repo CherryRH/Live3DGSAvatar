@@ -4,7 +4,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `configs/system.yaml` | 路径、设备、SyncFix、tracking、GUI |
+| `configs/system.yaml` | 路径、设备、SyncFix（submodule + 权重路径）、tracking、GUI |
 | `configs/render.yaml` | 渲染默认值 |
 | `configs/dataset.yaml` | 数据集构建口径 |
 | `configs/model.yaml` | 模型**形状**（init 时写进 profile） |

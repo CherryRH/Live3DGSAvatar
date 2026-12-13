@@ -46,9 +46,10 @@ paths:
 # SyncFix（修复图生成）。它跑在**独立 conda 环境**里，路径在本机配置。
 # 字段说明见 docs/CONFIG.md；本机不同就写 configs/local.yaml 覆盖。
 syncfix:
-  repo: /path/to/SyncFix
+  # fork 的 submodule（代码进 git）；权重 models/ 不进 git，部署时放到这里。
+  repo: submodules/SyncFix
   python: syncfix
-  model: /path/to/SyncFix/models/paper
+  model: submodules/SyncFix/models/paper
 
 # 实时驱动。追踪器以**独立进程**运行（环境不兼容），本项目把画面发过去、
 # 拿回参数与顶点。见 docs/TRACKING.md。

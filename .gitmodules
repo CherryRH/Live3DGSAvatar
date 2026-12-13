@@ -1,0 +1,3 @@
+[submodule "submodules/SyncFix"]
+	path = submodules/SyncFix
+	url = https://github.com/CherryRH/SyncFix.git

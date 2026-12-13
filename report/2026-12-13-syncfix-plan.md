@@ -252,3 +252,16 @@ LPIPS 已有现成实现（`evaluation/protocol.py`），成本 ~2 ms/图。
 
 `build_dataset` 新增 `--no-matte`，并**自动检测**输入帧是否已带 alpha：
 已抠好的输入直接作为 `images/`，不再跑 BiRefNet 二次 matte（避免把衣领/发丝再啃一遍）。
+
+
+---
+
+## 10. SyncFix 以 submodule 引入（2026-12-13）
+
+- fork：`github.com/CherryRH/SyncFix`，放在 `submodules/SyncFix`（父仓库 gitlink +
+  `.gitmodules`）；`refs[:n]` 与 seed 两处补丁已在上游 fork 提交（`00a1990`）。
+- 权重 **不进 git**：`submodules/SyncFix/models/` 被 fork 的 `.gitignore` 排除（4.8 GB），
+  部署时从本机/发布包放到该目录。
+- 配置：`syncfix.repo: submodules/SyncFix`、`syncfix.model: submodules/SyncFix/models/paper`；
+  相对路径按**仓库根**解析（不依赖当前工作目录）。
+- 克隆主仓库后需要 `git submodule update --init submodules/SyncFix` 再放权重。

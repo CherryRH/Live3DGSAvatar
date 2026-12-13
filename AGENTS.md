@@ -15,6 +15,7 @@
 | `avatar/` | **新（B3）** | avatar 包：`init/fit/repair` 已接通；**profile 持有形状/mask/runtime**，`models/model_<stage>.ply`；填坑式阶段、模型只读、`copy --reset-from` 分叉；`extend/hotfix` 待接入；入口 `./avatar.sh` |
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（`subject→name→stage`），网格视图保留；见 `docs/APP.md` |
 | `scripts/*.py` | 薄壳 | 只保留 `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py` 等；训练/修复图/统一模型/躯干入口都已进 `src/` 或 `experiments/` |
+| `submodules/SyncFix/` | **git submodule** | SyncFix fork（代码进 git；`models/` 权重不入库，需本机放置） |
 | `report/` | 入库 | 只入库 `*.md`（周报正文）；图/视频/幻灯片不入库 |
 
 参数只有一条路径：`configs/stages/<stage>.yaml` + 实例覆盖 → `pipeline/settings.py`（`apply_recipe` 整块合并，
