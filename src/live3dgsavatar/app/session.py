@@ -675,7 +675,7 @@ class Session:
                        index: int | None = None) -> torch.Tensor:
         """把合并模型的静态段接回顶点末尾（`[B,V,3]`）。
 
-        合并模型（`scripts/merge_avatar_layers.py`）的拓扑是 FLAME + 躯干；但
+        合并模型（`scripts/experiments/scripts/merge_avatar_layers.py`）的拓扑是 FLAME + 躯干；但
         `PoseDriver.turn()` 只返回 FLAME 顶点。静态段逐帧不变，拼回去即可
         （实现只有一处：`Scene.append_static`）。
         """

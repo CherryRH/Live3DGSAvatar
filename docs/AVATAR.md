@@ -2,7 +2,7 @@
 
 一个 **avatar 目录 = 一次训练的全部产物**。设计动机与取舍见
 [`report/2026-12-13-avatar-redesign.md`](../report/2026-12-13-avatar-redesign.md)；
-本文件只描述**当前实现**（P1：`init` + `fit` 已通，`repair/extend/hotfix` 待接入）。
+本文件只描述**当前实现**（`init`/`fit`/`repair` 已通；`extend`/`hotfix` 未接入）。
 
 ## 1. 目录
 
@@ -52,7 +52,7 @@ avatars/<subject>/<name>-<N>/
 ./avatar.sh init --dataset user1 --name avatar            # 形状取 stages/init.yaml；mask 默认 surface/16
 ./avatar.sh init --dataset user1 --name avatar-full --mask full
 
-# fit：训练稳定头层，产物进 models/fit/（训练完只读）
+# fit：训练稳定头层，产物进 models/model_fit.ply（训练完只读）
 # 不给 --config 就用 configs/stages/fit.yaml 的默认值
 ./avatar.sh train avatars/user1/avatar --stage fit
 # rgb 变体 = 实例覆盖（不是新模板）
@@ -65,9 +65,9 @@ avatars/<subject>/<name>-<N>/
 # 改参数 = 重新训练（没有"步数续训"：步数由早停决定）
 # 方式 1：分叉（保留旧版本）——拷贝后从该阶段重置，再训练
 ./avatar.sh copy avatars/user1/avatar --reset-from fit     # → avatars/user1/avatar-2
-./avatar.sh train avatars/user1/avatar-2 --stage fit --config configs/train_base.yaml
+./avatar.sh train avatars/user1/avatar-2 --stage fit --config configs/instances/rgb.yaml
 # 方式 2：原地重训（不要旧版本）——删掉该阶段模型/评测/过程后重训
-./avatar.sh train avatars/user1/avatar --stage fit --config configs/train_base.yaml --force
+./avatar.sh train avatars/user1/avatar --stage fit --config configs/instances/rgb.yaml --force
 # 方式 3：从头训一个新 avatar（换数据集/结构/全新实验）
 ./avatar.sh init --dataset user2 --name avatar && ./avatar.sh train ...
 
@@ -136,8 +136,8 @@ avatars/<subject>/<name>-<N>/
 | 阶段 | 状态 | 产物 |
 |---|---|---|
 | `init` | 已实现 | `stages/01-init/`（不可渲染） |
-| `fit` | 已实现 | `models/fit/`（只读）+ `stages/02-fit/` |
-| `repair` | 已实现 | `models/repair/`（独立新头层）+ `data/repairs/` |
+| `fit` | 已实现 | `models/model_fit.ply`（只读）+ `stages/02-fit/` |
+| `repair` | 已实现 | `models/model_repair.ply`（独立新头层）+ `data/repairs/` |
 | `extend` | 待接入 | `extensions/<id>/` + 组装出的复合模型（`kind=composite`） |
 | `hotfix` | 预留 | `models/hotfix-N/`（可多份，都可渲染） |
 
@@ -201,7 +201,7 @@ commands/avatar.py::_do_train
 
 ```text
 （已删除）train_*.sh / scripts/train.py / commands/train.py               # 旧入口已移除
-./avatar.sh train …            → commands/avatar.py → train_head.run(args, cfg)  # 产物写 avatars/…/models/
+./avatar.sh train …  → commands/avatar.py → TrainJob → train_head.run_settings(...)  # 产物写 avatars/…/models/
 ```
 
 ### 7.2 `avatar eval` 如何复用旧 CLI

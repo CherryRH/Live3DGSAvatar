@@ -781,7 +781,7 @@ def test_manifest_source_excludes_frames() -> None:
     from live3dgsavatar.data.sources import ManifestSource
 
     root = Path(__file__).resolve().parent.parent.parent
-    data = root / "datasets" / "crh_1"
+    data = root / "datasets" / "crh"
     if not (data / "render_inputs.npz").is_file():
         pytest.skip("缺少仓库内数据集")
 

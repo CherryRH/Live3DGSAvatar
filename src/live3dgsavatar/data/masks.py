@@ -179,7 +179,11 @@ class FrameMasks:
             print(f"      [hint] {self.path.name} 没有指纹（旧文件）；"
                   f"重建数据集可自动带上", flush=True)
         else:
-            expected = artifact_fingerprint(self.path.parent)
+            # 读写两侧共用同一套 params：写侧把 {"kind","size"} 存进指纹，
+            # 读侧原来传 None 会让 describe_mismatch 报 params 不一致
+            # （新建数据集第一次训练就 SystemExit，评审 2.5）。
+            expected = artifact_fingerprint(
+                self.path.parent, params=(stored.get("params") or None))
             diff = describe_mismatch(stored, expected)
             if diff:
                 raise SystemExit(

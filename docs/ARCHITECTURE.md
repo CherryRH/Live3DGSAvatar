@@ -15,6 +15,8 @@ commands/      argparse 薄壳（avatar / render_test / build_dataset …）
 ```
 
 依赖单向：`app → avatar → pipeline → data/training/evaluation → core`。
+侧链：`avatar → repair → pipeline`（修复图生成）、`evaluation → tracking`（视角/驱动）、
+`config/`（路径与配置读取，被各层只读使用）。
 `core/` 禁止 import 上层、禁止文件 IO（由 `tests/unit/test_architecture.py` 强制）。
 
 ## 2. 一次训练怎么走
@@ -51,7 +53,7 @@ configs/system.yaml + render.yaml + dataset.yaml + local.yaml
 | `src/live3dgsavatar/{core,data,training,pipeline,evaluation}` | 内核 |
 | `src/live3dgsavatar/avatar` | avatar 包（阶段、契约、加载） |
 | `src/live3dgsavatar/repair` | 修复图生成 |
-| `src/live3dgsavatar/app` | GUI/实时服务（下一步接 avatar 目录） |
+| `src/live3dgsavatar/app` | GUI/实时服务（已接 avatar 目录） |
 | `configs/stages` `configs/instances` | 训练参数模板/实例 |
 | `experiments/` | 已隔离：unified、growth、torso 及其配置/文档/测试 |
 | `tests/unit` | 内核单测（`tests/run_tests.py`，不是 pytest） |

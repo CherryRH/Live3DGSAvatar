@@ -453,5 +453,5 @@ def run(args) -> int:
         return 1
 
     _ensure(args, cfg, out_dir)
-    print(f"提示：python scripts/train_base.py --subject {out_dir.name} --work-name <版本>")
+    print(f"提示：用 avatar 的 init + train --stage fit 训练 {out_dir.name}，再渲染/评测")
     return 0

@@ -322,3 +322,90 @@ def test_repair_requires_repair_labels(tmp_path) -> None:
     (bundle.data_dir / "repairs" / "repairs").mkdir(parents=True)
     (bundle.data_dir / "repairs" / "repairs" / "x.png").write_bytes(b"png")
     check_stage_ready(bundle, "repair")
+
+
+# ------------------------------------------------------------ 路径穿越 --
+
+def test_profile_rejects_path_traversal(tmp_path) -> None:
+    """`stages[].dir` / `models[].file` 不能逃出 bundle（评审 2.1）。"""
+    with pytest.raises(ValueError, match="dir"):
+        Profile.from_dict(_payload(stages=[{"name": "fit",
+                                            "dir": "../../victim"}]))
+    with pytest.raises(ValueError, match="file"):
+        Profile.from_dict(_payload(
+            models=[{"stage": "fit", "kind": "head",
+                     "file": "models/../../victim.ply"}]))
+    with pytest.raises(ValueError, match="subject"):
+        Profile.from_dict(_payload(identity={"subject": "../x", "name": "a"}))
+
+
+def test_create_rejects_bad_subject_or_name(tmp_path) -> None:
+    for subject, name in (("..", "a"), ("a", "../b"), ("a/b", "c"),
+                          (".hidden", "a")):
+        with pytest.raises(ValueError):
+            Bundle.create(tmp_path / "avatars", subject=subject, name=name)
+
+
+def test_drop_stage_cannot_delete_outside_bundle(tmp_path) -> None:
+    """即使绕过 validate 拼出坏 profile，drop_stage 也必须拒绝删外部目录。"""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("x", encoding="utf-8")
+    bundle = Bundle.create(tmp_path / "avatars", subject="u1", name="a")
+    bundle.profile = Profile.from_dict(_payload())
+    bundle.profile.payload["stages"] = [{"name": "fit", "dir": "../victim"}]
+    with pytest.raises(ValueError, match="\\.\\.|逃出|dir"):
+        bundle.drop_stage("fit")
+    assert (victim / "keep.txt").is_file(), "bundle 外的文件绝不能被删"
+
+
+# ------------------------------------------------------------ 不变量 --
+
+
+def test_checksums_ignore_cache_and_trash(tmp_path) -> None:
+    """`data/` 是可删缓存、`trash/` 是回收站：不进校验和，也不报多余。"""
+    bundle = _import(tmp_path)
+    (bundle.data_dir / "surface_masks.npz").write_bytes(b"cache")
+    (bundle.data_dir / "repairs").mkdir(exist_ok=True)
+    (bundle.root / "trash" / "x").mkdir(parents=True, exist_ok=True)
+    (bundle.root / "trash" / "x" / "a.ply").write_bytes(b"x")
+    bundle.write_checksums()
+    assert bundle.verify() == []
+    (bundle.data_dir / "surface_masks.npz").unlink()
+    assert bundle.verify() == []
+
+
+def test_drop_stage_keeps_sibling_models_readonly(tmp_path) -> None:
+    """删一个阶段不能把兄弟阶段的只读模型改成可写。"""
+    bundle = _import(tmp_path)
+    bundle.add_model({"stage": "repair", "kind": "head",
+                      "file": "models/model_repair.ply"}, select=False)
+    other = bundle.model_path("repair")
+    other.write_bytes(b"ply")
+    bundle.freeze_model("repair")
+    assert (other.stat().st_mode & 0o200) == 0
+    bundle.drop_stage("fit")
+    assert (other.stat().st_mode & 0o200) == 0, "兄弟阶段必须保持只读"
+
+
+def test_drop_stage_with_trash_can_rollback(tmp_path) -> None:
+    """`--force` 前把旧模型放进 trash；失败时能原样恢复。"""
+    bundle = _import(tmp_path)
+    before = read_profile(bundle.profile_path).payload.copy()
+    ply = bundle.model_path("fit")
+    data = ply.read_bytes()
+    backup = bundle.drop_stage("fit", trash=True)
+    assert not ply.exists() and not bundle.has_model("fit")
+    bundle.restore_trash(backup)
+    assert ply.read_bytes() == data
+    assert bundle.has_model("fit")
+    assert read_profile(bundle.profile_path).selected == before["selected"]
+    assert bundle.verify() == []
+
+
+def test_reset_from_rejects_unknown_stage(tmp_path) -> None:
+    """阶段名打错不能"清空全部模型"（评审 2.4）。"""
+    bundle = _import(tmp_path)
+    with pytest.raises(ValueError, match="未知阶段"):
+        bundle.reset_from("fitt")
+    assert bundle.has_model("fit"), "未知阶段不应改动任何模型"

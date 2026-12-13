@@ -20,7 +20,7 @@ def load_torso_config(cfg) -> dict:
     """把 `configs/torso.yaml` 与可选 `torso_profile.yaml` 写进 cfg。"""
     import yaml
 
-    from ..config import repo_root
+    from live3dgsavatar.config import repo_root
 
     block = dict(cfg.get("torso") or {})
     if not block:
@@ -103,12 +103,12 @@ def build_rings(mesh_verts: np.ndarray, faces: np.ndarray,
     # 共享形状先验：把旧网格按当前颈环刚体对齐；逐点复现拟合形状。
     template_path = None
     if bool(cfg.get("use_template", False)):
-        from ..config import repo_root
+        from live3dgsavatar.config import repo_root
         template_path = repo_root() / str(cfg.get("template", "configs/torso_template.npz"))
         if not template_path.is_file():
             template_path = None
     if template_path is not None:
-        from ..core.deform.rigid import kabsch as _kabsch
+        from live3dgsavatar.core.deform.rigid import kabsch as _kabsch
         import torch
 
         with np.load(template_path) as td:
@@ -189,8 +189,8 @@ def build_rings(mesh_verts: np.ndarray, faces: np.ndarray,
 
 
 def _flame_faces(cfg) -> np.ndarray:
-    from ..config import repo_root
-    from ..data.flame_topology import load as load_topo
+    from live3dgsavatar.config import repo_root
+    from live3dgsavatar.data.flame_topology import load as load_topo
 
     flame_dir = Path(str(cfg.get("paths.flame_dir") or
                          (repo_root() / "data" / "FLAME2023")))

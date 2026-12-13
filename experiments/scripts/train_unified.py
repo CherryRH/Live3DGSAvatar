@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
 import live3dgsavatar  # noqa: F401
-from live3dgsavatar.pipeline import args as args_parser  # noqa: E402
+from experiments import args as args_parser  # noqa: E402
 from experiments.unified import pipeline  # noqa: E402
 
 DESCRIPTION = "训练统一模型（一个高斯集：头 + 上半身）"
@@ -73,7 +73,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from live3dgsavatar.config import load_config
-    from live3dgsavatar.pipeline import apply_recipe, load_recipe
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from experiments.apply import apply_recipe, load_recipe
 
     cfg = load_config()
     if args.recipe:

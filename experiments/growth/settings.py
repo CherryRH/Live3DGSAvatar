@@ -108,6 +108,9 @@ class GrowthSettings:
 
 def build_growth_settings(args, cfg) -> GrowthSettings:
     cfg.set("train.family", "growth")
+    mask = dict(cfg.get("train.pipeline.mask", {}) or {})
+    mask.setdefault("kind", "full")
+    cfg.set("train.pipeline.mask", mask)
     train = build_settings(args, cfg)
     cfg.set("work_name", train.work)
     block = cfg.get(GROWTH_KEY, {}) or {}

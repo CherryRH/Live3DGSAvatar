@@ -45,8 +45,9 @@
 | GUI/实时驱动 | 开两个浏览器标签各连一次，确认倍速/帧号/暂停都正常（单连接测不出多客户端问题） |
 | 文档 | 同一次改动内更新；`docs/` 只写"代码现在如何实现"，决策写 `docs/ISSUES.md` |
 
-全量测试：`python tests/run_tests.py tests/unit`（CPU，约 1 分钟）。注意它**不是** pytest
-（`python -m pytest` 目前有收集错误），以 `run_tests.py` 的结果为准。
+全量测试：`python tests/run_tests.py tests/unit`（CPU，约 1 分钟）；
+`python -m pytest tests/unit` 等价可用。experiments 用
+`python -m pytest experiments/tests`（有独立 conftest）。
 
 ## 4. 唯一一条硬规则
 

@@ -110,8 +110,8 @@ src/live3dgsavatar/
   training/    训练循环、损失、参数计划、几何正则
   pipeline/    设置、模型家族、数据源组合、render_fn、评测、存档
   commands/    命令行入口（解析参数并调用 src）
-  unified/     复合拓扑策略与编排
-  growth/      自由高斯生长
+  experiments/unified/  复合拓扑策略与编排（已隔离）
+  experiments/growth/   自由高斯生长（已隔离）
   evaluation/  缺陷、视角、指标
   app/         GUI 后端
   tracking/    RDF 实时驱动桥

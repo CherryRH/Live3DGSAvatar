@@ -34,7 +34,7 @@ geometry:
   uv_diffuse_residual: true
   visibility_frames: 96
 
-# 通用训练默认（与 configs/train.yaml 的当前值一致；阶段模板是**完整默认**）
+# 通用训练默认（阶段模板是**完整默认**，不再依赖任何全局配置）
 blend_start: 0
 scene_extent: 1.0
 split:

@@ -46,7 +46,8 @@ def main() -> int:
     args = parse_args()
     cfg = load_config(config_dir=args.config_dir)
     if args.recipe:
-        from live3dgsavatar.pipeline import apply_recipe, load_recipe
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from experiments.apply import apply_recipe, load_recipe
 
         apply_recipe(cfg, load_recipe(args.recipe))
     if args.get is not None:

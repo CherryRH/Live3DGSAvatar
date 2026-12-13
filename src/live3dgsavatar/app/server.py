@@ -296,8 +296,8 @@ async def _serve_client(app: FastAPI, ws: WebSocket, session: Session) -> None:
     if not session.ready:
         await sender.json({
             "type": "no_model",
-            "hint": ("还没有模型。先训练一个：bash train_base.sh --subject <对象>"
-                     "（或 bash train_avatar.sh --subject <对象>），"
+            "hint": ("还没有 avatar。先训练一个：avatar 的 init 子命令建包，"
+                     "再用 train --stage fit 训练，"
                      "训练完成后点「刷新模型列表」再加载。")})
         ready_log = IntervalLogger(interval_s=10.0)
         while not session.ready:

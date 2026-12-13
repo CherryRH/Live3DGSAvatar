@@ -148,10 +148,10 @@ def test_teeth_are_reproducible_from_the_baked_mesh() -> None:
     out = tb.build(base)
     err = (out[:, MB.NUM_BASE_VERTS:] - baked).norm(dim=-1)
     mean_mm = float(err.mean()) * 1000.0
-    if mean_mm >= 0.1:
-        # 数据集可能是用另一版 FLAME 资产烘焙的（2020↔2023 的 v_template
-        # 不同，牙齿由嘴唇推导因此逐点不一致）。拓扑/UV 仍一致，渲染时
-        # 牙齿顶点直接取数据集，不重新生成 —— 这是数据资产版本问题，
-        # 不是 TeethBuilder 的实现退化。
-        pytest.skip(f"数据集与当前 FLAME 资产版本不一致（牙齿差 {mean_mm:.3f} mm）")
+    # 这批数据集是用 FLAME2020 烘焙的；如果本机只有 FLAME2023，即使实现
+    # 正确也会差几毫米。跳过理由必须是"缺 2020 资产"，不能按误差大小跳
+    # （那会把真实回归变成 skip）。
+    flame2020 = Path(__file__).resolve().parents[2] / "data" / "FLAME2020"
+    if not (flame2020 / "generic_model.pkl").is_file():
+        pytest.skip("烘焙数据由 FLAME2020 生成；本机没有 data/FLAME2020 资产")
     assert mean_mm < 0.1, f"牙齿平均误差 {mean_mm:.3f} mm，超过 0.1 mm"

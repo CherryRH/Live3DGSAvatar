@@ -365,7 +365,7 @@ def test_expression_matrix_slices_blend_weight() -> None:
 def test_load_expressions_from_bundled_dataset() -> None:
     from live3dgsavatar.evaluation import load_expressions
 
-    root = REPO_ROOT / "datasets" / "crh_1"
+    root = REPO_ROOT / "datasets" / "crh"
     if not (root / "render_inputs.npz").is_file():
         pytest.skip("缺少仓库内数据集")
     X = load_expressions(root)

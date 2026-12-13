@@ -7,9 +7,9 @@
 #   ./avatar.sh inspect avatars/user1/avatar              # 同 info
 #   ./avatar.sh verify avatars/user1/avatar
 #   ./avatar.sh eval avatars/user1/avatar --stage repair
-#   ./avatar.sh gc avatars/user1/avatar --keep-stages final --drop-cache
+#   ./avatar.sh gc avatars/user1/avatar --keep-checkpoints 2 --drop-cache
 #
-# 训练类子命令（init/fit/repair/extend）在 P1 接入阶段链后开放。
+# 训练：init → fit → repair；extend/hotfix 尚未接入。
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN_ENV="${MAIN_ENV:-live3dgs}"

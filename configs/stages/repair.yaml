@@ -1,6 +1,6 @@
 # repair 阶段默认参数：在 fit 头层上补大角度（低 lr + 修复图混采 + 可选加密）。
 # 结构沿用 fit 的 config.yaml（warm start），这里只描述训练与修复图生成参数。
-# 这是三个阶段模板之一，包含完整的训练默认值（不再与 configs/train.yaml 叠加）。
+# 这是三个阶段模板之一，包含完整的训练默认值。
 recipe: repair
 model_config: configs/model.yaml   # 仅在没有 fit 时兜底；正常继承 fit 的结构
 iterations: 20000
@@ -82,7 +82,7 @@ densify:
   prune_opacity: 0.01
   split_jitter: 0.8
 
-# 通用训练默认（与 configs/train.yaml 的当前值一致）
+# 通用训练默认（完整默认，不依赖全局配置）
 blend_start: 0
 scene_extent: 1.0
 split:

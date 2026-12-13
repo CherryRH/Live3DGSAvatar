@@ -20,7 +20,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    from ..config import load_config, resolve_data_dir
+    from live3dgsavatar.config import load_config, resolve_data_dir
     from experiments.torso.torso_build import ensure_torso_asset, load_torso_config
 
     cfg = load_config()

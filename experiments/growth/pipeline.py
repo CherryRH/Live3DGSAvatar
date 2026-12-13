@@ -29,11 +29,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from live3dgsavatar.growth.settings import GrowthSettings, build_growth_settings
-from live3dgsavatar.growth.ring import build_surface, neck_ring
-from live3dgsavatar.growth.residual import (ResidualBasisEnergy,
+from experiments.growth.settings import GrowthSettings, build_growth_settings
+from experiments.growth.ring import build_surface, neck_ring
+from experiments.growth.residual import (ResidualBasisEnergy,
                                              head_residual_parents)
-from live3dgsavatar.growth.shoulder import (append_image_rows,
+from experiments.growth.shoulder import (append_image_rows,
                                             append_shoulder_rows, image_seeds)
 from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
                                                 ScaleCap, chain)

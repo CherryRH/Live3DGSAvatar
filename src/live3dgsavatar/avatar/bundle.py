@@ -110,6 +110,37 @@ def _write_json(path: Path, payload: dict) -> Path:
     return path
 
 
+def resolve_inside(root: Path, rel: str) -> Path:
+    """把 profile 里的相对路径解析到 `root` 内；越界直接报错。
+
+    profile 是手改/迁移的对象，`stages[].dir`、`models[].file` 一旦包含
+    `..` 或绝对路径，`rmtree` 就会删到 bundle 外面（评审 2.1 的真实复现）。
+    这里拒绝：绝对路径、`..`、以及解析后逃逸 root（含符号链接）。
+    """
+    if not rel:
+        raise ValueError("路径不能为空")
+    p = Path(str(rel))
+    if p.is_absolute():
+        raise ValueError(f"不允许绝对路径：{rel!r}")
+    if any(part in ("..", "") for part in p.parts):
+        raise ValueError(f"不允许 `..`：{rel!r}")
+    root_res = Path(root).resolve()
+    target = (root_res / p).resolve()
+    if target != root_res and root_res not in target.parents:
+        raise ValueError(f"路径逃出 avatar 目录：{rel!r}")
+    return target
+
+
+def _check_name(kind: str, value: str) -> str:
+    """subject/name 只能是单层目录名（不允许分隔符、`..`）。"""
+    value = str(value)
+    if not value or value in (".", ".."):
+        raise ValueError(f"{kind} 不能为空或 . / ..")
+    if "/" in value or "\\" in value or value.startswith("."):
+        raise ValueError(f"{kind} 只能是普通目录名：{value!r}")
+    return value
+
+
 def next_bundle_name(root: Path, name: str) -> str:
     """同名已存在时自动加序号：`avatar` → `avatar-2`、`avatar-3`…"""
     root = Path(root)
@@ -211,30 +242,56 @@ class Bundle:
         if select:
             self.profile.payload["selected"] = stage
 
-    def drop_stage(self, stage: str, *, keep_lineage: bool = False) -> None:
+    def drop_stage(self, stage: str, *, keep_lineage: bool = False,
+                   trash: bool = False):
         """删掉某阶段的模型/评测/过程与 profile 条目（原地重训前调用）。
 
-        `keep_lineage=True` 时在 `profile.lineage` 记一笔（谁在什么时候重训了），
-        这样"历史"由元数据表达，而不是靠目录里堆旧文件。
+        `trash=True` 时先移到 `trash/<stage>-<ts>/`（含原 profile.yaml），
+        返回回收站目录；训练失败时用 `restore_trash()` 回滚。
         """
         import shutil as _shutil
 
         from datetime import datetime
 
+        known = ({str(e.get("name")) for e in (self.profile.payload.get("stages") or [])}
+                 | {str(m.get("stage")) for m in self.models})
+        if stage not in known:
+            raise ValueError(f"未知阶段 {stage!r}；现有：{sorted(known)}")
+
+        backup = None
+        if trash:
+            stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+            backup = self.root / "trash" / f"{stage}-{stamp}"
+            backup.mkdir(parents=True, exist_ok=True)
+            if self.profile_path.is_file():
+                _shutil.copyfile(self.profile_path, backup / "profile.yaml")
+
         target = self.model_path(stage)
-        _chmod_writable(self.models_dir)
-        for item in (target, *self.models_dir.glob(target.name + ".*")):
-            if item.is_file():
-                item.unlink()
+        if backup is not None and target.is_file():
+            (backup / "model").mkdir(exist_ok=True)
+            _shutil.move(str(target), backup / "model" / target.name)
+        else:
+            for item in (target, *self.models_dir.glob(target.name + ".*")):
+                if item.is_file():
+                    item.unlink()
         eval_dir = self.eval_dir / stage
         if eval_dir.is_dir():
-            _shutil.rmtree(eval_dir, ignore_errors=True)
+            if backup is not None:
+                (backup / "eval").mkdir(exist_ok=True)
+                _shutil.move(str(eval_dir), backup / "eval" / stage)
+            else:
+                _shutil.rmtree(eval_dir, ignore_errors=True)
         for entry in (self.profile.payload.get("stages") or []):
             if str(entry.get("name")) == stage:
-                stage_dir = self.root / str(entry.get("dir", ""))
+                stage_dir = resolve_inside(self.root, str(entry.get("dir", "")))
                 if stage_dir.is_dir():
                     _chmod_writable(stage_dir)
-                    _shutil.rmtree(stage_dir, ignore_errors=True)
+                    if backup is not None:
+                        (backup / "stage").mkdir(exist_ok=True)
+                        _shutil.move(str(stage_dir),
+                                     backup / "stage" / stage_dir.name)
+                    else:
+                        _shutil.rmtree(stage_dir, ignore_errors=True)
         self.profile.payload["models"] = [
             item for item in self.models if str(item.get("stage")) != stage]
         self.profile.payload["stages"] = [
@@ -249,6 +306,27 @@ class Bundle:
                 "at": datetime.now().astimezone().isoformat(timespec="seconds")})
         self.save_profile()
         self.write_checksums()
+        return backup
+
+    def restore_trash(self, backup: Path) -> None:
+        """训练失败时把 `drop_stage(trash=True)` 的内容放回去。"""
+        import shutil as _shutil
+
+        backup = Path(backup)
+        if not (backup / "profile.yaml").is_file():
+            raise FileNotFoundError(f"{backup} 不是 drop_stage 的回收站")
+        if self.profile_path.exists():
+            self.profile_path.chmod(0o644)     # profile 是只读的，先放开再覆盖
+        _shutil.copyfile(backup / "profile.yaml", self.profile_path)
+        self.profile = read_profile(self.profile_path)
+        for item in (backup / "model").glob("*"):
+            _shutil.move(str(item), self.models_dir / item.name)
+        for item in (backup / "eval").glob("*"):
+            _shutil.move(str(item), self.eval_dir / item.name)
+        for item in (backup / "stage").glob("*"):
+            _shutil.move(str(item), self.stages_dir / item.name)
+        _shutil.rmtree(backup, ignore_errors=True)
+        self.write_checksums()
 
     def add_stage(self, entry: dict) -> None:
         if self.profile is None:
@@ -262,6 +340,8 @@ class Bundle:
 
     @classmethod
     def create(cls, root: Path, *, subject: str, name: str) -> "Bundle":
+        subject = _check_name("subject", subject)
+        name = _check_name("name", name)
         subject_dir = Path(root) / subject
         final = next_bundle_name(subject_dir, name)
         bundle = cls(root=subject_dir / final)
@@ -326,6 +406,10 @@ class Bundle:
         不留旧阶段的 checkpoint：这个 avatar 就是"从该阶段重新开始"的分支，
         旧状态要保留就留在父 avatar 里（`profile.lineage` 记录了来源）。
         """
+        known = ({str(e.get("name")) for e in (self.profile.payload.get("stages") or [])}
+                 | {str(m.get("stage")) for m in self.models})
+        if stage not in known:
+            raise ValueError(f"未知阶段 {stage!r}；现有：{sorted(known)}")
         rank = stage_rank(stage)
         dropped: list[str] = []
         keep_stages: list[dict] = []
@@ -336,7 +420,6 @@ class Bundle:
                 keep_models.append(entry)
                 continue
             target = self.model_path(str(entry["stage"]))
-            _chmod_writable(target.parent)
             for item in (target, *self.models_dir.glob(target.name + ".*")):
                 if item.is_file():
                     item.unlink()
@@ -348,7 +431,7 @@ class Bundle:
             if stage_rank(str(entry.get("name"))) < rank:
                 keep_stages.append(entry)
             else:
-                stage_dir = self.root / str(entry.get("dir", ""))
+                stage_dir = resolve_inside(self.root, str(entry.get("dir", "")))
                 if stage_dir.is_dir() and str(entry.get("name")) != "init":
                     _chmod_writable(stage_dir)
                     shutil.rmtree(stage_dir, ignore_errors=True)
@@ -373,8 +456,8 @@ class Bundle:
             if not path.is_file() or path.name == CHECKSUMS:
                 continue
             rel = path.relative_to(self.root).as_posix()
-            if rel.startswith(".staging/"):
-                continue
+            if rel.startswith((".staging/", "data/", "trash/")):
+                continue                      # 缓存/暂存/回收站不进校验和
             lines.append(f"{sha256_file(path)}  {rel}")
         target = self.provenance_dir / CHECKSUMS
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -432,6 +515,8 @@ class Bundle:
                 problems.append(f"文件内容变化：{rel}")
         if check_extra:
             for rel in sorted(actual_files - set(expected)):
+                if rel.startswith(("data/", "trash/")):
+                    continue                  # 缓存/回收站：可删、可重建
                 problems.append(f"未登记的文件：{rel}（不属于这个 avatar，或忘了重新登记）")
         return problems
 

@@ -120,6 +120,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     # 参数：代码兜底 < 阶段模板 < 实例覆盖（不再读 configs/train.yaml）
     apply_stage(cfg, stage, instance)
 
+    backup = None
     subject = bundle.profile.subject
     if bundle.has_model(stage):
         if not force:
@@ -127,8 +128,8 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
                 f"[error] {bundle.root} 已经有 {stage} 模型（训练完即只读）。\n"
                 f"        改参数请二选一：\n"
                 f"        1) 保留旧版本：copy 到新目录（序号+1）后重训\n"
-                f"        2) 原地重训：加 --force（旧模型/评测/过程会被删除）")
-        bundle.drop_stage(stage, keep_lineage=True)
+                f"        2) 原地重训：加 --force（旧模型/评测/过程移到 trash/）")
+        backup = bundle.drop_stage(stage, keep_lineage=True, trash=True)
 
     # 起点与结构：fit 从 init 来，repair 从 fit 来（填坑式）
     if stage == "fit":
@@ -164,8 +165,17 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
                    structure=structure, overrides=overrides, cfg=cfg,
                    start_ply=start_ply, repairs_dir=repairs_dir,
                    device=device, stage="base", name=stage)
-    code = run_job(job)
+    try:
+        code = run_job(job)
+    except BaseException:
+        if backup is not None:
+            bundle.restore_trash(backup)
+            print("  [rollback] 训练失败：旧模型已从 trash/ 恢复")
+        raise
     if code != 0:
+        if backup is not None:
+            bundle.restore_trash(backup)
+            print("  [rollback] 训练失败：旧模型已从 trash/ 恢复")
         raise SystemExit(f"[error] {stage} 训练失败（exit {code}）")
 
     staged = staging / subject / stage
@@ -199,6 +209,8 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     profile.payload["stages"] = stages
     bundle.save_profile()
     shutil.rmtree(bundle.root / ".staging", ignore_errors=True)
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
     bundle.freeze_model(stage)
     bundle.write_checksums()
     print(f"[{stage}] → {target}")

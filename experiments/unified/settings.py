@@ -200,6 +200,11 @@ def _resolve_alpha(args, block: dict, fallback: float) -> float:
 def build_unified_settings(args, cfg) -> UnifiedSettings:
     """解析设置；把 work 写回 `cfg`，后续 `load_scene` 才认同一个拓扑。"""
     cfg.set("train.family", "unified")
+    # 复合拓扑在 FLAME 网格外，surface mask 会把躯干整段排掉；
+    # 内核默认不再按 family 给 full，这里显式定口径。
+    mask = dict(cfg.get("train.pipeline.mask", {}) or {})
+    mask.setdefault("kind", "full")
+    cfg.set("train.pipeline.mask", mask)
     train = build_settings(args, cfg)
     # 场景拓扑必须跟这次训的 work 一致（这里 work 目录本身就带 static_mesh.npz，
     # 模型结构也从它取），不写回去 render/评测侧会按别的 work 载拓扑。

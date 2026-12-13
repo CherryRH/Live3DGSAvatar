@@ -286,3 +286,30 @@ def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert spec.uv_diffuse == pytest.approx(1.0)
     assert spec.uv_diffuse_residual is True
     assert spec.visibility_frames == 96
+
+
+def test_context_regions_defaults_to_unset() -> None:
+    """`regions` 不能有 bool 默认，否则每个 job 都成"显式覆盖"（评审 2.2）。"""
+    from live3dgsavatar.pipeline.context import TrainContext
+
+    assert TrainContext().regions is None
+
+
+def test_densify_can_be_enabled_from_yaml(tmp_path) -> None:
+    """阶段模板里的 `densify.enabled` 必须生效（CLI 已删除）。"""
+    cfg = _cfg(tmp_path, train={"pipeline": {"densify": {"enabled": True}}})
+    s = build_settings(_args(), cfg)
+    assert s.densify.enabled is True
+
+
+def test_geometry_explicit_false_is_respected(tmp_path) -> None:
+    """`geometry.enabled: false` 不能被残留权重反推成 true。"""
+    from live3dgsavatar.training.geometry_reg import GeometrySpec
+
+    cfg = _cfg(tmp_path, train={"pipeline": {"geometry": {
+        "enabled": False, "skin_offset_mm": 12.0, "uv_diffuse": 1.0}}})
+    assert GeometrySpec.from_config(cfg).active is False
+
+    cfg_on = _cfg(tmp_path, train={"pipeline": {"geometry": {
+        "enabled": True, "uv_diffuse": 1.0}}})
+    assert GeometrySpec.from_config(cfg_on).active is True

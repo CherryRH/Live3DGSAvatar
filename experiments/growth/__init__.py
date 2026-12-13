@@ -4,11 +4,11 @@
 `docs/GROWTH.md`。
 """
 
-from live3dgsavatar.growth.pipeline import run  # noqa: F401
-from live3dgsavatar.growth.ring import (GrownSurface, build_surface,  # noqa: F401
+from experiments.growth.pipeline import run  # noqa: F401
+from experiments.growth.ring import (GrownSurface, build_surface,  # noqa: F401
                                         boundary_loops, neck_ring)
-from live3dgsavatar.growth.residual import head_residual_parents  # noqa: F401
-from live3dgsavatar.growth.settings import (GrowthSettings,  # noqa: F401
+from experiments.growth.residual import head_residual_parents  # noqa: F401
+from experiments.growth.settings import (GrowthSettings,  # noqa: F401
                                             build_growth_settings)
 
 __all__ = ["run", "GrowthSettings", "build_growth_settings", "GrownSurface",

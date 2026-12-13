@@ -27,9 +27,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from live3dgsavatar.unified.policy import (FaceSplit, StaticPolicy,
+from experiments.unified.policy import (FaceSplit, StaticPolicy,
                                                 make_ownership)
-from live3dgsavatar.unified.settings import UnifiedSettings, build_unified_settings
+from experiments.unified.settings import UnifiedSettings, build_unified_settings
 
 
 def _reject(args, settings: UnifiedSettings) -> None:
@@ -423,7 +423,7 @@ def run(args, cfg) -> int:
     dens = settings.policy.densify
     if dens.enabled:
         if settings.policy.head_freeze and loss_domain == "outside":
-            from live3dgsavatar.unified.densify import OutsideDensify
+            from experiments.unified.densify import OutsideDensify
 
             quota = OutsideDensify(
                 avatar, split, scene=scene, camera=camera, glctx=glctx,
@@ -433,7 +433,7 @@ def run(args, cfg) -> int:
             print(f"  加密   : 每 {dens.every} 步只增长 O（+{dens.budget}，"
                   f"容量 {quota.capacity}）；H 不参与")
         else:
-            from live3dgsavatar.unified.densify import QuotaDensify
+            from experiments.unified.densify import QuotaDensify
 
             quota = QuotaDensify(
                 avatar, split, scene=scene, camera=camera, glctx=glctx,

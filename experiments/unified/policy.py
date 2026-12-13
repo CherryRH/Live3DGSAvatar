@@ -162,7 +162,7 @@ def make_ownership(policy: StaticPolicy, *, scale: float = 0.5):
     返回的调用签名是 `(avatar, rasterizer, mesh, weight, camera) -> RegionWeights`，
     每次调用都按**当前集合**重新取标签 —— 加密封裂改行数后归属依然正确。
     """
-    from live3dgsavatar.unified.ownership import ownership_map, region_weights
+    from experiments.unified.ownership import ownership_map, region_weights
 
     def owner(avatar, rasterizer, mesh, weight, camera):
         labels = policy.mask.to(torch.float32)

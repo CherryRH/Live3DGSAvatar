@@ -115,7 +115,10 @@ class GeometrySpec:
             basis_l2=float(block.get("basis_l2", 0.0)),
             start=int(block.get("start", 0)),
         )
-        if any(values[n] > 0 for n in (
+        # 显式 `enabled` 优先：rgb 实例用 geometry.enabled=false 关掉正则，
+        # 不能被模板里残留的权重反推回 true（评审 2.2）。
+        explicit = "enabled" in block
+        if not explicit and any(values[n] > 0 for n in (
                 "color_smooth", "unseen_color", "uv_diffuse", "offset_smooth",
                 "normal_smooth", "scale_smooth", "basis_offset_smooth",
                 "basis_rotation_smooth", "normal_align", "scale_soft",

@@ -359,11 +359,10 @@ def load_recipe(name: str) -> dict:
     """读取 `configs/train_<name>.yaml`；入口只传 recipe 名，不传具体参数。"""
     import yaml
 
-    candidates = [REPO_ROOT / "configs" / f"train_{name}.yaml",
-                  REPO_ROOT / "experiments" / "configs" / f"train_{name}.yaml"]
-    path = next((item for item in candidates if item.is_file()), None)
-    if path is None:
-        raise SystemExit(f"[error] 找不到训练配方：{candidates}")
+    # 内核只读 `configs/`；experiments 用自己的加载器（experiments/apply.py）。
+    path = REPO_ROOT / "configs" / f"train_{name}.yaml"
+    if not path.is_file():
+        raise SystemExit(f"[error] 找不到训练配方：{path}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise SystemExit(f"[error] 配方必须是 mapping：{path}")
@@ -448,8 +447,11 @@ def _parse_densify(args, cfg) -> AvatarDensifySettings:
             value = block.get(key, default)
         return cast(value)
 
+    # `--densify` 已删除；开关来自阶段模板（`train.pipeline.densify.enabled`）。
+    densify_enabled = bool(getattr(args, "densify", False)) or bool(
+        cfg.get("train.pipeline.densify.enabled", False))
     return AvatarDensifySettings(
-        enabled=bool(args.densify),
+        enabled=densify_enabled,
         every=pick("densify_every", "every", 300, int),
         count=pick("densify_count", "count", 500, int),
         max_gaussians=pick("densify_max", "max_gaussians", 0, int),

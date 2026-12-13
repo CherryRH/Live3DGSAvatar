@@ -11,7 +11,7 @@ avatar gc <dir>              # 回收（阶段的旧模型 / data 缓存）
 avatar eval <dir>            # 评测并写进 <dir>/eval/<run>/
 ```
 
-`init/train/extend` 等训练类子命令在 P1 接入阶段链，这里先不暴露（避免半成品入口）。
+训练入口：`init` → `fit` → `repair`；`extend/hotfix` 尚未接入。
 """
 
 from __future__ import annotations

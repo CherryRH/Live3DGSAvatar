@@ -114,6 +114,10 @@ class Profile:
                  "（旧包请用 git 里的历史版本加载）")
         ident = self.payload.get("identity") or {}
         _require(bool(ident.get("subject")), "identity.subject 不能为空")
+        subject = str(ident.get("subject"))
+        _require("/" not in subject and "\\" not in subject
+                 and subject not in (".", "..") and not subject.startswith("."),
+                 f"identity.subject 必须是普通目录名：{subject!r}")
         name = str(ident.get("name") or "")
         _require(bool(name), "identity.name 不能为空")
         bad = sorted(set(name) - _NAME_OK)
@@ -124,6 +128,12 @@ class Profile:
             stage = str(item.get("name") or "")
             _require(stage in STAGES or stage in RESERVED_STAGES,
                      f"未知阶段 {stage!r}；允许 {STAGES}（预留 {RESERVED_STAGES}）")
+            rel = str(item.get("dir") or "")
+            if rel:                       # 旧/测试 payload 可以没有 dir
+                _require(not Path(rel).is_absolute()
+                         and ".." not in Path(rel).parts,
+                         f"{stage}: stages[].dir 必须是 stages/ 下的相对路径，"
+                         f"实际 {rel!r}")
         # 形状 / 口径 / 驱动约定：init 时写定，之后只读。
         structure = self.payload.get("structure")
         _require(isinstance(structure, dict) and bool(structure),
@@ -159,6 +169,8 @@ class Profile:
             _require(bool(rel), f"{stage}: file 不能为空")
             _require(rel.startswith("models/"),
                      f"{stage}: file 必须在 models/ 下，实际 {rel!r}")
+            _require(not Path(rel).is_absolute() and ".." not in Path(rel).parts,
+                     f"{stage}: file 不能含 `..`，实际 {rel!r}")
         selected = str(self.payload.get("selected") or "")
         if models:
             _require(selected in seen, f"selected={selected!r} 不在 models 里")

@@ -253,12 +253,12 @@ def test_two_datasets_load_independently() -> None:
 
     root = REPO_ROOT / "datasets"
     # `crh_2` 已随数据集整理移除；用现存的两个不同帧数的对象。
-    a, b = root / "crh_1", root / "crh_new"
+    a, b = root / "crh", root / "bala"
     if not (a.is_dir() and b.is_dir()):
-        pytest.skip("缺少仓库内数据集（crh_1 / crh_new）")
+        pytest.skip("缺少仓库内数据集（crh / bala）")
 
     cfg = load_config()
-    cfg.set("subject", "crh_1")          # 故意固定 subject
+    cfg.set("subject", "crh")          # 故意固定 subject
     cfg.set("runtime.device", "cpu")
     scene_a = load_scene(cfg, frames=4, data_dir=a)
     scene_b = load_scene(cfg, frames=4, data_dir=b)

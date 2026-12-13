@@ -147,7 +147,7 @@ class TorsoAsset:
     def save(self, path: Path) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        from .artifact import ARTIFACT_FINGERPRINT_KEY, fingerprint_if_dataset_dir
+        from live3dgsavatar.data.artifact import ARTIFACT_FINGERPRINT_KEY, fingerprint_if_dataset_dir
 
         payload = dict(
             verts=self.verts.astype(np.float32),
@@ -167,7 +167,7 @@ class TorsoAsset:
 
     @classmethod
     def load(cls, path: Path) -> "TorsoAsset":
-        from .artifact import validate_next_to_dataset
+        from live3dgsavatar.data.artifact import validate_next_to_dataset
 
         validate_next_to_dataset(Path(path), params={"kind": "torso_asset"},
                                  what="躯干资产")
@@ -187,7 +187,7 @@ class TorsoAsset:
         """`core.types.Mesh`（单帧 batch=1）。"""
         import torch
 
-        from ..core.types import Mesh
+        from live3dgsavatar.core.types import Mesh
         return Mesh(
             verts=torch.from_numpy(self.verts.astype(np.float32))[None].to(device),
             faces=torch.from_numpy(self.faces.astype(np.int32)).to(device),
