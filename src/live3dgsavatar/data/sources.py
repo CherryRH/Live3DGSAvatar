@@ -46,7 +46,7 @@ def supervised_end(total: int, *, split_mode: str = "all",
     `split_mode="all"`（默认）= 全量训练，返回 `total`；
     `"tail"` = 旧口径，末尾 `test_ratio` 不参与训练。
 
-    `make_repairs` 的参考帧选择、`train_avatar.sh` 的基帧失效判定都用它，
+    `make_repairs` 的参考帧选择与修复图缓存的失效判定都用它，
     否则"哪几帧算训练段"会出现多份互相差一帧的实现。
     """
     total = int(total)
@@ -527,5 +527,4 @@ class PrefetchSource:
                      limit: int | None = None):
         """验证遍历直接透传（预取对顺序遍历没意义，反而占内存）。"""
         return self.inner.iter_batches(batch_size, shuffle=shuffle, limit=limit)
-
 

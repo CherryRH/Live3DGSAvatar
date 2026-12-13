@@ -49,7 +49,6 @@ class TrainJob:
     name: str = "head"
     freeze_xyz: bool = False
     angle_weight: float = 0.0
-    resume_hard: bool = False
     flags: dict = field(default_factory=dict)
 
     def structure_path(self) -> Path:
@@ -86,7 +85,6 @@ def job_context(job: TrainJob):
         repair_dir=job.repairs_dir,
         freeze_xyz=bool(job.freeze_xyz),
         angle_weight=float(job.angle_weight),
-        resume_hard=bool(job.resume_hard),
     )
     for key, value in (job.flags or {}).items():
         setattr(ctx, key, value)

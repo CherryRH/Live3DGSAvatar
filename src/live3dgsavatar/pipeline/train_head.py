@@ -1,6 +1,7 @@
-"""纯头训练编排（rgb/base/avatar）：`scripts/train.py` 的实现。
+"""纯头训练编排：`TrainJob` → `build_settings` → `run_settings`。
 
-CLI 在 `live3dgsavatar.commands.train`；入口 `scripts/train.py` 只转发。
+入口是 `pipeline/job.py` 的 `run_job`；这里只依赖已解析的 `TrainSettings`，
+不再解析 argv。
 """
 
 from __future__ import annotations
@@ -10,9 +11,7 @@ import sys
 from pathlib import Path
 
 import live3dgsavatar  # noqa: F401
-from live3dgsavatar.pipeline import (apply_recipe, build_settings, load_recipe,
-                                     resolve_structure_config,
-                                     snapshot_structure_config)
+from live3dgsavatar.pipeline import snapshot_structure_config
 
 def run_settings(settings, ctx, cfg) -> int:
     """训练编排本体：只依赖已解析的 `TrainSettings`。
@@ -49,16 +48,6 @@ def run_settings(settings, ctx, cfg) -> int:
                                             settings.repair_final_weight)
     repair_per_batch = settings.repair_per_batch
     repair_alpha_weight = float(settings.repair_alpha_weight)
-    surface_spill, surface_margin, surface_every = (settings.surface_spill,
-                                                    settings.surface_margin,
-                                                    settings.surface_every)
-    surface_point, surface_normal, surface_scale = (settings.surface_point,
-                                                    settings.surface_normal,
-                                                    settings.surface_scale)
-    surface_size, surface_iso = settings.surface_size, settings.surface_iso
-    surface_max_scale, surface_outside, surface_bg = (settings.surface_max_scale,
-                                                      settings.surface_outside,
-                                                      settings.surface_bg)
     nv_enabled, nv_every = settings.nv_enabled, settings.nv_every
     nv_hole, nv_spill = settings.nv_hole, settings.nv_spill
     nv_margin, nv_alpha_min, nv_alpha_max = (settings.nv_margin,
@@ -377,15 +366,15 @@ def run_settings(settings, ctx, cfg) -> int:
                     if k not in ("xyz", "xyz_b")},
             scene_extent=plan.scene_extent)
         print("  位移   : 冻结几何初始化 xyz / xyz_b")
-    # 三档优先级已在 settings 里合并（CLI > 配方 xyz_lr > hard_surface.xyz_lr）。
-    hard_xyz_lr = settings.hard_xyz_lr
-    if hard_xyz_lr is not None:
+    # 优先级已在 settings 里合并（显式覆盖 > 配方 xyz_lr）。
+    xyz_lr = settings.xyz_lr
+    if xyz_lr is not None:
         from live3dgsavatar.training.plans import GroupPlan
         plan.groups["xyz"] = GroupPlan(
-            lr=float(hard_xyz_lr),
-            final_lr=float(hard_xyz_lr) * 0.1,
+            lr=float(xyz_lr),
+            final_lr=float(xyz_lr) * 0.1,
             max_steps=30000)
-        print(f"  硬位移 : xyz lr {hard_xyz_lr:g}（轻度）")
+        print(f"  xyz    : lr {xyz_lr:g}（配方覆盖）")
     if lr_scale != 1.0:
         plan = plan.scaled(lr_scale)
     def params_groups():
@@ -411,14 +400,6 @@ def run_settings(settings, ctx, cfg) -> int:
     objective.mask_out = (float(mask_out) if territory else 0.0)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
-    objective.surface_spill = surface_spill
-    objective.surface_point = surface_point
-    objective.surface_normal = surface_normal
-    objective.surface_scale = surface_scale
-    objective.surface_size = surface_size
-    objective.surface_iso = surface_iso
-    objective.surface_outside = surface_outside
-    objective.surface_bg = surface_bg
     objective.alpha = alpha_weight
     objective.geometry = 1.0 if geo_reg is not None else 0.0
     objective.ssim = ssim_weight
@@ -438,27 +419,11 @@ def run_settings(settings, ctx, cfg) -> int:
         loss_terms.append(f"nv_spill {nv_spill:g}")
     if nv_hole > 0:
         loss_terms.append(f"nv_hole {nv_hole:g}")
-    if surface_spill > 0:
-        loss_terms.append(f"surface_spill {surface_spill:g}")
     if region_masks is not None:
         loss_terms.append(
             f"regions(头/颈带/躯干 {region_loss_cfg[0]:g}/{region_loss_cfg[1]:g}"
             f"/{region_loss_cfg[2]:g}，带 {region_masks.band_px:g}px，"
             f"有效帧 {region_masks.valid_ratio:.0%})")
-    if surface_point > 0:
-        loss_terms.append(f"surface_point {surface_point:g}")
-    if surface_normal > 0:
-        loss_terms.append(f"surface_normal {surface_normal:g}")
-    if surface_scale > 0:
-        loss_terms.append(f"surface_scale {surface_scale:g}")
-    if surface_size > 0:
-        loss_terms.append(f"surface_size {surface_size:g}")
-    if surface_iso > 0:
-        loss_terms.append(f"surface_iso {surface_iso:g}")
-    if surface_outside > 0:
-        loss_terms.append(f"surface_outside {surface_outside:g}")
-    if surface_bg > 0:
-        loss_terms.append(f"surface_bg {surface_bg:g}")
     if repair_schedule != "none":
         loss_terms.append(f"修复图退火 {repair_schedule}"
                           f"（末权重 {repair_final_weight:g}）")
@@ -507,15 +472,13 @@ def run_settings(settings, ctx, cfg) -> int:
                   flush=True)
 
     last_eval: dict[str, float] = {}
-    geom_ref: dict[str, tuple] = {}
 
     evaluate = make_evaluator(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
         make_mesh=make_mesh, camera=camera, batch_size=batch_size,
         eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
-        surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
-        last_eval=last_eval,
+        forwards=forwards, last_eval=last_eval,
         mask_region=(layer if layer == "head" else None), masker=masker)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -780,5 +743,3 @@ def run_settings(settings, ctx, cfg) -> int:
         print(f"[error] {e}", file=sys.stderr)
         return 1
     return 0
-
-

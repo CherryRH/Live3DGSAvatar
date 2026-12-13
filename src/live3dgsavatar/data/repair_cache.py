@@ -1,6 +1,6 @@
 """修复图缓存的新鲜度判定：**修复图什么时候必须重生成**。
 
-这套逻辑原先写在 `train_avatar.sh` 的三段 heredoc 里（基帧变了 / 算法版本变了 /
+这套逻辑原先写在已删除的 `train_avatar.sh` 的三段 heredoc 里（基帧变了 / 算法版本变了 /
 base 模型被重训），既没法单测，也和 `make_repairs.py` 里的实现各写一遍。
 现在只在这里定义一次，shell 与 Python 都调它。
 
@@ -9,7 +9,7 @@ base 模型被重训），既没法单测，也和 `make_repairs.py` 里的实�
 | 项 | 失效条件 |
 |---|---|
 | 基帧 | `base_frame` 与当前口径算出的不同（头姿/表情/切分变了） |
-| 算法版本 | `repair_version` 与 `configs/train_avatar.yaml` 的 `repair.version` 不同 |
+| 算法版本 | `repair_version` 与阶段模板的 `repair.version` 不同 |
 | 来源模型 | `base_model_mtime` 早于当前 `model.ply`（base 重训/覆盖过） |
 | 产物 | `repairs/` 为空或缺失 |
 """

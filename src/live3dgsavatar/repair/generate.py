@@ -72,7 +72,7 @@ def parse_args(argv=None):
     from live3dgsavatar.pipeline.stages import apply_stage
 
     # 走同一套配置合并：阶段模板 → cfg，于是 `configs/local.yaml` 也能覆盖。
-    # ⚠️ 别再读旧配方：`train_avatar.yaml` 已删，静默回退会让这里全部吃默认值
+    # ⚠️ 别再读旧配方（`train_avatar.yaml` 等已删），静默回退会让这里全部吃默认值
     # （mask=key、refs_auto=2、无比例判据）。
     cfg = load_config()
     try:
@@ -127,7 +127,7 @@ def _supervised_end(total: int, cfg) -> int:
     """参与训练的最后一帧（不含）。修复图只应参考**训练用到的帧**。
 
     切分口径唯一来源是 `data.sources.supervised_end`（`ManifestSource`
-    与 `train_avatar.sh` 的基帧判定共用），这里只负责从 cfg 取参数。
+    与修复图缓存的基帧判定共用），这里只负责从 cfg 取参数。
     """
     from live3dgsavatar.data.sources import supervised_end
 
@@ -978,7 +978,7 @@ def main(argv=None) -> int:
                 "base_yaw": float(yaw_all[base_idx]),
                 "base_pitch": float(pitch_all[base_idx]),
                 "pitches": pitches,
-                # base 模型换了以后修复图必须重生成；train_avatar.sh 用这两项判断。
+                # base 模型换了以后修复图必须重生成；修复图缓存用这两项判断。
                 "base_model": str(base_ply),
                 "base_model_mtime": float(base_ply.stat().st_mtime),
                 "base_model_size": int(base_ply.stat().st_size),

@@ -62,30 +62,8 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
     p.add_argument("--model-config", type=Path, default=None,
                    help="模型结构配置（默认：模型目录里的 config.yaml，"
                         "没有就用仓库模板 configs/model.yaml）")
-    p.add_argument("--surface-spill-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面外半透明溢出的权重（默认取配置）")
-    p.add_argument("--surface-margin", type=int, default=None,
-                   help="几何初始化：surface_spill 的边界余量像素")
-    p.add_argument("--surface-every", type=int, default=None,
-                   help="几何初始化：每多少步计算一次表面 alpha 约束；默认取配置")
-    p.add_argument("--surface-point-weight", type=float, default=None,
-                   help="几何初始化：高斯中心到 FLAME 表面的距离权重")
-    p.add_argument("--surface-normal-weight", type=float, default=None,
-                   help="几何初始化：最短轴与面法线对齐权重")
-    p.add_argument("--surface-scale-weight", type=float, default=None,
-                   help="几何初始化：法向尺度压短权重")
-    p.add_argument("--surface-size-weight", type=float, default=None,
-                   help="几何初始化：切向尺度上限权重")
-    p.add_argument("--surface-iso-weight", type=float, default=None,
-                   help="几何初始化：切向两轴等长（小圆片）权重")
-    p.add_argument("--surface-max-scale", type=float, default=None,
-                   help="几何初始化：切向尺度上限（米）")
-    p.add_argument("--surface-outside-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面外 alpha 归零权重")
     p.add_argument("--alpha-weight", type=float, default=None,
                    help="alpha 直接监督权重：向 GT 前景 mask 回归（0=关）")
-    p.add_argument("--surface-bg-weight", type=float, default=None,
-                   help="几何初始化：FLAME 表面内、原图无数据区域的 alpha 归零权重")
     p.add_argument("--repair-dir", type=Path, default=None,
                    help="几何初始化：额外混入的 SyncFix 修复图目录")
     p.add_argument("--repair-schedule", default=None,
@@ -129,12 +107,8 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
                    help="copy=父不动+追加副本（偏软）；subdivide=父换成两个子高斯")
     p.add_argument("--densify-split-jitter", type=float, default=None,
                    help="分裂副本沿自身尺度的随机位移倍数（1σ；0=原地复制）")
-    p.add_argument("--hard-xyz-lr", type=float, default=None,
-                   help="分层全量阶段的 xyz 小学习率；缺省沿用默认")
-    p.add_argument("--hard-offset-cap", type=float, default=None,
-                   help="几何初始化：切空间偏移上限（米）；每步后投影，防止长训练缓慢外漂")
-    p.add_argument("--resume-hard", action="store_true",
-                   help=argparse.SUPPRESS)
+    p.add_argument("--xyz-lr", type=float, default=None,
+                   help="xyz 学习率覆盖（缺省沿用参数计划默认）")
     p.add_argument("--init-ply", type=Path, default=None,
                    help="从已有 PLY warm start（默认从 UV 绑定新建）")
 

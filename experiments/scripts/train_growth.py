@@ -10,11 +10,11 @@
 
 与另外两个入口的分工：
 
-- `scripts/train.py`：纯头层（FLAME + 牙齿），视角是**头转**；
+- 内核 `pipeline/train_head.py`：纯头层（FLAME + 牙齿），视角是**头转**；
 - `scripts/train_unified.py`：一个集合 = 头 + 静态躯干（复合拓扑，躯干来自资产）；
 - 本入口：一个集合 = 头 + **生出来的**躯干（自由高斯，不属于任何面）。
 
-不支持（会明确报错）：`--layer`、`--stage hard_surface`、`--repair-dir`。
+不支持（会明确报错）：`--layer`、`--repair-dir`。
 新视角监督关闭：它按 FLAME 表面判"溢出"，会把生出来的躯干判成溢出。
 """
 

@@ -1,8 +1,8 @@
-"""训练参数解析：**唯一**的"命令行 > 环境变量 > YAML > 兜底"落点。
+"""训练参数解析：**唯一**的"调用方覆盖 > 阶段模板 > YAML > 兜底"落点。
 
 为什么单独一层
 --------------
-`scripts/train.py` 原来是 1900 行、近百个扁平 flag，每个参数都写一遍
+已删除的旧入口 `scripts/train.py` 原来是 1900 行、近百个扁平 flag，每个参数都写一遍
 `args.X if args.X is not None else cfg.get("train.pipeline.X", default)`。
 于是同一个默认值会散落在：YAML、脚本、三个 `.sh` 入口、文档里，
 改一处不生效，也没法在测试里断言"解析出来的到底是什么"。
@@ -11,7 +11,7 @@
 
 - `settings.TrainSettings` 是**唯一**的解析结果（frozen dataclass）；
 - 默认值只出现在两处：`configs/*.yaml`（首选）与本文件里带注释的兜底；
-- `scripts/train.py` 只做编排，不再自己读 `cfg`；
+- `pipeline/train_head.py` 只做编排，不再自己读 `cfg`；
 - 单元测试可以直接喂一个假 Namespace + 假 Config 断言结果。
 
 命令行 flag 只保留"实验时真要临时改"的项；其余一律走配置。
@@ -29,7 +29,7 @@ from ..data.masks import MaskSpec
 
 __all__ = ["TrainSettings", "RegionsSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
-           "load_recipe", "apply_recipe"]
+           "apply_recipe"]
 
 #: 仓库根（`src/live3dgsavatar/pipeline/settings.py` 上溯 3 层）
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -114,10 +114,10 @@ class RegionsSettings:
 class AvatarDensifySettings:
     """avatar 的可选加密参数（`--densify`）。
 
-    来源：`configs/train_<family>.yaml` 的 `densify` 块（由 `apply_recipe`
-    落到 `train.pipeline.densify`），命令行逐项覆盖。以前这组值只在 shell 里
-    展开成 CLI，直接跑 `scripts/train.py --recipe avatar --densify` 会拿到
-    代码里的另一套字面量 —— 这里收成一份。
+    来源：阶段模板的 `densify` 块（由 `apply_recipe` 落到
+    `train.pipeline.densify`），调用方逐项覆盖。以前这组值只在 shell 里
+    展开成 CLI；直接构造 `TrainJob` 并打开 densify 会拿到代码里的另一套
+    字面量 —— 这里收成一份。
     """
 
     enabled: bool = False
@@ -137,7 +137,7 @@ class AvatarDensifySettings:
 class TrainSettings:
     """一次训练的全部解析结果（不可变）。
 
-    字段名与 `scripts/train.py` 里的局部变量一一对应，**不再有第二处默认值**。
+    字段名与训练编排里的局部变量一一对应，**不再有第二处默认值**。
     """
 
     # ---- 对象与路径 ----
@@ -190,23 +190,8 @@ class TrainSettings:
     repair_per_batch: int | None
     repair_alpha_weight: float
 
-    # ---- 几何初始化（hard_surface）----
-    surface_spill: float
-    surface_margin: int
-    surface_every: int
-    surface_point: float
-    surface_normal: float
-    surface_scale: float
-    surface_size: float
-    surface_iso: float
-    surface_max_scale: float
-    surface_outside: float
-    surface_bg: float
-    init_ply_for_hard: bool = False
-    #: 几何初始化阶段的 xyz 学习率；`None` = 沿用主计划。
-    hard_xyz_lr: float | None = None
-    #: 几何初始化阶段的切空间偏移上限（米，每步投影）。
-    hard_max_offset: float = 0.003
+    #: xyz 学习率覆盖；`None` = 沿用 `ParameterPlan` 的默认计划。
+    xyz_lr: float | None = None
 
     # ---- 新视角监督 ----
     nv_enabled: bool = False
@@ -305,7 +290,7 @@ _RECIPE_TO_CFG = {
     "alpha_weight": "train.pipeline.alpha_weight",
     "spill_weight": "train.pipeline.novel_view.spill_weight",
     # avatar 的修复图混采：以前只在 `.sh` 里展开成 CLI，直接跑
-    # `scripts/train.py --recipe avatar` 会静默用默认值（schedule=none）。
+    # 直接构造 job 时会静默用默认值（schedule=none）。
     "repair_schedule": "train.pipeline.repair.schedule",
     "repair_final_weight": "train.pipeline.repair.final_weight",
     "repair_per_batch": "train.pipeline.repair.per_batch",
@@ -320,13 +305,12 @@ _RECIPE_TO_CFG = {
     "xyz_lr": "train.pipeline.xyz_lr",
     "tex_size": "train.pipeline.tex_size",
     "model_config": "train.pipeline.model_config",
-    # 整块配置：几何正则 / mask / 划分 / 选模 / 新视角 / 硬表面 / 模型族参数
+    # 整块配置：几何正则 / mask / 划分 / 选模 / 新视角 / 初始化
     "geometry": "train.pipeline.geometry",
     "mask": "train.pipeline.mask",
     "split": "train.pipeline.split",
     "selection": "train.pipeline.selection",
     "novel_view": "train.pipeline.novel_view",
-    "hard_surface": "train.pipeline.hard_surface",
     "init": "train.pipeline.init",
     # 通用训练键：阶段模板（configs/stages/*.yaml）要能完整表达默认值，
     # 不能依赖 configs/train.yaml 兜底（那是 unified/growth 的遗留全局）。
@@ -404,28 +388,9 @@ _BLOCK_KEYS = {
         "offset_smooth", "normal_smooth", "scale_smooth",
         "basis_offset_smooth", "basis_rotation_smooth", "normal_align",
         "scale_soft", "scale_soft_mm", "basis_l2", "start"},
-    "train.pipeline.hard_surface": {
-        "spill_weight", "margin", "every", "point_weight", "normal_weight",
-        "scale_weight", "size_weight", "iso_weight", "max_scale",
-        "outside_weight", "bg_weight", "max_offset", "xyz_lr",
-        "early_stop_after"},
 }
 
 _RECIPE_META = ("recipe", "family", "name", "note")
-
-
-def load_recipe(name: str) -> dict:
-    """读取 `configs/train_<name>.yaml`；入口只传 recipe 名，不传具体参数。"""
-    import yaml
-
-    # 内核只读 `configs/`；experiments 用自己的加载器（experiments/apply.py）。
-    path = REPO_ROOT / "configs" / f"train_{name}.yaml"
-    if not path.is_file():
-        raise SystemExit(f"[error] 找不到训练配方：{path}")
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(raw, dict):
-        raise SystemExit(f"[error] 配方必须是 mapping：{path}")
-    return raw
 
 
 def apply_recipe(cfg, recipe: dict) -> None:
@@ -479,13 +444,11 @@ def _optional_int(value) -> int | None:
 def _resolve_xyz_lr(args, cfg) -> float | None:
     """xyz 学习率的覆盖值。
 
-    优先级：`--hard-xyz-lr` > 配方里的 `xyz_lr`（任何阶段都生效，avatar 的
-    低 lr 就是它）> `hard_surface.xyz_lr`（只在几何初始化阶段生效）。
-
-    以前第一档不看阶段、第二档不存在，于是"配方里的 xyz_lr"只有走 `.sh`
-    才生效；把三档合并在这里，行为对 CLI 和配方都一致。
+    优先级：显式覆盖（`TrainContext.xyz_lr`，即实例 yaml / 调用方设置）>
+    配方里的 `xyz_lr`（`configs/stages/*.yaml`，`fit` 为 null、
+    `repair` 用低 lr）。两档在这里合并，调用方不需要自己判断。
     """
-    explicit = getattr(args, "hard_xyz_lr", None)
+    explicit = getattr(args, "xyz_lr", None)
     if explicit is not None:
         return float(explicit)
     from_recipe = _optional_float(cfg.get("train.pipeline.xyz_lr"))
@@ -656,37 +619,6 @@ def build_settings(args, cfg) -> TrainSettings:
     else:
         early_stop_after = max(0, blend_start + 1000)
 
-    surface = {
-        "spill": float(_pick(args, "surface_spill_weight", cfg,
-                             "train.pipeline.hard_surface.spill_weight", 0.05, float)),
-        "margin": int(_pick(args, "surface_margin", cfg,
-                            "train.pipeline.hard_surface.margin", 4, int)),
-        "every": int(_pick(args, "surface_every", cfg,
-                           "train.pipeline.hard_surface.every", 10, int)),
-        "point": float(_pick(args, "surface_point_weight", cfg,
-                             "train.pipeline.hard_surface.point_weight", 2000.0, float)),
-        "normal": float(_pick(args, "surface_normal_weight", cfg,
-                              "train.pipeline.hard_surface.normal_weight", 0.10, float)),
-        "scale": float(_pick(args, "surface_scale_weight", cfg,
-                             "train.pipeline.hard_surface.scale_weight", 0.05, float)),
-        "size": float(_pick(args, "surface_size_weight", cfg,
-                            "train.pipeline.hard_surface.size_weight", 1.0, float)),
-        "iso": float(_pick(args, "surface_iso_weight", cfg,
-                           "train.pipeline.hard_surface.iso_weight", 0.1, float)),
-        "max_scale": float(_pick(args, "surface_max_scale", cfg,
-                                 "train.pipeline.hard_surface.max_scale", 0.0020, float)),
-        "outside": float(_pick(args, "surface_outside_weight", cfg,
-                               "train.pipeline.hard_surface.outside_weight", 1.0, float)),
-        "bg": float(_pick(args, "surface_bg_weight", cfg,
-                          "train.pipeline.hard_surface.bg_weight", 1.0, float)),
-    }
-    if surface["every"] <= 0:
-        raise SystemExit("[error] --surface-every 必须为正")
-    # 表面约束只属于已删除的几何初始化相；头层一律清零（防止误开）。
-    for key in ("spill", "point", "normal", "scale", "size", "iso",
-                "outside", "bg"):
-        surface[key] = 0.0
-
     nv_enabled = nv["every"] > 0 and (nv["hole"] > 0 or nv["spill"] > 0)
     if nv_enabled and not nv_yaws:
         raise SystemExit("[error] 新视角监督需要至少一个 --nv-yaws")
@@ -783,17 +715,7 @@ def build_settings(args, cfg) -> TrainSettings:
         repair_final_weight=repair_final_weight,
         repair_per_batch=repair_per_batch,
         repair_alpha_weight=repair_alpha_weight,
-        surface_spill=surface["spill"], surface_margin=surface["margin"],
-        surface_every=surface["every"], surface_point=surface["point"],
-        surface_normal=surface["normal"], surface_scale=surface["scale"],
-        surface_size=surface["size"], surface_iso=surface["iso"],
-        surface_max_scale=surface["max_scale"],
-        surface_outside=surface["outside"], surface_bg=surface["bg"],
-        init_ply_for_hard=bool(args.resume_hard),
-        hard_xyz_lr=_resolve_xyz_lr(args, cfg),
-        hard_max_offset=float(
-            args.hard_offset_cap if args.hard_offset_cap is not None
-            else cfg.get("train.pipeline.hard_surface.max_offset", 0.003)),
+        xyz_lr=_resolve_xyz_lr(args, cfg),
         nv_enabled=nv_enabled, nv_every=nv["every"], nv_hole=nv["hole"],
         nv_spill=nv["spill"], nv_margin=nv["margin"],
         nv_alpha_min=nv["alpha_min"], nv_alpha_max=nv["alpha_max"],

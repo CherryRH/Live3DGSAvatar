@@ -3,7 +3,7 @@
 一段话概括：**在一套复合拓扑上训一个高斯集**，靠归属把"哪些行属于躯干"
 固定下来，再用梯度分配让静态段只学外观。
 
-与 `scripts/train.py` 的编排差别（其余全部走同一批模块）：
+与内核 `train_head.py` 的编排差别（其余全部走同一批模块）：
 
 | 环节 | 纯头层 | 统一模型 |
 |---|---|---|
@@ -38,7 +38,7 @@ def _reject(args, settings: UnifiedSettings) -> None:
     if train.layer != "all":
         raise SystemExit(
             f"[error] 统一模型不接受 --layer {train.layer}；"
-            "分层训练走 scripts/train.py")
+            "分层训练走内核的 train_head.py")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
     if settings.train.mask.kind != "full":
@@ -248,11 +248,11 @@ def run(args, cfg) -> int:
                     if k not in ("xyz", "xyz_b")},
             scene_extent=plan.scene_extent)
         print("  位移   : 冻结 xyz / xyz_b（只训外观与形变基）")
-    if getattr(args, "hard_xyz_lr", None) is not None:
+    if getattr(args, "xyz_lr", None) is not None:
         # avatar 配方用 2e-4：几何慢慢移动，靠外观项把形状"雕"出来
         from live3dgsavatar.training.plans import GroupPlan
 
-        xyz_lr = float(args.hard_xyz_lr)
+        xyz_lr = float(args.xyz_lr)
         plan.groups["xyz"] = GroupPlan(lr=xyz_lr, final_lr=xyz_lr * 0.1,
                                        max_steps=30000)
         print(f"  位移 lr : {xyz_lr:g}（低 lr，几何慢速细化）")

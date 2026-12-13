@@ -10,13 +10,13 @@
     python scripts/train_unified.py --subject <对象> --work-name unified \\
         --init-ply models/<对象>/unified/model.ply --regions
 
-**与 `scripts/train.py` 的分工**：那边是分层路线（纯头层 / 独立躯干层），
-这边是统一路线。两者共用 `src/live3dgsavatar/` 里的库（数据源、渲染、目标
+**与内核的分工**：内核（`pipeline/train_head.py`）是纯头路线，这边是统一路线。
+两者共用 `src/live3dgsavatar/` 里的库（数据源、渲染、目标
 函数、训练循环、存档与报告）；本脚本只解析命令行并转交给
 `unified.pipeline.run`，编排逻辑在 `src/live3dgsavatar/unified/pipeline.py`。
 
-不支持（会明确报错）：`--layer`、`--stage hard_surface`、`--repair-dir`、
-`--mask surface`。原因见 `docs/UNIFIED.md`。
+不支持（会明确报错）：`--layer`、`--repair-dir`、`--mask surface`。
+原因见 `docs/UNIFIED.md`。
 """
 
 from __future__ import annotations

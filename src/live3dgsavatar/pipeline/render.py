@@ -1,17 +1,8 @@
 """训练用的渲染入口：`render_fn` 与表面 mask 缓存。
 
-为什么从 `scripts/train.py` 搬出来
-----------------------------------
-`render_fn` 原来是 `main()` 里的一个 170 行闭包，抓了 20 多个局部变量
-（stage/surface_*/nv_*/pose_driver/supported_face/...），后果是：
-
-- 没有任何单元测试能构造它，只能靠"跑一次训练"验证；
-- 改一个 surface 权重要横跨脚本和配置两处；
-- 几何初始化与主阶段的差异藏在 `if stage == ...` 里，读起来靠猜。
-
-现在构造参数显式列出（`RenderSetup` + 关键字参数），调用方（`scripts/train.py`）
-只负责把上下文备齐。行为完全不变：同样的 ForwardOptions、同样的采样顺序、
-同样的损失项挂载。
+`RenderSetup` 显式列出所有开关与权重（来自 `TrainSettings`），调用方
+（`pipeline/train_head.py`）只负责把上下文备齐；不再有闭包抓局部变量，
+也没有"哪一步开哪个分支"的隐式阶段判断。
 
 ⚠️ 这里**不做**验证：验证走 `pipeline/evaluate.py` 的纯推理路径，
 原因见那边的 docstring。
@@ -31,8 +22,8 @@ from ..core.render.faceid import face_id_map
 from ..core.types import Camera, Mesh
 from ..training.forward import ForwardOptions, forward_avatar
 from ..training.losses import (alpha_hole_loss, local_ssim_loss,
-                               outside_alpha_loss, surface_bg_alpha_loss,
-                               surface_spill_loss, weighted_l1)
+                               outside_alpha_loss, surface_spill_loss,
+                               weighted_l1)
 
 __all__ = ["RenderSetup", "SurfaceMaskCache", "ForwardBundle",
            "make_render_fn"]
@@ -348,5 +339,4 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
             out_nv.alpha, surface_nv.unsqueeze(0).unsqueeze(0),
             margin=setup.nv_margin, alpha_min=setup.nv_alpha_min,
             alpha_max=setup.nv_alpha_max)
-
 

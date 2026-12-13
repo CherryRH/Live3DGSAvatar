@@ -1,7 +1,7 @@
 """训练用的数据源组合器（真实帧 + 修复帧）。
 
-`MixedHardSource` 原本内联在 `scripts/train.py` 的 `main()` 里，导致：
-它拿不到单元测试、又被 `train_avatar.sh`/`train_base.sh` 的语义间接依赖。
+`MixedHardSource` 原本内联在旧训练入口的 `main()` 里，导致：
+它拿不到单元测试、又被旧 shell 入口的语义间接依赖。
 挪成模块后可以离线构造 `Batch` 验证混批比例与退火曲线。
 """
 

@@ -215,7 +215,6 @@ def _evaluator(**kw):
         avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
         make_mesh=_make_mesh, camera=_camera(), batch_size=1,
         eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=1,
-        surfaces=_AllTrueSurfaces(),
         forwards=ForwardBundle.from_setup(RenderSetup()))
     base.update(kw)
     return make_evaluator(**base)
@@ -310,7 +309,6 @@ def test_evaluator_mask_region_restricts_psnr() -> None:
             avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
             make_mesh=_make_mesh, camera=_camera(), batch_size=1,
             eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=0,
-            surfaces=_AllTrueSurfaces(),
             forwards=ForwardBundle.from_setup(RenderSetup()),
             mask_region="torso")(_Src())
     # 只看躯干区：预测与目标完全一致 → PSNR 上限

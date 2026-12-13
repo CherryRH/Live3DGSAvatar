@@ -205,7 +205,7 @@ FIELDS: tuple[Field, ...] = (
        editable=True, minimum=0.0, maximum=1.0, step=0.05,
        help="0 表示只看人物区域"),
     _f("train.pipeline.enabled", "启用训练管线", "train", "bool", order=120,
-       editable=True, help="关闭后 scripts/train.py 直接报错退出", requires="reload"),
+       editable=True, help="关闭后训练入口直接报错退出", requires="reload"),
     _f("train.pipeline.iterations", "训练步数", "train", "int", order=110,
        editable=True, minimum=1, maximum=1_000_000,
        help="默认 5 万步；冒烟可设几千", requires="reload"),

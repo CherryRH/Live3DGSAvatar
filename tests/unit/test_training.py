@@ -153,15 +153,6 @@ def test_objective_mask_weight_includes_background() -> None:
     assert p1["l1"] == pytest.approx(0.5, rel=1e-5)
 
 
-def test_objective_surface_terms() -> None:
-    """硬表面阶段按 extras 计入真实视角的 surface_spill。"""
-    total, parts = Objective(l1=0.0, surface_spill=3.0)(
-        pred=torch.zeros(1, 3, 4, 4), target=torch.zeros(1, 3, 4, 4),
-        extras={"surface_spill": torch.tensor(0.2)})
-    assert float(total) == pytest.approx(0.6, abs=1e-6)
-    assert parts["surface_spill"] == pytest.approx(0.2)
-
-
 def test_objective_alpha_term() -> None:
     pred = torch.zeros(1, 3, 4, 4)
     target = torch.zeros(1, 3, 4, 4)
@@ -835,30 +826,6 @@ def test_angle_weights_favours_large_yaw() -> None:
     assert w[2] > w[1] > w[0]
 
 
-def test_hard_surface_terms_align_short_axis() -> None:
-    """贴面/法线/法向尺度三项在理想高斯上应接近 0。"""
-    from live3dgsavatar.core.types import GaussianSet, Mesh
-    from live3dgsavatar.training.geometry import hard_surface_terms
-
-    mesh = Mesh(
-        verts=torch.tensor([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
-                             [0.0, 1.0, 0.0]]]),
-        faces=torch.tensor([[0, 1, 2]]), uvs=torch.zeros(3, 2),
-        uv_faces=torch.tensor([[0, 1, 2]]))
-    g = GaussianSet(
-        xyz=torch.tensor([[[1 / 3, 1 / 3, 0.0]]]),
-        rotation=torch.tensor([[[1.0, 0, 0, 0]]]),
-        scaling=torch.tensor([[[0.1, 0.1, 0.01]]]),
-        opacity=torch.ones(1, 1, 1), color=torch.zeros(1, 1, 1, 3),
-        space="world")
-    bary = torch.tensor([[1 / 3, 1 / 3, 1 / 3]])
-    terms = hard_surface_terms(g, mesh, torch.tensor([0]), bary)
-    assert float(terms["surface_point"]) < 1e-8
-    assert float(terms["surface_normal"]) < 1e-6
-    assert float(terms["surface_scale"]) == 0.0
-
-
-
 # ------------------------------------------------ 分裂后的优化器参数刷新 --
 
 
@@ -901,8 +868,8 @@ def test_target_image_rgb_is_padded_to_rgba() -> None:
     """内核固定按 RGBA 读第 4 通道；只给 RGB 会越界读一整张平面。
 
     这不是"少一个通道的小问题"：越界读是否触发 CUDA illegal memory
-    access 取决于显存分配位置，表现为随机崩溃（hard_surface 训练起手
-    就炸、验证/存档阶段炸，重启后又可能正常）。
+    access 取决于显存分配位置，表现为随机崩溃（旧训练器起手就炸、
+    验证/存档阶段炸，重启后又可能正常）。
     """
     from live3dgsavatar.core.render.rasterizer import _normalize_target_image
     from live3dgsavatar.core.types import Camera

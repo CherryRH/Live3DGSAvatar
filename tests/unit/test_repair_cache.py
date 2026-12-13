@@ -1,6 +1,6 @@
 """修复图新鲜度判定：`data/repair_cache.py`。
 
-这套逻辑原先散在 `train_avatar.sh` 的三段 heredoc 里（基帧 / 算法版本 /
+这套逻辑原先散在已删除的 `train_avatar.sh` 的三段 heredoc 里（基帧 / 算法版本 /
 base mtime），既不能单测，也和 `make_repairs.py` 各写一遍。搬到 `src/` 之后
 用"改一个条件、看是否报出对应原因"的方式把矩阵钉住。
 """
