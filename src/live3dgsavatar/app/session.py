@@ -227,6 +227,10 @@ class Session:
         self._target_lock = threading.Lock()
         #: PSNR 缓存 `(key, value, at)` —— 同一帧短期内不重算
         self._psnr_cache = None
+        #: 该 avatar 的 mask 口径（来自 `profile.mask`）与 head-surface mask 读取器
+        self._profile_mask: dict = {}
+        self._masker = None
+        self._mask_lock = threading.Lock()
         #: 模型自带数据集的拓扑 `(顶点数, 面数)` —— 切换驱动数据集时用它校验。
         #: ⚠️ 不能用 `avatar.num_basis`：那是约简基的**个数 K**，不是顶点数。
         #:    切换数据集时比较 (顶点数, 面数)。
@@ -249,64 +253,84 @@ class Session:
         #: 已加载模型的对象/版本（未加载时为空串）。
         #: 不从 `cfg.subject` 反推：配置里可能还没选，或刚被改过。
         self.model_subject: str = ""
+        self.model_name: str = ""
+        #: 当前阶段（`models/model_<stage>.ply` 的 stage）
+        self.model_stage: str = ""
+        #: 兼容旧字段：等于 `model_name`（前端旧逻辑仍把它当"版本"）
         self.model_work_name: str = ""
 
     # ------------------------------------------------------------ 加载 --
 
     def load_model(self, subject: str | None = None,
-                   work_name: str | None = None) -> dict:
-        """载入模型与数据集。切换模型时调用。
+                   work_name: str | None = None,
+                   stage: str | None = None) -> dict:
+        """载入某个 avatar 的一个阶段模型（`avatars/<subject>/<name>`）。
+
+        `work_name` 是 avatar 的**名字**（`avatars/<subject>/<name>`）；
+        `stage` 缺省用 `profile.selected`。
 
         Raises:
-            FileNotFoundError: 模型或数据集不存在（消息里给出解析路径）
+            FileNotFoundError: avatar/模型/数据集不存在（消息里给出解析路径）
             RuntimeError: 需要 GPU 但不可用
         """
         subject = (subject or self.cfg.get("subject") or "").strip() or None
-        work_name = (work_name or self.cfg.get("work_name") or "").strip() or None
-        if subject is None or work_name is None:
+        name = (work_name or self.cfg.get("work_name") or "").strip() or None
+        if subject is None or name is None:
             raise ValueError(
-                "还没有选择模型。请在右侧「模型」里选对象与版本，"
-                "或用 POST /api/model 指定 subject 与 work_name。")
+                "还没有选择模型。请在「模型」里选对象/名字/阶段，"
+                "或用 POST /api/model 指定 subject、name、stage。")
 
-        # 记住旧选择：加载失败时恢复，否则输入框显示新模型、实际渲染旧模型
+        # 记住旧选择：加载失败时恢复，否则界面显示新模型、实际渲染旧模型
         prev = (self.cfg.get("subject"), self.cfg.get("work_name"))
         self.cfg.set("subject", subject)
-        self.cfg.set("work_name", work_name)
+        self.cfg.set("work_name", name)
         try:
-            return self._load_model_locked(subject, work_name)
+            return self._load_model_locked(subject, name, stage)
         except Exception:
             self.cfg.set("subject", prev[0])
             self.cfg.set("work_name", prev[1])
             raise
 
-    def _load_model_locked(self, subject: str, work_name: str) -> dict:
+    def _load_model_locked(self, subject: str, name: str,
+                           stage: str | None = None) -> dict:
         """真正加载；失败时由 `load_model` 负责把配置恢复成旧值。"""
         if not torch.cuda.is_available():
             raise RuntimeError(
                 "GUI 后端需要可用的 NVIDIA GPU（渲染无法降级到 CPU）。"
                 "请在能访问 GPU 的终端运行。")
 
+        from ..avatar import default_stage, resolve_avatar
+        from ..core.avatar import AvatarConfig
         from ..core.io import load_ply
         from ..core.render import SimpleRasterizer
         from ..core.types import Camera
         from ..data.scene import load_scene
 
         cfg = self.cfg
-        model_ply = resolve_model_ply(cfg)
+        ref = resolve_avatar(cfg, subject, name)
+        stage = default_stage(ref, stage)
+        model_ply = ref.model_file(stage)
+        if not model_ply.is_file():
+            raise FileNotFoundError(
+                f"{ref.root} 里没有阶段 {stage!r} 的模型：{model_ply}\n"
+                "        先训练该阶段（avatar 的 train 子命令，--stage …）")
+        # 数据集按 avatar 记录的名字解析；`cfg.subject` 是 load_scene 找数据的键
+        cfg.set("subject", ref.dataset)
         # 预载帧数：默认 -1（全部）。帧数据很小（254 帧约 15 MiB），
         # 载入全部才能让「数据集帧」滑块走满全程。
         # ⚠️ 不要改用 `render.frames`（那是渲染测试的采样量，会让滑块被夹住）。
         preload = int(cfg.get("app.preload_frames", -1))
         # 分层的"合并模型"带一段逐帧不动的静态子网格（躯干）；它把拓扑扩展成
         # FLAME + 躯干，一个 avatar 就能渲染两层。没有就返回 None，走原路径。
-        from ..data.static_layer import resolve_static_mesh
-        static_path = resolve_static_mesh(model_ply.parent)
+        # 静态躯干（extend）已隔离到 experiments/torso；内核只渲染纯头 avatar。
+        static_path = None
         # ⚠️ 显式给出设备：`load_scene` 会把**帧、拓扑、相机**统一搬到该设备，
         #    下面的 `load_ply(device="cuda")` 与 `Camera.to("cuda")` 才与之一致。
         scene = load_scene(cfg, frames=preload, device=self.device,
                            static_mesh=static_path)
 
-        av_cfg = resolve_avatar_config(cfg, model_ply)
+        # 形状来自 profile（不再依赖模型目录里的 config.yaml）
+        av_cfg = AvatarConfig.from_dict(ref.structure)
         try:
             avatar = load_ply(model_ply, config=av_cfg, device=self.device)
             # 生长模型没有 static_mesh：靠"自由高斯"判定它有没有身体
@@ -334,7 +358,9 @@ class Session:
         self.avatar = avatar
         self.model_path = model_ply
         self.model_subject = str(subject)
-        self.model_work_name = str(work_name)
+        self.model_name = str(name)
+        self.model_stage = str(stage)
+        self.model_work_name = str(name)   # 兼容旧前端字段
         self._active_dataset_dir = resolve_data_dir(cfg)
         if scene.num_frames > 0:
             self._model_topology = (int(scene.frames[0]["mesh"].shape[0]),
@@ -352,6 +378,10 @@ class Session:
         self._mesh_cache.clear()
         self._target_cache = None
         self._psnr_cache = None
+        # mask 口径来自 avatar 的 profile；换模型时重建读取器
+        self._profile_mask = dict(ref.mask or {})
+        with self._mask_lock:
+            self._masker = None
         with self._target_lock:
             self._target_store.clear()
             self._target_inflight.clear()
@@ -399,9 +429,7 @@ class Session:
             return self.state()
 
         preload = int(self.cfg.get("app.preload_frames", -1))
-        from ..data.static_layer import resolve_static_mesh
-        static_path = (resolve_static_mesh(self.model_path.parent)
-                       if self.model_path is not None else None)
+        static_path = None   # 复合躯干模型已隔离（experiments/torso）
         scene = load_scene(self.cfg, frames=preload, device=self.device,
                            data_dir=data_dir, static_mesh=static_path)
 
@@ -425,6 +453,9 @@ class Session:
         self._mesh_cache.clear()
         self._target_cache = None
         self._psnr_cache = None
+        # 换数据集：surface mask 缓存随数据集失效；mask 口径仍是该 avatar 的
+        with self._mask_lock:
+            self._masker = None
         with self._target_lock:
             self._target_store.clear()
             self._target_inflight.clear()
@@ -512,6 +543,8 @@ class Session:
         cfg = self.cfg
         out: dict = {
             "subject": self.model_subject or str(cfg.get("subject") or ""),
+            "name": self.model_name or str(cfg.get("work_name") or ""),
+            "stage": self.model_stage,
             "work_name": self.model_work_name or str(cfg.get("work_name") or ""),
             "render": self.params.to_dict(),
             "drive": self.params.to_drive_dict(),
@@ -905,6 +938,12 @@ class Session:
             self._target_cache = None
             return None, None
         target, mask = item
+        # 纯头模型只对 FLAME 支撑面负责：PSNR 固定用「前景 ∩ 头表面」，
+        # 与 `avatar eval` 的口径一致。躯干/肩部在 surface 之外，不能被算进来
+        # （否则衣服一占面积，读数就从 ~30 dB 掉到个位数）。
+        surface = self._surface_mask(index, w, h)
+        if surface is not None:
+            mask = mask & surface
         self._target_cache = (key, target, mask)
 
         # PSNR：同帧号短期内复用。播放时帧号每帧都变，就每帧都算 —— 那是
@@ -915,10 +954,37 @@ class Session:
                 and now - cached_psnr[2] < 0.5):
             psnr = cached_psnr[1]
         else:
-            full, masked = psnr_pair(rgb.numpy(), target, mask)
-            psnr = masked if masked is not None else full
+            _full, masked = psnr_pair(rgb.numpy(), target, mask)
+            psnr = masked              # 固定 mask 内；无有效像素时给 None
             self._psnr_cache = (key, psnr, now)
         return torch.from_numpy(target), psnr
+
+    def _surface_mask(self, index: int, w: int, h: int):
+        """当前帧的头表面 mask（`profile.mask` 口径）；不可用时 ``None``。"""
+        import numpy as np
+        from PIL import Image
+
+        from ..data.masks import FrameMasks, MaskSpec
+
+        if not self._profile_mask or self._active_dataset_dir is None:
+            return None
+        spec = MaskSpec.from_dict(self._profile_mask)
+        if not spec.enabled:
+            return None
+        path = Path(self._active_dataset_dir) / "surface_masks.npz"
+        if not path.is_file():
+            return None
+        with self._mask_lock:
+            if self._masker is None:
+                self._masker = FrameMasks(path, spec)
+            masker = self._masker
+        if not 0 <= int(index) < len(masker):
+            return None
+        mask = masker.mask(int(index))[0, 0].numpy()
+        if (mask.shape[1], mask.shape[0]) != (w, h):
+            mask = np.asarray(
+                Image.fromarray(mask).resize((w, h), Image.NEAREST), dtype=bool)
+        return mask
 
     # ------------------------------------------------- 对比帧（解码/预取） --
 
@@ -1109,7 +1175,7 @@ class Session:
         if not self.ready:
             return "（未加载）"
         w, h = self.output_size()
-        return (f"{self.model_subject}/{self.model_work_name} · "
+        return (f"{self.model_subject}/{self.model_name}:{self.model_stage} · "
                 f"{self.avatar.num_gaussians} 高斯 · K={self.avatar.num_basis} · "
                 f"输出 {w}×{h} · 模型 {self.model_path}")
 
@@ -1173,5 +1239,8 @@ class Session:
         return index
 
     def model_dir_hint(self) -> str:
-        """模型缺失时给出的提示路径。"""
-        return str(model_dir(self.cfg))
+        """avatar 包缺失时给出的提示路径。"""
+        from ..avatar import avatars_root
+
+        return (f"{avatars_root(self.cfg)}/<对象>/<名字>/"
+                "（profile.yaml + models/model_<stage>.ply）")

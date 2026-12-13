@@ -235,8 +235,11 @@ def test_models_endpoint_lists_models_and_current() -> None:
     assert endpoint is not None, "缺少 /api/models 路由"
 
     payload = asyncio.run(endpoint())
-    assert "models" in payload and "current" in payload
-    assert {"subject", "work_name"} <= set(payload["current"])
+    assert "avatars" in payload and "current" in payload
+    assert {"subject", "name", "stage"} <= set(payload["current"])
+    assert isinstance(payload["avatars"], list)
+    for item in payload["avatars"]:
+        assert {"subject", "name", "stages", "selected", "dataset"} <= set(item)
 
 
 # ------------------------------------------------ 构建数据集：图像搬运 --

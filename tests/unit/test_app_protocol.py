@@ -520,3 +520,21 @@ def test_merge_params_rejects_out_of_range_view() -> None:
         merge_params({}, {"view": {"yaw": 100.0}})
     with pytest.raises(ValueError, match="view.pitch"):
         merge_params({}, {"view": {"pitch": -45.0}})
+
+
+def test_ws_origin_check_reads_session_config() -> None:
+    """WS 握手的 Origin 校验必须读会话配置（曾因漏传 cfg 抛 NameError）。"""
+    from types import SimpleNamespace
+
+    from live3dgsavatar.app.server import _ws_origin_allowed
+
+    class _Cfg:
+        def get(self, key, default=None):
+            return {"app.host": "localhost"}.get(key, default)
+
+    session = SimpleNamespace(cfg=_Cfg())
+    ws = SimpleNamespace(headers={})
+    assert _ws_origin_allowed(ws, session), "没有 Origin 的客户端应放行"
+
+    ws_bad = SimpleNamespace(headers={"origin": "http://evil.example"})
+    assert not _ws_origin_allowed(ws_bad, session), "跨站 Origin 必须拒绝"

@@ -152,18 +152,19 @@ const controls = new Controls(document, {
   onParams(msg) {
     source?.send(msg);
   },
-  onLoadModel({ subject, work_name }) {
+  onLoadModel({ subject, name, stage }) {
     if (mock) {
       controls.showModelError("mock 模式下不能切换模型（请先连后端）");
       return;
     }
     // 换模型同样"慢且可能失败"：浮窗覆盖 → 等结果 → 成功才刷新界面。
     // 失败时**不动任何状态**（旧模型仍在跑，界面继续显示旧的）。
-    showBusy(`正在加载模型 ${subject}/${work_name}…`);
+    const label = stage ? `${subject}/${name}:${stage}` : `${subject}/${name}`;
+    showBusy(`正在加载模型 ${label}…`);
     fetch("/api/model", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ subject, work_name }),
+      body: JSON.stringify({ subject, name, stage }),
     })
       .then(async (resp) => {
         const body = await resp.json().catch(() => ({}));
@@ -172,7 +173,7 @@ const controls = new Controls(document, {
         refreshDatasets();      // 新模型的"自带数据集"可能不同
         refreshModels();        // 版本列表以磁盘为准
         showOverlay(null);
-        setStatusNote(`已加载模型 ${subject}/${work_name}，正在刷新界面…`);
+        setStatusNote(`已加载模型 ${label}，正在刷新界面…`);
         // 换模型会改变分辨率/帧数/下拉框，局部刷新容易漏状态；直接整页重载最稳
         setTimeout(() => window.location.reload(), 300);
       })
@@ -338,7 +339,8 @@ function startMock(reason) {
   // mock 没有 /api/state，用 config 里给的默认值
   controls.applyState({
     subject: document.querySelector("#f-subject").value,
-    work_name: document.querySelector("#f-work-name").value,
+    name: document.querySelector("#f-work-name").value,
+    stage: document.querySelector("#f-model-stage")?.value ?? "",
     render: { background: [0, 0, 0], scaling_modifier: 1, scale: 1, target_fps: 60 },
     drive: { mode: "still", frame: 0, amplitude: 0.1, playing: false },
     dataset: { num_frames: 254 },
@@ -359,15 +361,15 @@ function refreshModels(announce = false) {
     })
     .then((payload) => {
       controls.applyModels(payload);
-      const n = payload.models?.length ?? 0;
+      const n = payload.avatars?.length ?? 0;
       const loadBtn = document.getElementById("btn-load");
       if (loadBtn) loadBtn.disabled = n === 0;
       if (n === 0) {
         controls.showModelInfo(
-          "还没有模型：先训练（bash train_base.sh / train_avatar.sh），再点「刷新模型列表」");
+          "还没有 avatar：先 ./avatar.sh init + train，再点「刷新列表」");
       }
       if (announce) {
-        setStatusNote(n ? `已刷新模型列表：${n} 个` : "还没有模型，请先训练", n === 0);
+        setStatusNote(n ? `已刷新 avatar 列表：${n} 个` : "还没有 avatar，请先训练", n === 0);
       }
     })
     .catch((err) => {

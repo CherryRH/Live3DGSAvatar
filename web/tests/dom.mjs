@@ -121,6 +121,7 @@ function makeRoot() {
     // 模型
     "#f-subject": el("input", { value: "duda" }),
     "#f-work-name": el("input", { value: "test" }),
+    "#f-model-stage": el("select"),
     "#btn-load": el("button"), "#model-info": el("p"),
     // 播放条
     "#player": el("div"),
@@ -181,23 +182,29 @@ t("applyModels 填对象/版本下拉，换对象重填版本", () => {
   const root = makeRoot();
   const c = makeControls(root);
   c.applyModels({
-    models: [{ subject: "alice", work_name: "run1" },
-             { subject: "alice", work_name: "run2" },
-             { subject: "bob", work_name: "test" }],
-    current: { subject: "alice", work_name: "run2" },
+    avatars: [{ subject: "alice", name: "run1", stages: ["fit"], selected: "fit" },
+              { subject: "alice", name: "run2", stages: ["fit", "repair"],
+                selected: "repair" },
+              { subject: "bob", name: "test", stages: ["fit"], selected: "fit" }],
+    current: { subject: "alice", name: "run2", stage: "fit" },
   });
   const subj = root._map["#f-subject"];
   const work = root._map["#f-work-name"];
+  const stage = root._map["#f-model-stage"];
   eq(subj.options.length, 2, "对象应去重成 2 个");
   eq(subj.value, "alice");
-  eq(work.options.length, 2, "alice 下有 2 个版本");
-  eq(work.value, "run2", "应选中后端当前的版本");
+  eq(work.options.length, 2, "alice 下有 2 个名字");
+  eq(work.value, "run2", "应选中后端当前的名字");
+  eq(stage.options.length, 2, "run2 有 fit/repair 两个阶段");
+  eq(stage.value, "fit", "应选中后端当前的阶段");
 
-  // 换对象 → 版本列表跟着换
+  // 换对象 → 名字/阶段跟着换
   subj.value = "bob";
   subj._fire("change");
   eq(work.options.length, 1);
   eq(work.value, "test");
+  eq(stage.options.length, 1);
+  eq(stage.value, "fit");
   c.destroy();
 });
 
@@ -271,19 +278,22 @@ t("模型未加载时 applyState 不能用空值清空下拉框", () => {
   const root = makeRoot();
   const c = makeControls(root);
   c.applyModels({
-    models: [{ subject: "crh_1", work_name: "test" },
-             { subject: "crh_2", work_name: "test" }],
-    current: { subject: "", work_name: "" },   // 后端还没加载模型
+    avatars: [{ subject: "crh_1", name: "test", stages: ["fit"], selected: "fit" },
+              { subject: "crh_2", name: "test", stages: ["fit"], selected: "fit" }],
+    current: { subject: "", name: "", stage: "" },   // 后端还没加载模型
   });
   const subj = root._map["#f-subject"];
   const work = root._map["#f-work-name"];
+  const stage = root._map["#f-model-stage"];
   eq(subj.value, "crh_1", "应自动选中第一个对象");
-  eq(work.value, "test", "版本也要自动选中");
+  eq(work.value, "test", "名字也要自动选中");
+  eq(stage.value, "fit", "阶段也要自动选中");
 
-  // 收到一份"空 subject/work_name"的 state：不得把上面的选择清掉
-  c.applyState({ subject: "", work_name: "", dataset: { num_frames: 10 } });
+  // 收到一份"空 subject/name"的 state：不得把上面的选择清掉
+  c.applyState({ subject: "", name: "", stage: "", dataset: { num_frames: 10 } });
   eq(subj.value, "crh_1", "空值不该清空对象");
-  eq(work.value, "test", "空值不该清空版本");
+  eq(work.value, "test", "空值不该清空名字");
+  eq(stage.value, "fit", "空值不该清空阶段");
   c.destroy();
 });
 

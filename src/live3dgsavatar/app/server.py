@@ -29,8 +29,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..config import (Config, load_config, model_selected,
-                     resolve_model_ply)
+from ..config import Config, load_config, model_selected
 from .protocol import (
     IntervalLogger,
     RollingWindow,
@@ -75,22 +74,22 @@ def _install_routes(app: FastAPI, session: Session) -> None:
 
     @app.get("/api/models")
     async def api_models() -> dict:
-        """可用模型列表（供面板的两个下拉框）。
+        """可用 avatar 列表（对象 → 名字 → 阶段）。
 
-        只检查 `model.ply` 是否存在 —— 深度校验留给加载时的报错，
-        否则既慢又容易把能跑的目录误判成不可用。
+        只扫 `profile.yaml`，不加载模型；坏包会被跳过（后端日志有原因）。
         """
-        from ..data.models import list_models
+        from ..avatar import list_avatars
 
         def collect() -> dict:
-            infos = list_models(session.cfg)
+            refs = list_avatars(session.cfg)
             return {
-                "models": [i.to_dict() for i in infos],
+                "avatars": [r.to_dict() for r in refs],
                 "current": {
                     "subject": session.model_subject or str(
                         session.cfg.get("subject") or ""),
-                    "work_name": session.model_work_name or str(
+                    "name": session.model_name or str(
                         session.cfg.get("work_name") or ""),
+                    "stage": session.model_stage,
                 },
             }
 
@@ -207,14 +206,17 @@ def _install_routes(app: FastAPI, session: Session) -> None:
     @app.post("/api/model")
     async def api_model(payload: dict) -> JSONResponse:
         subject = (payload or {}).get("subject")
-        work_name = (payload or {}).get("work_name")
-        if not subject or not work_name:
+        # 名字字段：新前端用 `name`；`work_name` 兼容旧调用
+        name = (payload or {}).get("name") or (payload or {}).get("work_name")
+        stage = (payload or {}).get("stage") or None
+        if not subject or not name:
             raise HTTPException(status_code=400,
-                                detail="subject 与 work_name 都不能为空")
+                                detail="subject 与 name 都不能为空")
         try:
             # 加载会阻塞事件循环（含磁盘 IO 与 GPU 初始化）。
             # 对本地单用户工具可接受；换模型是低频操作。
-            state = await asyncio.to_thread(session.load_model, subject, work_name)
+            state = await asyncio.to_thread(session.load_model, subject, name,
+                                            stage)
         except FileNotFoundError as e:
             raise HTTPException(
                 status_code=400,
@@ -228,8 +230,52 @@ def _install_routes(app: FastAPI, session: Session) -> None:
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
+        # 浏览器可以跨站打开 ws://127.0.0.1:xxxx/ws（CSWSH）：这里有换模型、
+        # 存截图这类动作，必须校验 Origin。非浏览器客户端不带 Origin，放行。
+        if not _ws_origin_allowed(ws, session):
+            await ws.close(code=1008, reason="origin not allowed")
+            logger.warning("拒绝跨站 WS 连接：origin=%r", ws.headers.get("origin"))
+            return
         await ws.accept()
         await _serve_client(app, ws, session)
+
+
+_CAPTURE_NAME_RE = __import__("re").compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def capture_stem(name: str) -> str | None:
+    """客户端给的文件名 → 安全的 stem；不合法返回 `None`。
+
+    只当**文件名**用：`../x` 或绝对路径会写到任意位置；这里先取 basename，
+    再限制字符集与长度。
+    """
+    import re
+
+    stem = Path(str(name)).name
+    if not stem or not re.fullmatch(_CAPTURE_NAME_RE, stem):
+        return None
+    if stem in (".", ".."):
+        return None
+    return stem
+
+
+def _origin_allowed(ws: WebSocket, cfg: Config) -> bool:
+    """Origin 必须是本机回环，或与配置的 `app.host` 同名。"""
+    from urllib.parse import urlparse
+
+    origin = ws.headers.get("origin")
+    if not origin:
+        return True                     # 脚本/curl/测试客户端不带 Origin
+    hostname = urlparse(origin).hostname
+    if hostname in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    configured = str(cfg.get("app.host", "localhost") or "").strip()
+    return bool(configured) and hostname == configured
+
+
+def _ws_origin_allowed(ws: WebSocket, session: Session) -> bool:
+    """WS 握手前的 Origin 校验（独立函数便于单测；早期版本漏传 cfg 出过 NameError）。"""
+    return _origin_allowed(ws, session.cfg)
 
 
 def _restart_stream(app: FastAPI) -> None:
@@ -622,8 +668,15 @@ async def _capture(sender: "_Sender", session: Session,
 
     out_dir = Path(session.cfg.paths.output_dir) / "gui_captures"
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = name or time.strftime("%Y%m%d-%H%M%S")
+    stem = capture_stem(name or time.strftime("%Y%m%d-%H%M%S"))
+    if stem is None:
+        await sender.json({"type": "error",
+                           "message": "截图名只能包含字母/数字/._-（≤64）"})
+        return
     path = out_dir / f"{stem}.png"
+    if out_dir.resolve() not in path.resolve().parents:
+        await sender.json({"type": "error", "message": "截图路径越界"})
+        return
 
     rgb, _target, _timings = await asyncio.to_thread(session.render)
     await asyncio.to_thread(Image.fromarray(rgb.numpy()).save, path)
@@ -713,42 +766,48 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
-#: 这些 host 视为"本机回环"。它们会改用 dual-stack socket 监听，
+#: 这些 host 视为"本机回环"。它们会改用**显式回环 socket**监听，
 #: 使得 `localhost` / `127.0.0.1` / `::1` 三种写法都能访问。
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "", "::"}
 
 
-def make_dualstack_socket(port: int, backlog: int = 128) -> socket.socket:
-    """建一个**同时接受 IPv4 与 IPv6** 的本机回环监听 socket。
+def make_loopback_sockets(port: int, backlog: int = 128) -> list[socket.socket]:
+    """只监听**回环**：IPv4 `127.0.0.1` 与 IPv6 `::1` 各一个 socket。
 
-    为什么需要它：单 host 只能覆盖一个地址族 —— 实测本机
+    历史坑：为了同时支持 `localhost`（/etc/hosts 里优先解析成 `::1`）与
+    `127.0.0.1`，旧实现绑 `("::", port)` 并关掉 `IPV6_V6ONLY` —— 那等价于
+    `0.0.0.0`：默认的 `run_gui.sh` 把**无鉴权**的 HTTP/WS 暴露给整个局域网。
+    现在两个族各绑回环地址，不再"顺带"监听外网卡。
 
-    ==================  ==================  ==================
-    host                127.0.0.1           ::1
-    ==================  ==================  ==================
-    ``127.0.0.1``       ✓                   ✗
-    ``localhost``       ✓                   ✗
-    ``::``              ✗（v6only=1）        ✓
-    ==================  ==================  ==================
-
-    而 `localhost` 在 /etc/hosts 里**优先解析为 `::1`**，浏览器打开
-    `http://localhost:8000` 会先试 `::1` —— 只绑 IPv4 时 Windows 浏览器
-    报「无法连接」，而 VS Code 内置浏览器（走 127.0.0.1）却正常。
-
-    做法：绑 `::` 并显式关闭 `IPV6_V6ONLY`，得到一个 dual-stack socket。
-    此时 IPv4 连接以 v4-mapped 地址到达，两种写法都通。
+    某个地址族不可用时只警告并跳过（例如容器里没有 IPv6）。
     """
-    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-    except OSError as e:                       # pragma: no cover - 平台差异
-        sock.close()
-        raise RuntimeError(f"该平台不支持关闭 IPV6_V6ONLY：{e}") from e
-    sock.bind(("::", port))
-    sock.listen(backlog)
-    sock.set_inheritable(True)
-    return sock
+    sockets: list[socket.socket] = []
+    errors: list[str] = []
+    for family, addr in ((socket.AF_INET6, ("::1", port)),
+                         (socket.AF_INET, ("127.0.0.1", port))):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            # 只绑 ::1，绝不接受 v4-mapped（那会变成 0.0.0.0）。
+            try:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError as e:               # pragma: no cover - 平台差异
+                sock.close()
+                errors.append(f"IPv6 不可用（{e}）")
+                continue
+        try:
+            sock.bind(addr)
+            sock.listen(backlog)
+            sock.set_inheritable(True)
+            sockets.append(sock)
+        except OSError as e:
+            sock.close()
+            errors.append(f"{addr[0]}:{port} 绑定失败（{e}）")
+    if not sockets:
+        raise OSError("无法监听回环地址：" + "；".join(errors))
+    for message in errors:
+        logger.warning("%s（已跳过）", message)
+    return sockets
 
 
 def create_app(cfg: Config | None = None, session: Session | None = None) -> FastAPI:
@@ -799,29 +858,31 @@ def create_app(cfg: Config | None = None, session: Session | None = None) -> Fas
 # ------------------------------------------------------------------- CLI --
 
 
-def _pick_startup_model(cfg) -> tuple[str, str] | None:
-    """决定启动时加载哪个模型。
+def _pick_startup_model(cfg) -> tuple[str, str, str] | None:
+    """决定启动时加载哪个 avatar 阶段。
 
-    规则：配置里写了的优先；否则用列表里的**第一个**可用模型 ——
-    界面上下拉框默认也选第一个，两者保持一致，避免"界面显示 crh_1、
-    后端却没加载"的割裂。
+    配置里写了 subject/work_name 的优先；否则用列表里的**第一个** avatar 的
+    `profile.selected` —— 与界面下拉框默认值一致，避免"界面显示一个、后端却加载另一个"。
 
-    返回 `(subject, work_name)`；一个都没有时返回 ``None``（允许空启动）。
+    返回 `(subject, name, stage)`；一个都没有时返回 ``None``（允许空启动）。
     """
-    from ..data.models import list_models
+    from ..avatar import avatars_root, list_avatars, resolve_avatar
 
+    refs = list_avatars(cfg)
     if model_selected(cfg):
+        subject = str(cfg.get("subject") or "")
+        name = str(cfg.get("work_name") or "")
         try:
-            resolve_model_ply(cfg)
-            return str(cfg.get("subject")), str(cfg.get("work_name"))
+            ref = resolve_avatar(cfg, subject, name)
+            return subject, name, ref.selected
         except (FileNotFoundError, ValueError) as e:
-            logger.warning("配置里的模型不可用（%s），改用列表里的第一个", e)
+            logger.warning("配置里的 avatar 不可用（%s），改用列表里的第一个", e)
 
-    infos = list_models(cfg)
-    if not infos:
+    if not refs:
+        logger.info("还没有 avatar（%s），等待前端选择", avatars_root(cfg))
         return None
-    first = infos[0]
-    return first.subject, first.work_name
+    first = refs[0]
+    return first.subject, first.name, first.selected
 
 
 def _missing_flame_assets(cfg) -> list[str]:
@@ -890,17 +951,17 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_preload_model:
         chosen = _pick_startup_model(cfg)
         if chosen is not None:
-            subject, work_name = chosen
-            logger.info("加载模型：%s/%s", subject, work_name)
+            subject, name, stage = chosen
+            logger.info("加载模型：%s/%s（stage %s）", subject, name, stage)
             try:
-                session.load_model(subject, work_name)
+                session.load_model(subject, name, stage)
                 logger.info("就绪：%s", session.describe())
             except Exception as e:  # noqa: BLE001
                 # **不退出**：用户可以在界面里换一个
                 logger.warning("启动时加载模型失败（可在界面里重新选择）：%s: %s",
                                type(e).__name__, e)
         else:
-            logger.info("没有可用模型：请在浏览器里选择后点「加载模型」")
+            logger.info("没有可用 avatar：请在浏览器里选择后点「加载模型」")
 
     app = create_app(cfg, session)
 
@@ -915,13 +976,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sockets = None
     if host in _LOOPBACK_HOSTS:
-        # 本机回环：用 dual-stack socket，让 localhost / 127.0.0.1 / ::1 都能访问。
-        try:
-            sockets = [make_dualstack_socket(port)]
-            logger.info("监听：IPv4 127.0.0.1 + IPv6 ::1（dual-stack，端口 %d）", port)
-        except OSError as e:
-            logger.warning("dual-stack 监听失败（%s），回退到 host=%s", e, host)
-            sockets = None
+        # 本机回环：两个族各绑回环地址，让 localhost / 127.0.0.1 / ::1 都能访问。
+        sockets = make_loopback_sockets(port)
+        logger.info("监听：127.0.0.1 与 ::1（端口 %d，仅回环）", port)
     else:
         logger.warning("监听在非回环地址 %s —— 本服务无鉴权，仅限可信网络", host)
 

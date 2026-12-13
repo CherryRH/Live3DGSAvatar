@@ -2,6 +2,12 @@
 
 `src/live3dgsavatar/app/` 是浏览器端后端；`web/` 是原生前端。
 
+> **模型来源（2026-12-13 起）**：GUI 只读 avatar 包，按
+> `subject → name → stage` 选 `avatars/<subject>/<name>/models/model_<stage>.ply`；
+> 形状取 `profile.structure`，mask 取 `profile.mask`。旧 `models/` 目录不再扫描。
+> 躯干/复合拓扑已隔离到 `experiments/torso`，GUI 只渲染纯头；**网格视图仍保留**
+> （FLAME 网格 + 相机绕转/转头，见 `mesh_view_png`）。
+
 ## 1. 协议
 
 `protocol.py` 是纯函数，不依赖 FastAPI/torch。
@@ -64,6 +70,7 @@ drive:  frame / playing / amplitude / perturb
 
 - FastAPI 应用与路由；
 - `GET /api/state`、`/api/settings`、`/api/datasets`、`/api/models`；
+- `POST /api/model`：`{subject, name, stage}`（`stage` 缺省用 `profile.selected`）；
 - `POST /api/model`、`/api/settings`、`/api/dataset`；
 - `GET /healthz`；
 - WebSocket：推帧、接收 `params`/控制消息；
