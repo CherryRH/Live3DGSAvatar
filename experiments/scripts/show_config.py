@@ -47,8 +47,7 @@ def main() -> int:
     cfg = load_config(config_dir=args.config_dir)
     if args.recipe:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from experiments.apply import apply_recipe, load_recipe
-
+        from experiments.apply import apply_recipe, load_recipe
         apply_recipe(cfg, load_recipe(args.recipe))
     if args.get is not None:
         # shell 只允许这样读配置：没有第二份默认值，也没有配方展开。
