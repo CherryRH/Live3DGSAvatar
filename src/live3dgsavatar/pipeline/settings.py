@@ -502,7 +502,7 @@ def build_settings(args, cfg) -> TrainSettings:
     if layer not in ("all", "head"):
         raise SystemExit(
             f"[error] --layer 只能是 all/head，实际 {layer!r}（纯头层的两种口径；"
-            "头+上半身合一请用 scripts/train_unified.py）")
+            "头+上半身合一请用 experiments/scripts/train_unified.py）")
 
     # `stage` 是内核内部的训练相；头层恒为 `base`（hard_surface 随 unified 路线一起隔离）。
     stage = "base"
@@ -512,12 +512,9 @@ def build_settings(args, cfg) -> TrainSettings:
     if init_path is not None and not init_path.is_file():
         raise SystemExit(f"[error] --init-ply 不存在：{init_path}")
 
-    if False:  # pragma: no cover - hard_surface 已随 unified 隔离
-        model_cfg = REPO_ROOT / "configs" / "model.yaml"
-    else:
-        model_cfg = resolve_structure_config(
-            models_dir, subject, work, explicit=args.model_config,
-            repo_default=REPO_ROOT / "configs" / "model.yaml")
+    model_cfg = resolve_structure_config(
+        models_dir, subject, work, explicit=args.model_config,
+        repo_default=REPO_ROOT / "configs" / "model.yaml")
     if init_path is not None and args.model_config is None:
         sibling = init_path.parent / "config.yaml"
         if sibling.is_file():

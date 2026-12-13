@@ -393,11 +393,19 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         if args.frontface:
             from live3dgsavatar.core.render.frontface import frontface_gaussians
             from live3dgsavatar.core.render import render_gaussians
+            _t0 = time.perf_counter()
             with torch.no_grad():
                 gs = avatar.deform(mesh, weight)
+            _t1 = time.perf_counter()
+            with torch.no_grad():
                 gs = frontface_gaussians(gs, camera, mesh,
                                          avatar.binding_face_id)
                 out = render_gaussians(gs, rasterizer, camera, bg)
+            if args.profile:
+                # 这条分支不经过 render_frame，timings 要自己填（评审四的
+                # `--profile --frontface` KeyError）。
+                timings["deform"] = _t1 - _t0
+                timings["rasterize"] = time.perf_counter() - _t1
         else:
             out = render_frame(avatar, rasterizer, mesh, weight, camera, bg,
                                timings=timings if args.profile else None,

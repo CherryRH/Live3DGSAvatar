@@ -49,6 +49,33 @@ def load_stage(stage: str) -> dict:
     return raw
 
 
+#: 阶段模板必须完整覆盖这些键（内核不再有第二套默认值可用）。
+_REQUIRED = {
+    "init": ("recipe", "model_config", "tex_size"),
+    "fit": ("iterations", "batch_size", "blend_start", "scene_extent",
+            "test_ratio", "mask_weight", "mask", "split", "selection",
+            "eval_every", "eval_frames", "patience", "min_delta",
+            "save_every", "prefetch_workers", "max_frames", "ssim_weight",
+            "lpips_weight", "lpips_from", "alpha_weight", "novel_view",
+            "geometry", "init", "xyz_lr", "merge_tex", "repair_schedule"),
+    "repair": ("iterations", "batch_size", "blend_start", "scene_extent",
+               "test_ratio", "mask_weight", "mask", "split", "selection",
+               "eval_every", "eval_frames", "patience", "min_delta",
+               "save_every", "prefetch_workers", "max_frames", "ssim_weight",
+               "lpips_weight", "lpips_from", "alpha_weight", "novel_view",
+               "geometry", "repair_schedule", "repair", "densify", "xyz_lr",
+               "merge_tex"),
+}
+
+
+def _validate(stage: str, recipe: dict) -> None:
+    missing = [key for key in _REQUIRED.get(stage, ()) if key not in recipe]
+    if missing:
+        raise SystemExit(
+            f"[error] 阶段模板 {stage}.yaml 缺少键：{missing}\n"
+            "        阶段模板必须是完整默认值（不要依赖 config/ 兜底）")
+
+
 def apply_stage(cfg, stage: str, instance: dict | None = None) -> None:
     """把阶段模板（+ 可选的实例覆盖）合并进 `cfg`。
 
@@ -57,6 +84,8 @@ def apply_stage(cfg, stage: str, instance: dict | None = None) -> None:
         stage: `init` / `fit` / `repair`
         instance: 实例覆盖（键与模板相同；`None` = 只用模板）
     """
-    apply_recipe(cfg, load_stage(stage))
+    recipe = load_stage(stage)
+    _validate(stage, recipe)
+    apply_recipe(cfg, recipe)
     if instance:
         apply_recipe(cfg, dict(instance))

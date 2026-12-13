@@ -85,3 +85,18 @@ def test_init_template_points_at_a_real_structure() -> None:
     structure = Path(str(payload["model_config"]))
     assert (REPO_ROOT / structure).is_file(), structure
     assert int(payload["tex_size"]) > 0
+
+
+def test_stage_template_must_be_complete() -> None:
+    """删掉 `iterations` 必须报错，而不是静默落到 50000（评审 2.2）。"""
+    from live3dgsavatar.pipeline.stages import _validate
+
+    recipe = dict(load_stage("fit"))
+    recipe.pop("iterations")
+    try:
+        _validate("fit", recipe)
+    except SystemExit as exc:
+        assert "iterations" in str(exc)
+    else:  # pragma: no cover - 防回归
+        raise AssertionError("缺键必须报错")
+    _validate("fit", load_stage("fit"))          # 完整模板应通过
