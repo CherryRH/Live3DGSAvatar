@@ -321,9 +321,34 @@ def _run_video(args, cfg) -> int:
     if not bool(_cfg(args, cfg, "keep_stage", "keep_stage", False)):
         shutil.rmtree(stage, ignore_errors=True)
 
+    if bool(_cfg(args, cfg, "force", "force", False)):
+        dropped = _drop_derived(out_dir)
+        if dropped:
+            print("[build_dataset] --force：丢弃旧派生缓存 "
+                  + ", ".join(dropped), flush=True)
     _ensure(args, cfg, out_dir)
     print(f"[build_dataset] 完成：{out_dir}")
     return 0
+
+
+#: `--force` 重建时必须一起丢掉的派生缓存（都依赖帧数/分辨率/裁切）。
+DERIVED_ASSETS = ("surface_masks.npz", "region_masks.npz", "images.npy",
+                  "images.npy.json", "masks.json", "torso_asset.npz")
+
+
+def _drop_derived(out_dir: Path) -> list[str]:
+    """删除上一版数据集的派生缓存；返回实际删掉的文件名。
+
+    不删的话，重建后训练会静默复用旧 mask / 旧图像缓存：帧数变少时
+    `masks[i]` 直接 IndexError，帧数不变时更糟——用错 mask 训练，指标正常。
+    """
+    dropped: list[str] = []
+    for name in DERIVED_ASSETS:
+        path = Path(out_dir) / name
+        if path.is_file():
+            path.unlink()
+            dropped.append(name)
+    return dropped
 
 
 def _ensure(args, cfg, out_dir: Path) -> None:
@@ -335,8 +360,11 @@ def _ensure(args, cfg, out_dir: Path) -> None:
     from live3dgsavatar.data.build.ensure import ensure_dataset_assets
 
     print("[build_dataset] 补全轻资产（surface/region）", flush=True)
+    # `force` 必须透传：否则 `--force` 重建了数据、派生缓存却照旧复用
+    # （帧数变少会让训练在取 mask 时 IndexError）。
     produced = ensure_dataset_assets(
-        out_dir, cache=bool(cfg.get("dataset.build.image_cache", False)))
+        out_dir, force=bool(_cfg(args, cfg, "force", "force", False)),
+        cache=bool(cfg.get("dataset.build.image_cache", False)))
     for name, file in produced.items():
         print(f"  {name:8s} {file}")
 

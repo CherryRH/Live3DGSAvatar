@@ -16,8 +16,8 @@
 
     命令行参数  >  环境变量  >  configs/*.yaml  >  代码内置兜底值
 
-`configs/local.yaml` 若不存在，会退回 `configs/local.example.yaml` 模板；
-两者都在 `train.yaml` 之后深合并，用来放本机私有覆盖（`local.yaml` 被 gitignore）。
+`configs/local.yaml` 只放本机覆盖（不入库）；缺失时全部用仓库默认值。
+`local.yaml` 最后深合并，用来放本机私有覆盖（不入库）。
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ _ENV_OVERRIDES = {
     "LIVE3DGS_DATA_ROOT": "paths.data_root",
     "LIVE3DGS_OUTPUT_DIR": "paths.output_dir",
     "LIVE3DGS_MODELS_DIR": "paths.models_dir",
+    "LIVE3DGS_AVATARS_DIR": "paths.avatars_dir",
     "LIVE3DGS_SUBJECT": "subject",
     "LIVE3DGS_WORK_NAME": "work_name",
     "LIVE3DGS_DEVICE": "runtime.device",
@@ -64,6 +65,7 @@ _FALLBACK: dict[str, Any] = {
 
     "paths.output_dir": "output",
     "paths.models_dir": "models",
+    "paths.avatars_dir": "avatars",
     "paths.flame_dir": None,
     # 文件名（相对模型目录）；写绝对路径则原样使用
     "paths.model_ply": "model.ply",
@@ -90,6 +92,8 @@ _FALLBACK: dict[str, Any] = {
     "render.scale": 1.0,
     "render.batch_size": 4,
     "render.frames": 20,
+    "render.stratified_frames": 200,
+    "render.eval_lpips_frames": 30,
     "model.network.tex_size": 256,
     "model.network.num_basis_in": 129,
     "model.network.num_basis_blend": 20,
@@ -101,7 +105,7 @@ _FALLBACK: dict[str, Any] = {
     "test.dump_diff": True,
     "render.video_fps": 30.0,
     "render.test_seed": 0,
-    # ---- 训练 / 在线更新（configs/train.yaml）----
+    # ---- 训练（configs/stages/*.yaml 的代码兜底默认值）----
     "train.pipeline.enabled": True,
     "train.pipeline.iterations": 50_000,
     "train.pipeline.batch_size": 10,
@@ -121,6 +125,7 @@ _PATH_FIELDS = (
     "paths.data_root",
     "paths.output_dir",
     "paths.models_dir",
+    "paths.avatars_dir",
     # 目录型字段：必须解析成绝对路径，否则脚本从别处运行会按 cwd 解析
     "paths.flame_dir",
 )
@@ -247,9 +252,8 @@ def _resolve_path(value: Any, field: str) -> Any:
 
 def load_config(
     config_dir: Path | str | None = None,
-    files: Iterable[str] = ("system.yaml", "render.yaml", "train.yaml",
-                            "dataset.yaml", "local.yaml",
-                            "local.example.yaml"),
+    files: Iterable[str] = ("system.yaml", "render.yaml", "dataset.yaml",
+                            "local.yaml"),
     env: bool = True,
 ) -> Config:
     """加载配置。
@@ -264,11 +268,9 @@ def load_config(
     """
     cdir = Path(config_dir).resolve() if config_dir else CONFIG_DIR
 
-    # local.yaml 优先；不存在时用 local.example.yaml 兜底（模板即默认值）
+    # 仓库配置按顺序深合并；本机覆盖只认 `local.yaml`（不入库）。
     merged: dict[str, Any] = {}
     for name in files:
-        if name == "local.example.yaml" and (cdir / "local.yaml").is_file():
-            continue
         merged = deep_merge(merged, _load_yaml(cdir / name))
 
     cfg = Config(merged)

@@ -1,7 +1,7 @@
 # Live3DGSAvatar —— 系统配置
 #
 # 本文件集中存放**路径类与设备类**配置；
-# 渲染参数见 configs/render.yaml，训练/在线更新见 configs/train.yaml。
+# 渲染参数见 configs/render.yaml，训练参数见 configs/stages/*.yaml。
 # 字段说明见 docs/CONFIG.md。所有路径支持三种写法：
 #   1. 绝对路径                     /home/you/Datasets/INSTA
 #   2. 以 ~ 开头                     ~/Datasets/INSTA
@@ -28,6 +28,8 @@ paths:
   # 模型根目录。按 <models_dir>/<对象>/<版本>/ 两级存放，
   # 便于同一对象保留多个版本。
   models_dir: models
+  # avatar 包根目录（一个目录 = 一个可执行产物）；见 docs/AVATAR.md
+  avatars_dir: avatars
 
   # FLAME 资产目录（含 generic_model.pkl 与 flame_uv.npz）。
   flame_dir: data/FLAME2023
@@ -40,6 +42,13 @@ paths:
   # 数据集里**抠好人像**的子目录（黑底 RGBA）。
   # 用作训练/在线更新的目标，以及界面上「对比原图」与 PSNR 的参照。
   image_subdir: images
+
+# SyncFix（修复图生成）。它跑在**独立 conda 环境**里，路径在本机配置。
+# 字段说明见 docs/CONFIG.md；本机不同就写 configs/local.yaml 覆盖。
+syncfix:
+  repo: /path/to/SyncFix
+  python: syncfix
+  model: /path/to/SyncFix/models/paper
 
 # 实时驱动。追踪器以**独立进程**运行（环境不兼容），本项目把画面发过去、
 # 拿回参数与顶点。见 docs/TRACKING.md。

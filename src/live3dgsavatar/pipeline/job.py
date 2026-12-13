@@ -1,0 +1,116 @@
+"""一次训练 = 一个 `TrainJob`。
+
+这是内核的参数与产物入口：`init` / `fit` / `repair` 三个阶段都只构造 job，CLI 不再
+把参数拼成 argv。当前 `run_job` 内部的编排仍复用 `train_head.run`（入口胶水还没拆完，
+B2 会把它换成真正的 `_prepare/_sources/_plan/...`），但**job 这一层的契约已经稳定**：
+
+```python
+job = TrainJob(subject=..., dataset_dir=..., out_dir=..., structure=...,
+               overrides=TrainOverrides.from_dict(instance), cfg=cfg)
+run_job(job)
+```
+
+优先级：命令行开关 > `overrides` > `configs/stages/<stage>.yaml` > 代码兜底。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+__all__ = ["TrainJob", "run_job"]
+
+
+@dataclass(frozen=True)
+class TrainJob:
+    """一次纯头训练所需的全部输入。
+
+    Args:
+        subject: 对象名（数据目录与提示用）
+        dataset_dir: 数据集目录
+        out_dir: 训练过程目录（checkpoints/history/日志）
+        structure: 结构；`dict` = avatar 表单（profile.structure），`Path` = 旧入口的 yaml
+        overrides: 显式覆盖（实例 yaml / CLI / 测试）
+        cfg: `load_config()` 的结果（**已合并阶段模板**）
+        start_ply: 热启动模型；`None` = 从 UV 绑定初始化
+        repairs_dir: 修复图标签目录（`repair` 阶段）
+        device: 训练设备
+        stage: 内部训练相（`base`；`hard_surface` 只留给旧入口）
+    """
+
+    subject: str
+    dataset_dir: Path
+    out_dir: Path
+    structure: dict | Path
+    overrides: object = None
+    cfg: object = None
+    start_ply: Path | None = None
+    repairs_dir: Path | None = None
+    device: str = "cuda"
+    stage: str = "base"
+    name: str = "head"
+    freeze_xyz: bool = False
+    angle_weight: float = 0.0
+    resume_hard: bool = False
+    flags: dict = field(default_factory=dict)
+
+    def structure_path(self) -> Path:
+        """把结构落成 yaml（`train_head` 需要文件路径）。
+
+        `dict` 会写到 `stages/_structure/<stage>.yaml`（派生文件，不是契约；
+        放在产物目录外，因为训练会重建产物目录）。
+        """
+        if isinstance(self.structure, Path):
+            return self.structure
+        import yaml
+
+        # 放在产物目录**外面**：`train_head` 会清空/重建 `out_dir`，把结构放进去
+        # 会被当成"要删除的配置"直接拒绝。
+        path = Path(self.out_dir).parent / "_structure" / (
+            Path(self.out_dir).name + ".yaml")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump({"model": dict(self.structure)},
+                                       sort_keys=False), encoding="utf-8")
+        return path
+
+
+def job_context(job: TrainJob):
+    """把 job 装配成 `TrainContext`（`build_settings` 的输入，无 argparse）。"""
+    from .context import TrainContext
+    from .settings import TrainOverrides
+
+    ctx = TrainContext(
+        subject=job.subject,
+        work_name=job.name,
+        output_dir=str(job.out_dir),
+        model_config=job.structure_path(),
+        init_ply=job.start_ply,
+        repair_dir=job.repairs_dir,
+        stage=job.stage,
+        freeze_xyz=bool(job.freeze_xyz),
+        angle_weight=float(job.angle_weight),
+        resume_hard=bool(job.resume_hard),
+    )
+    for key, value in (job.flags or {}).items():
+        setattr(ctx, key, value)
+    overrides = job.overrides
+    if overrides is None:
+        overrides = TrainOverrides()
+    elif isinstance(overrides, dict):
+        overrides = TrainOverrides.from_dict(overrides)
+    overrides.apply_to(ctx)
+    return ctx
+
+
+#: 兼容别名（旧调用点还在用 `job_args`）。
+job_args = job_context
+
+
+def run_job(job: TrainJob) -> int:
+    """执行一个 job：`Settings` 直接由 job 解析，不经过任何 CLI。"""
+    from ..pipeline import train_head
+    from .settings import build_settings
+
+    ctx = job_context(job)
+    settings = build_settings(ctx, job.cfg)
+    return train_head.run_settings(settings, ctx, job.cfg)

@@ -30,6 +30,10 @@ videos/*
 models/*
 !models/.gitkeep
 
+# ---- avatar 包（一个目录 = 一个可执行产物；含模型与评测产物，不入库）----
+avatars/*
+!avatars/.gitkeep
+
 # ---- vendored 源码中的非必要内容 ----
 submodules/diff-gaussian-rasterization/third_party/glm/manual.md
 submodules/*/.git/
@@ -43,5 +47,8 @@ datasets/*
 # 临时交付/归档目录
 /tmp/
 
-# 报告目录
-report/*
+# 报告目录：只入库**文字**（周报正文）。配图/视频/幻灯片体积太大，
+# 需要看原图时到工作目录现场取，不放进 git 历史。
+report/**
+!report/**/
+!report/**/*.md

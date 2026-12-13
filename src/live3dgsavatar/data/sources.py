@@ -35,8 +35,30 @@ import torch
 
 from .rgba import composite_rgba
 
-#: 默认验证集比例（末尾 30%）
+#: 默认验证集比例（末尾 30%，仅 `split_mode=tail` 的旧口径使用）
 DEFAULT_TEST_RATIO = 0.3
+
+
+def supervised_end(total: int, *, split_mode: str = "all",
+                   test_ratio: float = DEFAULT_TEST_RATIO) -> int:
+    """参与训练的最后一帧（不含）。**唯一**的切分定义。
+
+    `split_mode="all"`（默认）= 全量训练，返回 `total`；
+    `"tail"` = 旧口径，末尾 `test_ratio` 不参与训练。
+
+    `make_repairs` 的参考帧选择、`train_avatar.sh` 的基帧失效判定都用它，
+    否则"哪几帧算训练段"会出现多份互相差一帧的实现。
+    """
+    total = int(total)
+    if str(split_mode) == "all":
+        return total
+    ratio = float(test_ratio)
+    if not 0.0 <= ratio < 1.0:
+        raise ValueError(f"test_ratio 应在 [0,1)，实际 {ratio}")
+    held = int(round(total * ratio))
+    if ratio > 0 and held == 0 and total > 1:
+        held = 1
+    return max(1, total - min(held, total - 1))
 
 
 @dataclass
@@ -104,8 +126,11 @@ class ManifestSource:
 
     Args:
         data_dir: 数据集目录
-        split: ``"train"`` / ``"test"`` / ``"all"``
-        test_ratio: 末尾多少比例归验证集（0.3 = 末尾 30%）
+        split: ``"train"`` / ``"test"`` / ``"monitor"`` / ``"all"``
+        split_mode: ``all``（默认）= 全部帧训练，``test``/``monitor`` 退化为
+            全量里的等间隔抽样；``tail`` = 旧口径（末尾 ``test_ratio`` 不作训练）
+        test_ratio: ``tail`` 模式下末尾多少比例归验证集
+        monitor_frames: ``all`` 模式下监控集的帧数（只用于选 checkpoint）
         device: 样本放到哪个设备
         image_cache: 图像缓存条数（0 = 不缓存）
         background: 背景色 `[3]`；掩码外填它
@@ -117,6 +142,8 @@ class ManifestSource:
 
     def __init__(self, data_dir: Path, *, split: str = "train",
                  test_ratio: float = DEFAULT_TEST_RATIO,
+                 split_mode: str = "all",
+                 monitor_frames: int = 64,
                  device: str | torch.device = "cpu",
                  image_cache: int = 64,
                  background=(0.0, 0.0, 0.0),
@@ -128,10 +155,15 @@ class ManifestSource:
                  random_bg: bool = False,
                  region_masks=None,
                  static=None) -> None:
-        if split not in ("train", "test", "all"):
-            raise ValueError(f"split 只能是 train/test/all，实际 {split!r}")
+        if split not in ("train", "test", "monitor", "all"):
+            raise ValueError(
+                f"split 只能是 train/test/monitor/all，实际 {split!r}")
+        if split_mode not in ("all", "tail"):
+            raise ValueError(f"split_mode 只能是 all/tail，实际 {split_mode!r}")
         self.root = Path(data_dir)
         self.split = split
+        self.split_mode = str(split_mode)
+        self.monitor_frames = int(monitor_frames)
         self.device = device
         #: 随机背景（RGBAvatar 的 `random_bg_color`）：每批换一个背景色，
         #: 避免模型把"背景恒为黑"当成捷径。
@@ -186,10 +218,22 @@ class ManifestSource:
             cache = self.root / self.CACHE_NAME
             if cache.is_file():
                 self._memmap = np.load(cache, mmap_mode="r")
-                if self._memmap.shape[0] < self._n_all:
+                if self._memmap.shape[0] != self._n_all:
                     raise ValueError(
-                        f"{cache} 只有 {self._memmap.shape[0]} 帧，"
-                        f"少于数据集的 {self._n_all} 帧")
+                        f"{cache} 有 {self._memmap.shape[0]} 帧，"
+                        f"数据集有 {self._n_all} 帧：重建数据集后请删除该缓存")
+                from .artifact import (artifact_fingerprint,
+                                       describe_mismatch,
+                                       load_artifact_fingerprint)
+
+                diff = describe_mismatch(
+                    load_artifact_fingerprint(cache),
+                    artifact_fingerprint(self.root,
+                                         params={"kind": "images_cache"}))
+                if diff:
+                    raise ValueError(
+                        f"{cache} 与当前数据集不一致：{diff}\n"
+                        f"        删除后重跑 scripts/build_dataset.py 生成新缓存")
         # 网格/驱动参数常驻设备：每帧都要用，反复 H2D 是浪费
         self._preloaded = None
         if self._preload:
@@ -220,23 +264,28 @@ class ManifestSource:
     # ------------------------------------------------------------ 基本信息 --
 
     def _select_split(self, split: str, test_ratio: float) -> list[int]:
-        """按比例切分：末尾 `test_ratio` 归验证集。
+        """按 `split_mode` 取帧下标。
 
-        用比例而不是帧数，换数据集时不必重算参数。
+        - ``all``：``train``/``all`` = 全部帧；``test``/``monitor`` = 全量里
+          等间隔抽 ``monitor_frames`` 帧（**这些帧同样参与训练**，只用来选
+          checkpoint，所以不要当成泛化指标）；
+        - ``tail``：旧口径，末尾 ``test_ratio`` 归验证集。
+
+        用比例/帧数而不是写死下标，换数据集时不必重算参数。
         """
         n = self._n_all
-        ratio = float(test_ratio)
-        if not 0.0 <= ratio < 1.0:
-            raise ValueError(f"test_ratio 应在 [0,1)，实际 {ratio}")
-        k = int(round(n * ratio))
-        if ratio > 0 and k == 0 and n > 1:
-            k = 1
-        k = min(k, n - 1) if n > 1 else 0
-
+        if self.split_mode == "all":
+            if split in ("train", "all"):
+                return list(range(n))
+            k = max(1, min(int(self.monitor_frames), n))
+            if k >= n:
+                return list(range(n))
+            return [int(i) for i in np.linspace(0, n - 1, k).round()]
+        end = supervised_end(n, split_mode="tail", test_ratio=test_ratio)
         if split == "train":
-            return list(range(n - k))
-        if split == "test":
-            return list(range(n - k, n))
+            return list(range(end))
+        if split in ("test", "monitor"):
+            return list(range(end, n))
         return list(range(n))
 
     @property

@@ -23,7 +23,13 @@ from ..core.metrics import (Accum, max_abs_diff, psnr, psnr_masked,
                             sharpness, ssim)
 
 __all__ = ["EvaluationReport", "summarize_quality", "summarize_no_reference",
-           "summarize_regions", "frame_metrics", "lpips_score"]
+           "summarize_regions", "summarize_by_yaw", "DEFAULT_YAW_EDGES",
+           "frame_metrics", "lpips_score"]
+
+#: 按 |yaw| 分桶的默认边界（度）。分桶的用途：修复图只影响大角度，正脸指标
+#: 会把它的效果平均掉；同一张表里混表面/全图口径又会误导。
+#: 15/30/45/60 这四刀对应"正脸 / 数据主区间 / 边缘 / 大角度 / 超覆盖"。
+DEFAULT_YAW_EDGES: tuple[float, ...] = (15.0, 30.0, 45.0, 60.0)
 
 
 def summarize_quality(images: dict[int, np.ndarray],
@@ -118,6 +124,71 @@ def summarize_regions(images: dict[int, np.ndarray],
         if ps:
             out[name] = {"psnr_masked": ps, "ssim": ss, "n": int(ps["n"])}
     return out
+
+
+def summarize_by_yaw(images: dict[int, np.ndarray],
+                     gt: dict[int, tuple[np.ndarray, np.ndarray]],
+                     yaws: np.ndarray | None, *,
+                     edges: tuple[float, ...] = DEFAULT_YAW_EDGES) -> dict | None:
+    """按 |yaw| 分桶汇总 PSNR/SSIM（口径与 `summarize_quality` 完全一致）。
+
+    为什么需要分桶：`surface` 模型的整体指标由正脸帧主导（留出集几乎全正脸），
+    而修复图/大角度补全只影响 |yaw| 大的帧，整体中位数会把效果平均掉。
+    `n_pos/n_neg` 用于暴露**方向性不对称**：修复图按侧停时，一侧可能完全没有
+    监督，整体 PSNR 看不出来，分桶的帧数看一眼就知道。
+
+    Args:
+        images: `{帧号: HxWx3 uint8 渲染图}`
+        gt: `{帧号: (原图, 前景 mask)}`
+        yaws: `[N]` 逐帧 yaw（度，带符号）；`None` 或越界的帧计入不了桶
+        edges: 升序边界；`(15,30,45,60)` → `<15 / 15-30 / 30-45 / 45-60 / >=60`
+
+    Returns:
+        `{"edges": [...], "bins": {标签: {"psnr_masked", "ssim", "n", "n_pos",
+        "n_neg"}}}`；一个桶都没有时返回 `None`。
+    """
+    if yaws is None:
+        return None
+    y = np.asarray(yaws, dtype=np.float64).reshape(-1)
+    if y.size == 0:
+        return None
+    bounds = [float(e) for e in edges]
+    labels: list[str] = []
+    prev = 0.0
+    for bound in bounds:
+        labels.append(f"{prev:g}-{bound:g}")
+        prev = bound
+    labels.append(f">={prev:g}")
+    acc = {lab: {"psnr": Accum(), "ssim": Accum(), "n_pos": 0, "n_neg": 0}
+           for lab in labels}
+
+    for index, image in images.items():
+        item = gt.get(index)
+        if item is None or not 0 <= int(index) < y.size:
+            continue
+        ref_rgb, ref_mask = item
+        if image.shape != ref_rgb.shape:
+            continue
+        value = float(y[int(index)])
+        entry = acc[labels[int(np.searchsorted(bounds, abs(value), side="right"))]]
+        entry["psnr"].add(psnr_masked(image, ref_rgb, ref_mask))
+        entry["ssim"].add(ssim(image, ref_rgb, ref_mask))
+        if value >= 0:
+            entry["n_pos"] += 1
+        else:
+            entry["n_neg"] += 1
+
+    bins: dict = {}
+    for lab in labels:
+        entry = acc[lab]
+        ps, ss = entry["psnr"].summary(), entry["ssim"].summary()
+        if not ps:
+            continue
+        bins[lab] = {"psnr_masked": ps, "ssim": ss, "n": int(ps["n"]),
+                     "n_pos": entry["n_pos"], "n_neg": entry["n_neg"]}
+    if not bins:
+        return None
+    return {"edges": bounds, "bins": bins}
 
 
 def frame_metrics(image: np.ndarray, ref_rgb: np.ndarray,

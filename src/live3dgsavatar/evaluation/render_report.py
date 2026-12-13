@@ -119,6 +119,8 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "sharpness": "mask 内平均梯度幅值（0–255，core.metrics.sharpness）",
         "ssim": "mask 外置 0 后的局部 SSIM（背景无关）",
         "lpips_scope": "full-image（两侧都合成到同一 metrics 背景）",
+        "by_yaw": "按 |yaw| 分桶（边界 15/30/45/60°）；n_pos/n_neg 为桶内"
+                  "左右转头帧数，用来暴露方向性不对称",
         "metric_background": list(background),
         "large_angle_views": "render_test --large-angle-yaws（默认 ±45°）",
         "lpips": {"backbone": "alex", "version": lpips_version},
@@ -132,7 +134,7 @@ from live3dgsavatar.evaluation import (  # noqa: E402
     EvaluationReport, summarize_no_reference, summarize_quality,
     summarize_regions)
 from live3dgsavatar.evaluation.protocol import (  # noqa: E402
-    frame_metrics, lpips_score)
+    DEFAULT_YAW_EDGES, frame_metrics, lpips_score, summarize_by_yaw)
 
 
 # ------------------------------------------------------------- 渲染 --
@@ -653,23 +655,103 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
 
 
+def stratified_indices(yaws, budget: int | None, *,
+                       edges: tuple[float, ...] = DEFAULT_YAW_EDGES
+                       ) -> list[int]:
+    """按 `(|yaw| 分桶 × 正负)` 分层取帧，返回**升序全局帧号**。
+
+    训练用全量帧之后，评测要回答的不再是"留出集上好不好"，而是"各个角度
+    分别好不好"。均匀抽样会让样本多的小角度主导结果，所以这里按格均衡：
+
+    - 每个非空格先给 `budget / 格数` 个名额（不超过该格帧数）；
+    - 预算有余时按格顺序补满；
+    - 预算 < 格数时在格序列上等距挑，保证覆盖大角度而不是只取正脸。
+
+    整格全取时返回该格全部帧，因此 `budget >= 总帧数` 等价于全量。
+    """
+    import numpy as np
+
+    y = np.asarray(yaws, dtype=np.float64).reshape(-1)
+    total = int(y.size)
+    if total == 0:
+        return []
+    budget = total if budget is None or int(budget) < 0 else min(int(budget), total)
+    if budget >= total:
+        return list(range(total))
+    bounds = [float(e) for e in edges]
+    cells: dict[tuple[int, int], list[int]] = {}
+    signed = y >= 0
+    for i in range(total):
+        key = (int(np.searchsorted(bounds, abs(float(y[i])), side="right")),
+               0 if signed[i] else 1)          # 0 = 正侧，1 = 负侧
+        cells.setdefault(key, []).append(i)
+    keys = sorted(cells)
+    if not keys:
+        return []
+    if budget < len(keys):
+        # 预算比格数还少：在格序列上等距挑，避免只覆盖小角度。
+        pick = np.linspace(0, len(keys) - 1, budget).round().astype(int)
+        return sorted(int(cells[keys[j]][0]) for j in sorted(set(pick.tolist())))
+
+    quota = max(1, budget // len(keys))
+    chosen: list[int] = []
+    taken: set[int] = set()
+    for key in keys:
+        idx = cells[key]
+        take = min(len(idx), quota)
+        if take >= len(idx):
+            picked = idx
+        else:
+            pos = np.linspace(0, len(idx) - 1, take).round().astype(int)
+            picked = [idx[p] for p in sorted(set(pos.tolist()))]
+        for i in picked:
+            if i not in taken:
+                taken.add(i)
+                chosen.append(i)
+    # 预算没用满（小角度格塞不下）：按格顺序补，格内仍等距。
+    for key in keys:
+        if len(chosen) >= budget:
+            break
+        idx = [i for i in cells[key] if i not in taken]
+        need = min(budget - len(chosen), len(idx))
+        if need <= 0:
+            continue
+        pos = np.linspace(0, len(idx) - 1, need).round().astype(int)
+        for p in sorted(set(pos.tolist())):
+            taken.add(idx[p])
+            chosen.append(idx[p])
+    return sorted(chosen)
+
+
 def select_indices(total: int, frames: int | None, mode: str, *,
                    seed: int = 0, offset: int = 0,
-                   test_ratio: float = 0.3) -> list[int]:
+                   test_ratio: float = 0.3,
+                   yaws=None) -> list[int]:
     """按取帧方式返回**全局帧号**列表。
 
+    - `all`（默认）：全部帧；`frames` 限定时沿时间轴等距取（覆盖整段）
+    - `stratified`：按 `(|yaw| 桶 × 正负)` 分层（见 `stratified_indices`），
+      需要 `yaws`；缺 `yaws` 时退回 `all`
     - `head`   ：从 `offset` 开始连续取（`--frame-offset` 只在这里生效）
     - `tail`   ：取最后 n 帧
     - `random` ：全片随机取 n 帧（`seed` 固定则可复现）
-    - `heldout`：取末尾 `test_ratio` 的留出集；`frames` 限定时取该段前 n 帧
+    - `heldout`：旧口径，取末尾 `test_ratio`（全量训练后不再代表泛化）
 
-    `frames` 为 ``None`` 或 `-1` 时表示全部。留出集比例与训练切分共用
-    `train.pipeline.test_ratio`，避免评测和训练对"留出"的定义分叉。
+    `frames` 为 ``None`` 或 `-1` 时表示全部。
     """
     import numpy as np
 
     total = int(total)
     n = total if frames is None or int(frames) < 0 else min(int(frames), total)
+    if mode == "stratified" and yaws is not None:
+        return stratified_indices(yaws, n)
+    if mode in ("all", "stratified"):
+        # `stratified` 但拿不到头姿：退回按时间轴等距（不是"返回全部帧"，
+        # 否则 `--frames` 会静默失效；也不是退回 head，那会只评开头一段）。
+        if n >= total:
+            return list(range(total))
+        pos = np.linspace(0, total - 1, n).round().astype(int)
+        return sorted({int(i) for i in pos})
     if mode == "heldout":
         ratio = float(test_ratio)
         if not 0.0 <= ratio < 1.0:
@@ -768,12 +850,37 @@ def _apply_metric_mask(gt, args, models, indices, cfg):
     return out, spec.describe()
 
 
+def _frame_yaws(scene) -> np.ndarray | None:
+    """`[N]` 逐帧 yaw（度，带符号）；缺驱动参数时返回 `None`（只跳过按角度分桶）。
+
+    与 `data.pose.head_yaw` 同一份定义（训练/修复图/评测共用），这里不重推。
+    失败**不报错**：分桶是附加指标，不该让整次评测失败。
+    """
+    try:
+        from live3dgsavatar.data.pose import head_yaw
+
+        total = int(scene.total_frames)
+        loaded = len(getattr(scene, "frames", ()) or ())
+        if loaded < total:
+            # 帧下标按全局帧号索引，只载入前几帧时无法对齐 → 宁可降级。
+            print(f"      [warn] 场景只载入 {loaded}/{total} 帧，"
+                  f"跳过按角度分桶与分层取帧", flush=True)
+            return None
+        weights = scene.weights_tensor(list(range(total)), device="cpu")
+        return head_yaw(weights.numpy())
+    except Exception as exc:                          # noqa: BLE001
+        print(f"      [warn] 算不出帧头姿，跳过按角度分桶："
+              f"{type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
 def _evaluate_images(images: dict[int, np.ndarray], gt, args,
-                     region_masks=None):
+                     region_masks=None, yaws=None):
     """单个模型：汇总质量 + 逐帧指标（视频标签用）。
 
     `region_masks` 非空时额外算分区域 PSNR/SSIM（头/颈带/躯干）——全图
     指标被衣服面积主导，判断"带肩数据是否把头部带坏"必须看分区。
+    `yaws` 给出时额外按 |yaw| 分桶（修复图/大角度补全只看得到这一栏）。
     """
     if gt is None:
         return None, None
@@ -784,6 +891,9 @@ def _evaluate_images(images: dict[int, np.ndarray], gt, args,
         except Exception as exc:                      # noqa: BLE001
             print(f"      [warn] 分区域指标跳过：{type(exc).__name__}: {exc}",
                   flush=True)
+    by_yaw = summarize_by_yaw(images, gt, yaws)
+    if by_yaw is not None:
+        quality["by_yaw"] = by_yaw
     per_frame: dict[int, dict] = {}
     lpips_acc: list[float] = []
     lpips_n = getattr(args, "lpips_frames", None)
@@ -832,7 +942,7 @@ def run(args, cfg) -> int:
     print(f"  数据集: {args.dataset}")
     frames_text = "全部" if args.frames < 0 else f"{args.frames} 帧"
     offset_note = (f"起始 {args.frame_offset}" if args.frame_mode == "head"
-                   else f"frame-mode={args.frame_mode}（frame-offset 仅 head 生效）")
+                   else f"{args.frame_mode}，frame-offset 仅 head 生效")
     print(f"  配置  : {frames_text}（{offset_note}）, "
           f"batch={args.batch_size}, {args.tex_size} tex, "
           f"D={args.num_basis_in}, K={args.num_basis_blend}")
@@ -848,7 +958,10 @@ def run(args, cfg) -> int:
         return 1
 
     from live3dgsavatar.data.scene import load_scene
-    from live3dgsavatar.data.static_layer import resolve_static_mesh
+
+    # 静态躯干（复合拓扑）已隔离到 experiments/torso；纯头 avatar 没有这一段。
+    def resolve_static_mesh(_path):
+        return None
 
     # ⚠️ 必须显式传 `data_dir`：`--dataset` 选的数据集与模型所属对象的
     # subject 不一定同名，而 `load_scene(cfg)` 只按 cfg 的 subject 找数据集 ——
@@ -862,9 +975,12 @@ def run(args, cfg) -> int:
         print(f"[error] --showcase-frame 越界：{args.showcase_frame}"
               f"（数据集共 {total} 帧）", file=sys.stderr)
         return 1
+    # 逐帧头姿：既是分层取帧的输入，也用于分桶指标。与训练/修复图同一份定义，
+    # 取不到时只降级（stratified→all、by_yaw 跳过），不中断评测。
+    frame_yaws = _frame_yaws(scene)
     indices = select_indices(total, args.frames, args.frame_mode,
                              seed=args.seed, offset=args.frame_offset,
-                             test_ratio=args.test_ratio)
+                             test_ratio=args.test_ratio, yaws=frame_yaws)
     n = len(indices)
     rng = (f"，范围 {indices[0]}–{indices[-1]}" if indices else "")
     print(f"  数据集: 共 {total} 帧，取 {n} 帧（{args.frame_mode}{rng}）",
@@ -903,9 +1019,9 @@ def run(args, cfg) -> int:
         cur_faces = 0 if cur_static is None else int(cur_static.num_faces)
         want_faces = 0
         if static_path is not None:
-            from live3dgsavatar.data.static_layer import StaticLayer
-
-            want_faces = int(StaticLayer.load(static_path).num_faces)
+            raise SystemExit(
+                "[error] 复合拓扑（static_mesh）已隔离到 experiments/torso；"
+                "纯头 avatar 不支持该模型")
         if (static_path is None) != (cur_static is None) or cur_faces != want_faces:
             cfg.set("work_name", name)
             scene_model = load_scene(cfg, frames=-1, data_dir=args.data,
@@ -986,9 +1102,11 @@ def run(args, cfg) -> int:
             "selection_split": (f"last {args.test_ratio:.0%} (same frames; "
                                 "early-stop / model_best)"),
             "selection_metric": "score = PSNR + 50*SSIM + 50*(1-LPIPS)"
-                                "（240 帧验证集；与三个训练入口一致）",
-            "note": "选模型与报数共用同一留出集：绝对值偏乐观，"
-                    "配置间比较请用同一选择规则与同一指标版本",
+                                "（训练期监控集：全量帧里的等间隔抽样，"
+                                "不代表泛化；三个训练入口一致）",
+            "note": "训练用全量帧，评测按 --frame-mode 取帧；整体指标只覆盖"
+                    "本次评测的 frames.count 帧，逐角度看 quality.by_yaw。"
+                    "配置间比较请用同一取帧方式、同一选择规则与同一指标版本",
         },
         "dataset_dir": str(args.data),
         "gt_dir": str(args.gt_dir),
@@ -1045,7 +1163,8 @@ def run(args, cfg) -> int:
 
     for m in models:
         quality, per_frame = _evaluate_images(m["images"], gt, args,
-                                              region_masks=region_masks)
+                                              region_masks=region_masks,
+                                              yaws=frame_yaws)
         if quality is not None:
             quality["haze"] = {"median": m["perf"].get("haze")}
         m["quality"] = quality
@@ -1162,8 +1281,14 @@ def _print_summary(report: dict) -> None:
     sep = "=" * 78
     print(f"\n{sep}")
     head = f"{report['subject']}/{report['work_name']}"
+    frames_info = (report.get("params") or {}).get("frames") or {}
     print(f"渲染测试报告 —— {head}，"
           f"{report['num_frames']} 帧，{report['width']}x{report['height']}")
+    if frames_info:
+        print(f"  取帧：{frames_info.get('mode')}，本次评测 "
+              f"{frames_info.get('count')} 帧（数据集共 "
+              f"{report.get('dataset_frames', '?')} 帧）"
+              f"——整体指标只覆盖这 {frames_info.get('count')} 帧")
     print(sep)
 
     q = report.get("quality")
@@ -1201,6 +1326,17 @@ def _print_summary(report: dict) -> None:
             r, g = sharp["render"], sharp["gt"]
             print(f"  {'锐度（梯度, 掩码内）':24s} 渲染 {r['median']:.2f} / "
                   f"原图 {g['median']:.2f}（比值 {sharp['ratio']:.2f}）")
+        yaw_bins = q.get("by_yaw")
+        if yaw_bins:
+            print(f"  [按 |yaw| 分桶] 边界 {yaw_bins['edges']}°；"
+                  f"括号内 +/− 为左右转头帧数")
+            for label, item in yaw_bins["bins"].items():
+                ps, ss = item.get("psnr_masked"), item.get("ssim")
+                if not ps or not ss:
+                    continue
+                print(f"    {label:>7s}°  PSNR {ps['median']:.2f} dB  "
+                      f"SSIM {ss['median']:.4f}  n={item['n']}"
+                      f"  (+{item['n_pos']}/-{item['n_neg']})")
     else:
         nr = report.get("no_reference") or {}
         print("\n[无真值统计]  缺少数据集原图，只给出图像自身指标")

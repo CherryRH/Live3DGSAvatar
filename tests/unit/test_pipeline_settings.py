@@ -9,7 +9,7 @@ import pytest
 
 from live3dgsavatar.config import Config
 from live3dgsavatar.pipeline import build_settings
-from live3dgsavatar.pipeline.settings import apply_recipe, load_recipe
+from live3dgsavatar.pipeline.settings import apply_recipe
 from live3dgsavatar.training.geometry_reg import GeometrySpec
 from live3dgsavatar.pipeline.settings import REPO_ROOT
 
@@ -69,17 +69,17 @@ def test_config_wins_over_fallback(tmp_path) -> None:
     assert s.iterations == 20000 and s.batch_size == 8
 
 
-def test_stage_defaults_to_base_and_checks_value(tmp_path) -> None:
+def test_stage_is_an_internal_constant(tmp_path) -> None:
+    """`stage` 不再是表单字段：头层恒为 base，传别的值也不影响。"""
     assert build_settings(_args(), _cfg(tmp_path)).stage == "base"
-    with pytest.raises(SystemExit):
-        build_settings(_args(stage="nope"), _cfg(tmp_path))
+    assert build_settings(_args(stage="hard_surface"),
+                          _cfg(tmp_path)).stage == "base"
 
 
-def test_hard_surface_zeroes_other_stage_losses(tmp_path) -> None:
-    s = build_settings(_args(stage="hard_surface", surface_spill_weight=0.3,
-                             nv_spill_weight=0.5, nv_every=4),
-                       _cfg(tmp_path))
-    assert s.surface_spill == pytest.approx(0.3)
+def test_hard_surface_terms_are_isolated(tmp_path) -> None:
+    """hard_surface 随 unified/growth 隔离；头层（恒 base）把表面项清零。"""
+    s = build_settings(_args(surface_spill_weight=0.3), _cfg(tmp_path))
+    assert s.surface_spill == pytest.approx(0.0)
     # 新视角项在几何初始化阶段必须清零
     assert s.nv_spill == 0.0 and s.nv_hole == 0.0
     assert not s.nv_enabled
@@ -268,8 +268,11 @@ def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
     assert not hasattr(s, "torso_asset")
 
 
-def test_base_recipe_is_single_source_for_uv_geometry(tmp_path) -> None:
-    recipe = load_recipe("base")
+def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
+    """旧 `base` 配方已被 `configs/stages/fit.yaml` 取代（默认 = 旧 base 效果）。"""
+    from live3dgsavatar.pipeline.stages import load_stage
+
+    recipe = load_stage("fit")
     cfg = _cfg(tmp_path)
     apply_recipe(cfg, recipe)
     s = build_settings(_args(), cfg)

@@ -21,9 +21,11 @@ from script_loader import load_script  # noqa: E402
 
 from live3dgsavatar.core.camera import (orbit_w2c, project_point,  # noqa: E402
                                         rotation_x, rotation_y, roll_w2c)
-from live3dgsavatar.evaluation import (EvaluationReport, ViewSpec,  # noqa: E402
+from live3dgsavatar.evaluation import (DEFAULT_YAW_EDGES,  # noqa: E402
+                                       EvaluationReport, ViewSpec,
                                        axis_extremes, candidate_views, cluster,
-                                       grid_size, summarize_no_reference,
+                                       grid_size, summarize_by_yaw,
+                                       summarize_no_reference,
                                        summarize_quality)
 
 
@@ -137,6 +139,55 @@ def test_summarize_quality_skips_missing_and_mismatched() -> None:
 def test_summarize_quality_empty_when_no_overlap() -> None:
     img = np.zeros((8, 8, 3), np.uint8)
     assert summarize_quality({3: img}, {0: (img, np.ones((8, 8), bool))}) == {}
+
+
+# ------------------------------------------------------- 按 |yaw| 分桶 --
+
+def test_summarize_by_yaw_puts_frames_in_the_right_bucket() -> None:
+    """桶是左闭右开 `[lo, hi)`：恰好 15° 进 "15-30"，恰好 60° 进 ">=60"。"""
+    img = np.zeros((8, 8, 3), np.uint8)
+    gt_rgb = np.full((8, 8, 3), 128, np.uint8)
+    mask = np.ones((8, 8), bool)
+    frames = [0, 1, 2, 3, 4, 5]
+    # |yaw| = 0 / 15 / 30 / 44.9 / 59.9 / 60（带符号，用于 n_pos/n_neg）
+    yaws = np.array([0.0, -15.0, 30.0, 44.9, -59.9, 60.0])
+    gt = {i: (gt_rgb, mask) for i in frames}
+    images = {i: img for i in frames}
+
+    out = summarize_by_yaw(images, gt, yaws)
+
+    assert out["edges"] == list(DEFAULT_YAW_EDGES)
+    assert set(out["bins"]) == {"0-15", "15-30", "30-45", "45-60", ">=60"}
+    assert out["bins"]["0-15"]["n"] == 1
+    assert out["bins"]["15-30"]["n"] == 1          # -15（边界值归高一档）
+    assert out["bins"]["30-45"]["n"] == 2          # +30 与 +44.9
+    assert out["bins"]["45-60"]["n"] == 1          # -59.9
+    assert out["bins"][">=60"]["n"] == 1           # +60
+    assert out["bins"]["15-30"]["n_pos"] == 0
+    assert out["bins"]["15-30"]["n_neg"] == 1
+    assert out["bins"]["30-45"]["n_pos"] == 2
+
+
+def test_summarize_by_yaw_exposes_one_sided_coverage() -> None:
+    """只有一侧有帧时，另一侧的计数必须是 0 —— 修复图按侧停会造成这种情况。"""
+    img = np.zeros((8, 8, 3), np.uint8)
+    gt_rgb = np.full((8, 8, 3), 128, np.uint8)
+    mask = np.ones((8, 8), bool)
+    gt = {i: (gt_rgb, mask) for i in (0, 1)}
+    out = summarize_by_yaw({0: img, 1: img}, gt, np.array([40.0, 50.0]))
+    assert out["bins"]["30-45"]["n_pos"] == 1
+    assert out["bins"]["30-45"]["n_neg"] == 0
+    assert out["bins"]["45-60"]["n_pos"] == 1
+
+
+def test_summarize_by_yaw_degrades_without_yaws() -> None:
+    """没有驱动参数时返回 None（而不是抛错或给出全零桶）。"""
+    img = np.zeros((8, 8, 3), np.uint8)
+    gt = {0: (img, np.ones((8, 8), bool))}
+    assert summarize_by_yaw({0: img}, gt, None) is None
+    assert summarize_by_yaw({0: img}, gt, np.zeros(0)) is None
+    # 帧号超出 yaws 范围的帧被跳过，不会 IndexError
+    assert summarize_by_yaw({5: img}, gt, np.array([0.0])) is None
 
 
 # -------------------------------------------------------------- 无真值度量 --

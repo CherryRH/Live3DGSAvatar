@@ -39,10 +39,21 @@ def frontface_gaussians(gaussians: GaussianSet, camera: Camera,
     if gaussians.space != "world":
         raise ValueError("frontface_gaussians 需要世界空间高斯")
     if mesh is not None and face_id is not None:
-        tri = mesh.verts[:, mesh.faces[face_id]]       # [B,N,3,3]
+        # `face_id = -1` 是"未绑定/自由行"的哨兵值。负索引会被 PyTorch 当成
+        # 从末尾取，静默用**最后一个三角面**的法线剔掉整组行（肩壳会整块消失）。
+        # 这些行没有面法线，只能退回"按旋转最扁轴"的判断。
+        valid = face_id >= 0
+        safe = torch.where(valid, face_id, torch.zeros_like(face_id))
+        tri = mesh.verts[:, mesh.faces[safe]]          # [B,N,3,3]
         fn = torch.cross(tri[:, :, 1] - tri[:, :, 0],
                          tri[:, :, 2] - tri[:, :, 0], dim=-1)
-        normal = F.normalize(fn, dim=-1)
+        geometric = F.normalize(fn, dim=-1)            # [B,N,3]
+        rot = _quat_to_matrix(gaussians.rotation)      # [B,N,3,3]
+        scale = gaussians.scaling
+        onehot = F.one_hot(scale.argmin(dim=-1), 3).to(scale.dtype)
+        fallback = (rot * onehot[..., None, :]).sum(-1)
+        keep = valid.reshape(-1, 1) if valid.ndim == 2 else valid.reshape(1, -1, 1)
+        normal = torch.where(keep, geometric, fallback)
     else:
         rot = _quat_to_matrix(gaussians.rotation)      # [B,N,3,3]
         scale = gaussians.scaling

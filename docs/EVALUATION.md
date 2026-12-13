@@ -12,11 +12,29 @@
 - `summarize_regions`：头/颈带/躯干分别汇总，写进 `quality.regions`。
   区域掩码是 `前景 ∩ region_masks.npz` 的逐帧权重；全图 PSNR 会被衣服面积主导，
   判断带肩数据是否伤头要看这里。
+- `summarize_by_yaw`：按 `|yaw|` 分桶（边界 15/30/45/60°，左闭右开）汇总
+  PSNR/SSIM，写进 `quality.by_yaw`；同时给出每桶的 `n_pos/n_neg`。
+  修复图与其它大角度补全只影响大角度帧，整体中位数会把它平均掉；`n_pos/n_neg`
+  用于发现**方向性不对称**（例如修复图一侧缺失时）。
 
-`render_test.py` 默认评全部留出集（`--frame-mode heldout --frames -1`）；
-`--frames N` 只做等间隔抽样，适合快速迭代，不要和全量结果混表。
+在 avatar 包里评测用 `./avatar.sh eval <dir> [--stage fit|repair]`：产物写
+`eval/<stage>/<run>/`，mask 口径取 `profile.yaml::mask`（不再有每模型 `mask.json`）。
+
+**训练用全量帧**（`split.mode: all`），不再留 30% 做留出集；
+因此评测衡量的是"重建质量"，不是"对未见帧的泛化"。评测按角度做全面覆盖：
+
+- `--frame-mode stratified`（默认）：按 `(|yaw| 桶 × 正负)` 分层抽样，
+  默认预算 `render.stratified_frames`（200 帧）。大角度与左右两侧都会被覆盖；
+  **整体指标只覆盖这 N 帧**，与 `quality.by_yaw` 的逐桶数字一起看；
+- `--frame-mode all`：评全部帧（量大，适合出最终报告）；`--frames N` 时沿时间轴等距取；
+- `--frame-mode head/tail/random`：时间轴切片，只用于调试图；
+- `--frame-mode heldout`：旧口径（末尾 `test_ratio`），仅用于复现旧报告。
+
+报告里的 `quality.by_yaw` 给出逐角度桶的 PSNR/SSIM 与左右帧数：整体中位数会被
+正脸帧主导，判断"大角度是否变好"必须看这一栏。表情分层的评测集尚未实现。
 它用 `evaluation/protocol.py` 的官方指标出报告、对比视频和两张 showcase，
-并读取模型目录的 `mask.json`。旧 `eval_work.py` 的快速指标能力已合并到
+并读取模型目录的 `mask.json`（avatar 包没有这个文件：口径在
+`profile.yaml::mask`，`avatar eval` 会显式传 `--mask/--mask-dilate`）。旧 `eval_work.py` 的快速指标能力已合并到
 `render_test.py`（`--lpips-frames`、`--ply`、`--frame-mode heldout`），不再保留
 单独入口。
 
@@ -52,15 +70,18 @@
 | `area` | 剪影面积 |
 
 `outside` 不参与总分：头发本来就在 FLAME 表面外，把它当“漂浮”会误伤。
-无 GT 的综合分只能做诊断，不能替代留出集指标或目视检查。
+无 GT 的综合分只能做诊断，不能替代有 GT 的分角度指标或目视检查。
 
-## 4. 留出集与选模
+## 4. 训练内监控与选模
 
-- 留出集统一取末尾 `train.pipeline.test_ratio`；
-- 验证集与最终报告集是同一批帧；
+- 训练用全部帧；训练期验证走 `split="monitor"`：从全量里等间隔抽
+  `train.pipeline.split.monitor_frames` 帧（默认 64）。**这些帧同样参与训练**，
+  只用于选 checkpoint 与早停，不能当作泛化指标；
 - `model_best` 按组合分 `PSNR + ssim·SSIM + lpips·(1−LPIPS)` 选，
   绝对值偏乐观；跨版本比较必须用同一选择规则、同一步数/LPIPS 启用点；
-- 报告写 `best_metric_name`、`params`、模型结构、mask 与数据帧范围。
+- 报告写 `best_metric_name`、`params`、模型结构、mask 与数据帧范围；
+- 旧口径（`split.mode: tail`）保留：把末尾 `test_ratio` 排除出训练，
+  用于和 2026-12-12 之前的结果对照。
 
 ## 5. 报告
 

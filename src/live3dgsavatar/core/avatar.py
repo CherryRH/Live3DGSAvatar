@@ -123,6 +123,34 @@ class AvatarConfig:
             sh_degree=int(sec.get("sh_degree", cls.sh_degree)),
         )
 
+    @classmethod
+    def from_dict(cls, section: dict) -> "AvatarConfig":
+        """从"形状"字典构造（`profile.structure` 的形态）。
+
+        与 `from_yaml` 同一套键与兼容规则；`section` 直接是 `model:` 块的内容。
+        """
+        sec = dict(section or {})
+        if not isinstance(sec, dict):
+            raise ValueError("structure 不是映射")
+        use_weight_proj = bool(sec.get(
+            "use_weight_proj", sec.get("use_blend", cls.use_weight_proj)))
+        use_mlp_proj = bool(sec.get("use_mlp_proj", True))
+        hidden = sec.get("mlp_hidden")
+        mlp_hidden = tuple(int(v) for v in hidden) if hidden is not None else (
+            cls.mlp_hidden if use_mlp_proj else ())
+        return cls(
+            tex_size=int(sec.get("tex_size", cls.tex_size)),
+            num_basis_in=int(sec.get("num_basis_in", cls.num_basis_in)),
+            num_basis_blend=int(sec.get("num_basis_blend", cls.num_basis_blend)),
+            mlp_hidden=mlp_hidden,
+            use_weight_proj=use_weight_proj,
+            init_opacity=float(sec.get("init_opacity", cls.init_opacity)),
+            init_scaling=float(sec.get("init_scaling", cls.init_scaling)),
+            init_scale_tangent=_opt_float(sec.get("init_scale_tangent")),
+            init_scale_normal=_opt_float(sec.get("init_scale_normal")),
+            sh_degree=int(sec.get("sh_degree", cls.sh_degree)),
+        )
+
     @property
     def num_basis(self) -> int:
         """实际参与线性混合的基数量。"""

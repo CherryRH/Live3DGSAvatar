@@ -283,13 +283,17 @@ def make_render_fn(
                 out.alpha_target = out.loss_mask
             if (setup.torso_rows is not None
                     and (setup.torso_l1 > 0 or setup.torso_ssim > 0)):
+                # `torso_rows` 可以是函数：densify 会改变行数，静态张量在
+                # 第一次追加行之后长度就对不上了。
+                rows = (setup.torso_rows() if callable(setup.torso_rows)
+                        else setup.torso_rows)
                 # 单独渲 O（不经过 H），只在 E1 的 outside 域内监督。
                 # 目的不是换合成方式，而是让躯干的结构/感知项不经过头层。
                 torso = forward_avatar(
                     avatar, rasterizer, mesh,
                     None if weight is None else weight.to(device), cam, bg,
                     options=ForwardOptions(build_graph=True,
-                                           rows=setup.torso_rows)).out
+                                           rows=rows)).out
                 target = batch.image.to(device)
                 tmask = getattr(out, "loss_mask", None)
                 if tmask is None:

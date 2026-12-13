@@ -163,10 +163,30 @@ class FrameMasks:
         self._cache_max = int(cache)
         # 常驻一个 NpzFile：每次重新 np.load 都会扫一遍 3000+ 个成员的目录，
         # 单帧要 10 ms 量级（1000 帧验证就是 10 s）。
+        from .artifact import (ARTIFACT_FINGERPRINT_KEY, artifact_fingerprint,
+                               describe_mismatch, load_artifact_fingerprint)
+
         self._zip = np.load(self.path)
-        self.keys = tuple(sorted(self._zip.files))
+        # 指纹键不是帧：读取时必须跳过，否则帧数会多 1、按键取帧会错位。
+        self.keys = tuple(sorted(
+            k for k in self._zip.files if k != ARTIFACT_FINGERPRINT_KEY))
+        if not self.keys:
+            raise ValueError(f"{self.path} 里没有帧（只有指纹）")
         first = np.asarray(self._zip[self.keys[0]])
         self.height, self.width = int(first.shape[0]), int(first.shape[1])
+        stored = load_artifact_fingerprint(self.path)
+        if stored is None:
+            print(f"      [hint] {self.path.name} 没有指纹（旧文件）；"
+                  f"重建数据集可自动带上", flush=True)
+        else:
+            expected = artifact_fingerprint(self.path.parent)
+            diff = describe_mismatch(stored, expected)
+            if diff:
+                raise SystemExit(
+                    f"[error] {self.path.name} 与当前数据集不一致：{diff}\n"
+                    f"        这是重建数据集后的旧缓存。删除后重跑：\n"
+                    f"        rm {self.path} && python scripts/build_dataset.py "
+                    f"--from {self.path.parent} --name {self.path.parent.name}")
 
     def __len__(self) -> int:
         return len(self.keys)
@@ -257,6 +277,8 @@ def build_surface_masks(data_dir: Path, *, size: int = 256,
     from ..core.render.rasterizer import make_glctx
     glctx = make_glctx()
 
+    from .artifact import artifact_fingerprint, save_npz
+
     masks: dict[str, np.ndarray] = {}
     n = int(scene.num_frames)
     for i in range(n):
@@ -269,7 +291,9 @@ def build_surface_masks(data_dir: Path, *, size: int = 256,
         masks[f"{i:05d}"] = (s[0, 0] > 0.5).cpu().numpy()
         if (i + 1) % 500 == 0 or i + 1 == n:
             print(f"  surface_mask {i + 1}/{n}", flush=True)
-    np.savez_compressed(out, **masks)
+    # 指纹含生成参数（size）：改了半分辨率就不能复用旧 mask。
+    save_npz(out, masks, fingerprint=artifact_fingerprint(
+        data_dir, params={"kind": "surface", "size": int(size)}))
     return out
 
 

@@ -99,7 +99,8 @@ Scene.dataset_frames 数据集总帧数
 `ManifestSource`：
 
 - `split="train" | "test" | "all"`；
-- `test_ratio` 默认 0.3，末尾 30% 作为留出集；
+- `split.mode` 默认 `all`（全部帧参与训练）；`tail` 才用 `test_ratio`（默认 0.3）
+  把末尾 30% 排除出训练；
 - 图像按需读取，带 LRU 缓存；`images.npy` 可选；
 - 读取时把 mask 外填成背景色，训练侧只处理 RGB。
 
@@ -151,16 +152,14 @@ K / w2c       [B,...] 可选，逐样本相机
 
 这些函数用于选角、统计与角度加权采样，不参与模型前向。
 
-## 6. 模型目录
+## 6. 模型目录（旧）
 
-`models.py`：
+`models.py` 仍保留旧目录工具（`models_root` / `list_models` / `promote_model`），
+服务 `render_test.py` 等"直接给 PLY"的路径；新流程的模型在 avatar 包里
+（`avatars/<subject>/<name>/models/model_<stage>.ply`），见 [`AVATAR.md`](AVATAR.md)。
 
-- `models_root(cfg)`；
-- `list_models(cfg)`：扫描 `models/<对象>/<版本>/model.ply`；
-- `promote_model(source_ply, structure_config, report, target)`：把训练产物
-  复制成正式模型目录，附带 `config.yaml` 和报告。
-
-模型目录只认 `model.ply`；结构按 PLY 内嵌注释 → `config.yaml` → `configs/render.yaml` 的顺序读取。
+加载结构时按"PLY 内嵌 → avatar `profile.structure` → 旧目录 `config.yaml`"的顺序；
+新流程只用前两者。
 
 ## 7. RDF 导出
 

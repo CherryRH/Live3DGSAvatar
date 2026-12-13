@@ -959,12 +959,4 @@ def test_shared_layers_do_not_import_unified() -> None:
         "共享层反向依赖了 unified/：\n  " + "\n  ".join(violations))
 
 
-def test_train_script_does_not_own_unified_route() -> None:
-    """`scripts/train.py` 是分层路线：不得又开始拼静态段/冻结躯干。
 
-    这两件事现在只属于 `scripts/train_unified.py`（见 `docs/UNIFIED.md`）。
-    """
-    text = (SCRIPTS / "train.py").read_text(encoding="utf-8")
-    for token in ("static_mesh_from_config", "StaticLayer", "freeze_static",
-                  "live3dgsavatar.unified"):
-        assert token not in text, f"scripts/train.py 又出现了 {token!r}"

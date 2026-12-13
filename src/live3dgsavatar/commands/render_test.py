@@ -24,8 +24,15 @@ def _normalize_argv(argv: list[str]) -> list[str]:
     只改以 `--` 开头的 token，不能碰取值：`--subject my_name` 必须保持
     `my_name`，路径里的下划线也不能被改写。
     """
-    return [a.replace("_", "-") if a.startswith("--") else a
-            for a in argv if a.strip()]
+    out: list[str] = []
+    for token in argv:
+        if token.startswith("--"):
+            # 只规整**选项名**：`--ply=path/to_model.ply` 的值里有下划线，
+            # 整串 replace 会把它改成不存在的路径。
+            name, sep, value = token.partition("=")
+            token = name.replace("_", "-") + sep + value
+        out.append(token)
+    return out
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -40,11 +47,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="用哪个数据集评测（datasets/<名字>，必须是标准数据集；"
                         "默认取 --subject 同名数据集）")
     p.add_argument("--frames", type=int, default=None,
-                   help="评测多少帧；-1 表示全部")
-    p.add_argument("--frame-mode", choices=("head", "tail", "random", "heldout"),
-                   default="head",
-                   help="取帧方式：head=从开头（默认）、tail=从结尾、"
-                        "random=随机、heldout=末尾留出集（比例取 test_ratio）")
+                   help="评测多少帧；-1 表示全部。缺省时 heldout 模式取全部"
+                        "留出集，其他模式取 render.frames")
+    p.add_argument("--frame-mode",
+                   choices=("stratified", "all", "head", "tail", "random",
+                            "heldout"),
+                   default="stratified",
+                   help="取帧方式：stratified=按 |yaw| 分桶×正负分层抽样"
+                        "（默认，预算见 render.stratified_frames）、"
+                        "all=全部帧（量大）、head/tail/random=时间轴切片"
+                        "（只用于调试图）、heldout=旧口径末尾 test_ratio")
     p.add_argument("--test-ratio", type=float, default=None,
                    help="heldout 模式下留出集比例（默认取 train.pipeline.test_ratio）")
     p.add_argument("--seed", type=int, default=None,
@@ -126,6 +138,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     raw = list(_sys.argv[1:] if argv is None else argv)
     return p.parse_args(_normalize_argv(raw))
+
+
+#: 这些取帧方式缺省评**全部帧**；`stratified` 用固定预算，时间轴切片用小样本。
+FULL_FRAME_MODES = ("all", "heldout")
+
+
+def default_frames(mode: str, cfg) -> int:
+    """未给 `--frames` 时的帧数。
+
+    - `stratified`（默认）：`render.stratified_frames`（200）。分层抽样本身保证
+      每个 (|yaw| 桶 × 正负) 格都被覆盖，所以不需要评全量；整体指标只覆盖这 N 帧。
+    - `all` / `heldout`：`-1`（全部）。
+    - `head` / `tail` / `random`：`render.frames`（20）。
+
+    曾经这里固定取 `render.frames`(=20)，配合 `--frame-mode head` 的默认值，
+    会把训练帧当评测集写进 report。抽成函数是为了能被无 GPU 的测试直接钉住。
+    """
+    mode = str(mode)
+    if mode == "stratified":
+        return int(cfg.get("render.stratified_frames", 200))
+    if mode in FULL_FRAME_MODES:
+        return -1
+    return int(cfg.get("render.frames", 20))
 
 
 def _work_name_list(primary: str | None, raw: list[str] | None) -> list[str]:
@@ -235,7 +270,16 @@ def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
                                     out_work, args.dataset))
     args.output_dir = out_root
 
-    args.frames = int(cfg.get("render.frames", 20) if args.frames is None else args.frames)
+    # 缺省帧数跟着取帧方式走：heldout 默认评**整个**留出集（与 EVALUATION.md
+    # 一致）；其余模式沿用 render.frames 的抽样默认，避免"点一下就跑半小时"。
+    # 曾经这里固定取 render.frames=20，配合 head 默认值会把训练帧当评测集。
+    if args.frames is None:
+        args.frames = default_frames(args.frame_mode, cfg)
+    if args.lpips_frames is None:
+        default_lpips = int(cfg.get("render.eval_lpips_frames", 30))
+        args.lpips_frames = None if default_lpips <= 0 else default_lpips
+    else:
+        args.frames = int(args.frames)
     args.batch_size = int(cfg.get("render.batch_size", 1)
                           if args.batch_size is None else args.batch_size)
     if args.tex_size is None:

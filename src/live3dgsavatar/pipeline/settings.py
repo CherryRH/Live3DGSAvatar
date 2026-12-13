@@ -19,12 +19,13 @@
 
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..data.masks import MaskSpec
-from .family import get_family
 
 __all__ = ["TrainSettings", "RegionsSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
@@ -110,6 +111,29 @@ class RegionsSettings:
 
 
 @dataclass(frozen=True)
+class AvatarDensifySettings:
+    """avatar 的可选加密参数（`--densify`）。
+
+    来源：`configs/train_<family>.yaml` 的 `densify` 块（由 `apply_recipe`
+    落到 `train.pipeline.densify`），命令行逐项覆盖。以前这组值只在 shell 里
+    展开成 CLI，直接跑 `scripts/train.py --recipe avatar --densify` 会拿到
+    代码里的另一套字面量 —— 这里收成一份。
+    """
+
+    enabled: bool = False
+    every: int = 300
+    count: int = 500
+    max_gaussians: int = 0          # 0 = 初始高斯数的 2 倍
+    prune_opacity: float = 0.01
+    split_jitter: float = 0.8
+    split_mode: str = "copy"
+    split_scale: float = 0.7
+    split_pattern: str = "random"
+    split_hole_weight: float = 0.0
+    max_offset: float = 0.08
+
+
+@dataclass(frozen=True)
 class TrainSettings:
     """一次训练的全部解析结果（不可变）。
 
@@ -125,7 +149,6 @@ class TrainSettings:
     target_name: str
     model_cfg: Path
     init_path: Path | None
-    family: str
     mask: MaskSpec
     outside_alpha: float
 
@@ -134,6 +157,17 @@ class TrainSettings:
     iterations: int
     batch_size: int
     blend_start: int
+    #: 位置类学习率的尺度（`ParameterPlan` 用它归一化到场景尺寸）。
+    scene_extent: float
+    #: 合并/初始化后的 UV 容量（avatar 的 `merge_tex`）；`None` = 用模型结构里的值。
+    merge_tex: int | None
+    #: avatar 的可选加密；`enabled` 由 `--densify` 决定。
+    densify: AvatarDensifySettings
+    #: 训练/监控/评测的划分方式：``all``（全部帧训练，默认）或 ``tail``（旧口径）。
+    split_mode: str
+    #: ``split_mode=all`` 时监控集（只用于选 checkpoint）的帧数。
+    monitor_frames: int
+    #: ``split_mode=tail`` / ``--frame-mode heldout`` 用的末尾留出比例（旧口径）。
     test_ratio: float
     eval_every: int
     eval_frames: int | None
@@ -155,6 +189,7 @@ class TrainSettings:
     repair_schedule: str
     repair_final_weight: float
     repair_per_batch: int | None
+    repair_alpha_weight: float
 
     # ---- 几何初始化（hard_surface）----
     surface_spill: float
@@ -169,6 +204,10 @@ class TrainSettings:
     surface_outside: float
     surface_bg: float
     init_ply_for_hard: bool = False
+    #: 几何初始化阶段的 xyz 学习率；`None` = 沿用主计划。
+    hard_xyz_lr: float | None = None
+    #: 几何初始化阶段的切空间偏移上限（米，每步投影）。
+    hard_max_offset: float = 0.003
 
     # ---- 新视角监督 ----
     nv_enabled: bool = False
@@ -206,8 +245,44 @@ class TrainSettings:
     dry_run: bool = False
 
 
+class TrainOverrides:
+    """一次训练的**显式覆盖**集合（缺省/None = 未指定）。
+
+    这是内核的参数入口：实例 yaml、CLI、测试都转成它，再由 `build_settings`
+    解析。优先级：命令行开关 > 覆盖 > 阶段模板 > 代码兜底。
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self, values=None) -> None:
+        self._values = {k: v for k, v in (values or {}).items() if v is not None}
+
+    def get(self, name: str, default=None):
+        value = self._values.get(name)
+        return default if value is None else value
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._values
+
+    def __repr__(self) -> str:
+        return f"TrainOverrides({sorted(self._values)})"
+
+    @classmethod
+    def from_dict(cls, values=None) -> "TrainOverrides":
+        return cls(values)
+
+    def apply_to(self, namespace) -> None:
+        """把覆盖值写进 argparse Namespace（`build_settings` 的输入形状）。"""
+        for name, value in self._values.items():
+            setattr(namespace, name, value)
+
+
 def _pick(args, name: str, cfg, key: str, default, cast):
-    """命令行优先、其次配置、最后兜底。**唯一**的取值函数。"""
+    """命令行/覆盖 > 配置 > 兜底。**唯一**的取值函数。
+
+    `args` 是 argparse Namespace（旧入口）或 `run_job` 合成的 Namespace
+    （节点内核），覆盖值在进入 `build_settings` 前已写进属性。
+    """
     value = getattr(args, name, None)
     if value is None:
         value = cfg.get(key, default)
@@ -219,31 +294,76 @@ def _pick(args, name: str, cfg, key: str, default, cast):
 #: 配方 YAML 的顶层键 → 训练配置点路径。`configs/train_<recipe>.yaml`
 #: 是参数唯一来源；配方里的 `geometry` 整块直接覆盖 `train.pipeline.geometry`。
 _RECIPE_TO_CFG = {
-    "family": "train.family",
     "batch_size": "train.pipeline.batch_size",
     "eval_every": "train.pipeline.eval_every",
-    "unified": "train.pipeline.unified",
     "densify": "train.pipeline.densify.enabled",
     "densify_every": "train.pipeline.densify.every",
     "densify_count": "train.pipeline.densify.budget",
     "densify_shares": "train.pipeline.densify.shares",
-    "growth": "train.pipeline.growth",
     "stage": "train.pipeline.stage",
     "ssim_weight": "train.pipeline.ssim_weight",
     "lpips_weight": "train.pipeline.lpips_weight",
     "lpips_from": "train.pipeline.lpips_from",
     "alpha_weight": "train.pipeline.alpha_weight",
     "spill_weight": "train.pipeline.novel_view.spill_weight",
+    # avatar 的修复图混采：以前只在 `.sh` 里展开成 CLI，直接跑
+    # `scripts/train.py --recipe avatar` 会静默用默认值（schedule=none）。
+    "repair_schedule": "train.pipeline.repair.schedule",
+    "repair_final_weight": "train.pipeline.repair.final_weight",
+    "repair_per_batch": "train.pipeline.repair.per_batch",
+    "repair_alpha_weight": "train.pipeline.repair.alpha_weight",
+    "repair": "train.pipeline.repair",
+    # 步数与学习率（以前只有 `.sh` 展开才生效）
+    "iterations": "train.pipeline.iterations",
+    "lr_scale": "train.pipeline.lr_scale",
+    # 结构/资产参数：训练不直接消费，但 shell 的 init/merge 步骤要用，
+    # 所以也必须进 cfg（`show_config --get` 读同一份），不能在 shell 里写死。
+    "merge_tex": "train.pipeline.merge_tex",
+    "xyz_lr": "train.pipeline.xyz_lr",
+    "tex_size": "train.pipeline.tex_size",
+    "model_config": "train.pipeline.model_config",
+    # 整块配置：几何正则 / mask / 划分 / 选模 / 新视角 / 硬表面 / 模型族参数
+    "geometry": "train.pipeline.geometry",
+    "mask": "train.pipeline.mask",
+    "split": "train.pipeline.split",
+    "selection": "train.pipeline.selection",
+    "novel_view": "train.pipeline.novel_view",
+    "hard_surface": "train.pipeline.hard_surface",
+    "init": "train.pipeline.init",
+    # 通用训练键：阶段模板（configs/stages/*.yaml）要能完整表达默认值，
+    # 不能依赖 configs/train.yaml 兜底（那是 unified/growth 的遗留全局）。
+    "blend_start": "train.pipeline.blend_start",
+    "scene_extent": "train.pipeline.scene_extent",
+    "test_ratio": "train.pipeline.test_ratio",
+    "mask_weight": "train.pipeline.mask_weight",
+    "eval_frames": "train.pipeline.eval_frames",
+    "patience": "train.pipeline.patience",
+    "min_delta": "train.pipeline.min_delta",
+    "save_every": "train.pipeline.save_every",
+    "prefetch_workers": "train.pipeline.prefetch_workers",
+    "max_frames": "train.pipeline.max_frames",
+    "train_split": "train.pipeline.train_split",
+    "layer": "train.pipeline.layer",
 }
+
+#: 配方里不落到 cfg 的字段（说明性字段）。
+#: 配方里允许出现、但不落 cfg 的元字段（`family` 已从内核移除，
+#: 继续接受旧配方/experiments 里的这个键）。
+_RECIPE_META = ("recipe", "family", "name", "note",
+                # 已隔离的 extend 配方仍可能带这些键：内核接受但忽略
+                "unified", "growth", "free_static_geometry", "init_suffix",
+                "torso_work", "torso_rings", "torso_tex", "torso_fit")
 
 
 def load_recipe(name: str) -> dict:
     """读取 `configs/train_<name>.yaml`；入口只传 recipe 名，不传具体参数。"""
     import yaml
 
-    path = REPO_ROOT / "configs" / f"train_{name}.yaml"
-    if not path.is_file():
-        raise SystemExit(f"[error] 找不到训练配方：{path}")
+    candidates = [REPO_ROOT / "configs" / f"train_{name}.yaml",
+                  REPO_ROOT / "experiments" / "configs" / f"train_{name}.yaml"]
+    path = next((item for item in candidates if item.is_file()), None)
+    if path is None:
+        raise SystemExit(f"[error] 找不到训练配方：{candidates}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise SystemExit(f"[error] 配方必须是 mapping：{path}")
@@ -251,19 +371,104 @@ def load_recipe(name: str) -> dict:
 
 
 def apply_recipe(cfg, recipe: dict) -> None:
-    """把配方 YAML 合并进 cfg；CLI 仍可覆盖具体项。"""
+    """把配方 YAML 合并进 cfg；CLI 仍可覆盖具体项。
+
+    配方是**参数唯一来源**：这里必须覆盖 `configs/train_*.yaml` 里出现的每个键，
+    否则加参数时只改 YAML 会静默失灵。未知键直接报错（拼错的键名不会再被忽略），
+    `tests/unit/test_recipe_mapping.py` 会枚举所有配方文件兜住这条。
+    """
+    unknown = sorted(set(recipe) - set(_RECIPE_TO_CFG) - set(_RECIPE_META))
+    if unknown:
+        raise SystemExit(
+            f"[error] 配方里有未登记的键：{unknown}\n"
+            "        新参数需要在 pipeline/settings.py 的 _RECIPE_TO_CFG 里加一行"
+            "（或用 _RECIPE_META 声明为不落 cfg 的字段）")
     for key, path in _RECIPE_TO_CFG.items():
         if key not in recipe or recipe[key] is None:
             continue
-        # avatar 的 `densify` 是子配置（由 shell 展开成 CLI），不是开关。
+        # `densify` 有两种形态：bool（开关）与 dict（avatar 的子配置）。
+        # dict 整块落到 `train.pipeline.densify`，由 settings 解析；
+        # 以前这里直接跳过，于是 YAML 里的 every/count 只有走 `.sh` 才生效。
         if key == "densify" and isinstance(recipe[key], dict):
+            cfg.set("train.pipeline.densify", dict(recipe[key]))
+            continue
+        # `repair` 是修复图**生成**参数（视角/抠图/阈值），与上面的混采参数
+        # 同属 `train.pipeline.repair`；这样 `make_repairs` 也走 load_config，
+        # 能吃到 `configs/local.yaml` 的覆盖。
+        if isinstance(recipe[key], dict):
+            # 整块配置**合并**而不是替换：阶段模板 + 实例覆盖（如
+            # `mask: {kind: full}`）只改自己写到的键，其余保持模板值。
+            merged = dict(cfg.get(path, {}) or {})
+            merged.update(recipe[key])
+            cfg.set(path, merged)
             continue
         cfg.set(path, recipe[key])
-    if isinstance(recipe.get("geometry"), dict):
-        cfg.set("train.pipeline.geometry", recipe["geometry"])
+
+def _optional_int(value) -> int | None:
+    """配置里的"可缺省整数"：`None`/空串都当未设置。"""
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
+def _resolve_xyz_lr(args, cfg, stage: str) -> float | None:
+    """xyz 学习率的覆盖值。
+
+    优先级：`--hard-xyz-lr` > 配方里的 `xyz_lr`（任何阶段都生效，avatar 的
+    低 lr 就是它）> `hard_surface.xyz_lr`（只在几何初始化阶段生效）。
+
+    以前第一档不看阶段、第二档不存在，于是"配方里的 xyz_lr"只有走 `.sh`
+    才生效；把三档合并在这里，行为对 CLI 和配方都一致。
+    """
+    explicit = getattr(args, "hard_xyz_lr", None)
+    if explicit is not None:
+        return float(explicit)
+    from_recipe = _optional_float(cfg.get("train.pipeline.xyz_lr"))
+    if from_recipe is not None:
+        return from_recipe
+    if stage == "hard_surface":
+        return _optional_float(cfg.get("train.pipeline.hard_surface.xyz_lr"))
+    return None
+
+
+def _optional_float(value) -> float | None:
+    """配置里的"可缺省数值"：`None`/空串都当未设置。"""
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def _parse_densify(args, cfg) -> AvatarDensifySettings:
+    """`--densify` 及其子项：命令行 > `train.pipeline.densify` > 代码默认。"""
+    block = cfg.get("train.pipeline.densify", {}) or {}
+
+    def pick(name, key, default, cast):
+        value = getattr(args, name, None)
+        if value is None:
+            value = block.get(key, default)
+        return cast(value)
+
+    return AvatarDensifySettings(
+        enabled=bool(args.densify),
+        every=pick("densify_every", "every", 300, int),
+        count=pick("densify_count", "count", 500, int),
+        max_gaussians=pick("densify_max", "max_gaussians", 0, int),
+        prune_opacity=pick("densify_prune_opacity", "prune_opacity", 0.01, float),
+        split_jitter=pick("densify_split_jitter", "split_jitter", 0.8, float),
+        split_mode=pick("densify_split_mode", "split_mode", "copy", str),
+        split_scale=pick("split_scale", "split_scale", 0.7, float),
+        split_pattern=pick("split_pattern", "split_pattern", "random", str),
+        split_hole_weight=pick("split_hole_weight", "split_hole_weight", 0.0,
+                               float),
+        max_offset=pick("max_offset", "max_offset", 0.08, float),
+    )
+
 
 def build_settings(args, cfg) -> TrainSettings:
     """把 Namespace + Config 解析成 `TrainSettings`。
+
+    Namespace 由 CLI 解析器或 `TrainJob.run_job` 产生；显式覆盖由调用方在
+    进入本函数前写进属性（见 `pipeline/job.py`）。
 
     Raises:
         SystemExit: 参数自相矛盾或缺少必填项（消息可执行）
@@ -297,25 +502,15 @@ def build_settings(args, cfg) -> TrainSettings:
             f"[error] --layer 只能是 all/head，实际 {layer!r}（纯头层的两种口径；"
             "头+上半身合一请用 scripts/train_unified.py）")
 
-    stage = str(_pick(args, "stage", cfg, "train.pipeline.stage", "base", str))
-    if stage not in ("base", "hard_surface"):
-        raise SystemExit(f"[error] 未知训练阶段：{stage!r}")
-
-    # 家族是架构事实（拓扑/mask/扩展），不是实验参数；入口只声明名字。
-    family_name = str(cfg.get("train.family", "base") or "base")
-    family = get_family(family_name)
-    if stage == "hard_surface" and not family.head_only:
-        raise SystemExit(
-            f"[error] {family.name} 是统一模型家族，不接受 --stage hard_surface；"
-            "几何初始化只属于纯头层")
+    # `stage` 是内核内部的训练相；头层恒为 `base`（hard_surface 随 unified 路线一起隔离）。
+    stage = "base"
 
     init_path = (Path(args.init_ply).expanduser()
                  if args.init_ply is not None else None)
     if init_path is not None and not init_path.is_file():
         raise SystemExit(f"[error] --init-ply 不存在：{init_path}")
 
-    if stage == "hard_surface" and args.model_config is None:
-        # 该阶段从 UV/FLAME 初始化，不从旧 base 目录借结构配置
+    if False:  # pragma: no cover - hard_surface 已随 unified 隔离
         model_cfg = REPO_ROOT / "configs" / "model.yaml"
     else:
         model_cfg = resolve_structure_config(
@@ -332,8 +527,23 @@ def build_settings(args, cfg) -> TrainSettings:
                            "train.pipeline.batch_size", 10, int))
     blend_start = int(_pick(args, "blend_start", cfg,
                             "train.pipeline.blend_start", 3_000, int))
+    scene_extent = float(cfg.get("train.pipeline.scene_extent", 1.0))
+    merge_tex = _optional_int(cfg.get("train.pipeline.merge_tex"))
+    if not float(scene_extent) > 0:
+        raise SystemExit(
+            f"[error] train.pipeline.scene_extent 必须为正，实际 {scene_extent}")
+    densify = _parse_densify(args, cfg)
     test_ratio = float(_pick(args, "test_ratio", cfg,
                              "train.pipeline.test_ratio", 0.3, float))
+    split_mode = str(cfg.get("train.pipeline.split.mode", "all")).strip().lower()
+    if split_mode not in ("all", "tail"):
+        raise SystemExit(
+            f"[error] train.pipeline.split.mode 只能是 all/tail，实际 {split_mode!r}")
+    monitor_frames = int(cfg.get("train.pipeline.split.monitor_frames", 64))
+    if monitor_frames <= 0:
+        raise SystemExit(
+            f"[error] train.pipeline.split.monitor_frames 应为正整数，"
+            f"实际 {monitor_frames}")
     eval_every = int(_pick(args, "eval_every", cfg,
                            "train.pipeline.eval_every", 500, int))
     eval_frames = _pick(args, "eval_frames", cfg,
@@ -347,7 +557,8 @@ def build_settings(args, cfg) -> TrainSettings:
                             "train.pipeline.min_delta", 0.05, float))
     workers = int(_pick(args, "prefetch_workers", cfg,
                         "train.pipeline.prefetch_workers", 2, int))
-    lr_scale = float(args.lr_scale)
+    lr_scale = float(_pick(args, "lr_scale", cfg,
+                           "train.pipeline.lr_scale", 1.0, float))
     if lr_scale <= 0:
         raise SystemExit(f"[error] --lr-scale 必须为正，实际 {args.lr_scale}")
 
@@ -433,22 +644,28 @@ def build_settings(args, cfg) -> TrainSettings:
     if nv_enabled and not nv_yaws:
         raise SystemExit("[error] 新视角监督需要至少一个 --nv-yaws")
 
-    avatar_section = cfg.get("train.pipeline.avatar", {}) or {}
-    repair_schedule = (args.repair_schedule
-                       or avatar_section.get("repair_schedule", "none"))
+    # 修复图混采：命令行 > `train.pipeline.repair`（配方）> 代码默认。
+    repair_schedule = str(_pick(args, "repair_schedule", cfg,
+                                "train.pipeline.repair.schedule", "none", str))
+    if repair_schedule not in ("none", "linear", "cosine", "ratio"):
+        raise SystemExit(
+            f"[error] repair_schedule 只能是 none/linear/cosine/ratio，"
+            f"实际 {repair_schedule!r}")
     repair_final_weight = float(_pick(
-        args, "repair_final_weight", avatar_section,
-        "repair_final_weight", 0.2, float))
+        args, "repair_final_weight", cfg,
+        "train.pipeline.repair.final_weight", 0.2, float))
+    repair_per_batch = _pick(args, "repair_per_batch", cfg,
+                             "train.pipeline.repair.per_batch", None,
+                             lambda v: None if v is None else int(v))
+    repair_alpha_weight = float(_pick(
+        args, "repair_alpha_weight", cfg,
+        "train.pipeline.repair.alpha_weight", 1.0, float))
 
-    # mask 口径：家族默认 > 配置覆盖 > 命令行覆盖。统一模型必须 full。
+    # mask 口径：profile/阶段模板 > 命令行覆盖。头层默认 surface。
     mask_block = cfg.get("train.pipeline.mask", {}) or {}
-    mask_default = MaskSpec(kind=family.mask,
+    mask_default = MaskSpec(kind=str(mask_block.get("kind", "surface")),
                             dilate=int(mask_block.get("dilate", 12)))
     mask_spec = MaskSpec.resolve(args, cfg, default=mask_default)
-    if family.kind == "unified" and mask_spec.kind != "full":
-        raise SystemExit(
-            f"[error] {family.name} 必须用 full mask：躯干在 FLAME 网格外，"
-            "surface 会把它整段排除")
     outside_alpha = float(
         getattr(args, "mask_out", None)
         if getattr(args, "mask_out", None) is not None
@@ -460,6 +677,8 @@ def build_settings(args, cfg) -> TrainSettings:
                               "train.pipeline.ssim_weight", 0.0, float))
     lpips_weight = float(_pick(args, "lpips_weight", cfg,
                                "train.pipeline.lpips_weight", 0.0, float))
+    if getattr(args, "no_lpips", False):
+        lpips_weight = 0.0
     lpips_from = int(_pick(args, "lpips_from", cfg,
                            "train.pipeline.lpips_from", 20_000, int))
     alpha_weight = float(_pick(args, "alpha_weight", cfg,
@@ -500,10 +719,13 @@ def build_settings(args, cfg) -> TrainSettings:
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
         models_dir=models_dir, target_name=args.promote_name or work,
         model_cfg=model_cfg, init_path=init_path,
-        family=family.name, mask=mask_spec, outside_alpha=outside_alpha,
+        mask=mask_spec, outside_alpha=outside_alpha,
         layer=layer,
         stage=stage, iterations=iterations, batch_size=batch_size,
-        blend_start=blend_start, test_ratio=test_ratio, eval_every=eval_every,
+        blend_start=blend_start, scene_extent=scene_extent, merge_tex=merge_tex,
+        densify=densify,
+        split_mode=split_mode,
+        monitor_frames=monitor_frames, test_ratio=test_ratio, eval_every=eval_every,
         eval_frames=eval_frames, save_every=save_every, patience=patience,
         min_delta=min_delta, workers=workers, lr_scale=lr_scale,
         seed=int(args.seed), early_stop_after=early_stop_after,
@@ -512,7 +734,8 @@ def build_settings(args, cfg) -> TrainSettings:
         lpips_weight=lpips_weight, lpips_from=lpips_from,
         alpha_weight=alpha_weight, repair_schedule=repair_schedule,
         repair_final_weight=repair_final_weight,
-        repair_per_batch=args.repair_per_batch,
+        repair_per_batch=repair_per_batch,
+        repair_alpha_weight=repair_alpha_weight,
         surface_spill=surface["spill"], surface_margin=surface["margin"],
         surface_every=surface["every"], surface_point=surface["point"],
         surface_normal=surface["normal"], surface_scale=surface["scale"],
@@ -520,6 +743,10 @@ def build_settings(args, cfg) -> TrainSettings:
         surface_max_scale=surface["max_scale"],
         surface_outside=surface["outside"], surface_bg=surface["bg"],
         init_ply_for_hard=bool(args.resume_hard),
+        hard_xyz_lr=_resolve_xyz_lr(args, cfg, stage),
+        hard_max_offset=float(
+            args.hard_offset_cap if args.hard_offset_cap is not None
+            else cfg.get("train.pipeline.hard_surface.max_offset", 0.003)),
         nv_enabled=nv_enabled, nv_every=nv["every"], nv_hole=nv["hole"],
         nv_spill=nv["spill"], nv_margin=nv["margin"],
         nv_alpha_min=nv["alpha_min"], nv_alpha_max=nv["alpha_max"],

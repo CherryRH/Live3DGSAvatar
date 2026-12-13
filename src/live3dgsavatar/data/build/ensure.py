@@ -90,10 +90,13 @@ def ensure_dataset_assets(
 
 
 def _count_frames(path: Path) -> int:
+    """帧数 = npz 成员数减去指纹键（`artifact.save_npz` 会写一个）。"""
     import numpy as np
+
+    from ...data.artifact import ARTIFACT_FINGERPRINT_KEY
 
     try:
         with np.load(path) as d:
-            return len(d.files)
+            return sum(1 for k in d.files if k != ARTIFACT_FINGERPRINT_KEY)
     except Exception:                                 # noqa: BLE001
         return 0

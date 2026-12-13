@@ -34,8 +34,11 @@ def build_cache(data_dir: Path, out: Path) -> Path:
     if len(shapes) != 1:
         raise ValueError(f"图像尺寸不一致，无法打包：{sorted(shapes)}")
     stack = np.stack(arrays).astype(np.uint8)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    np.save(out, stack)
+    # 指纹（含帧数/尺寸/manifest mtime）写在同名 sidecar，读取侧可判过期。
+    from ..artifact import artifact_fingerprint, save_npy
+
+    save_npy(out, stack, fingerprint=artifact_fingerprint(
+        data_dir, params={"kind": "images_cache"}))
     return out
 
 
