@@ -107,17 +107,17 @@ _FALLBACK: dict[str, Any] = {
     "render.test_seed": 0,
     # ---- 训练（configs/stages/*.yaml 的代码兜底默认值）----
     "train.pipeline.enabled": True,
-    "train.pipeline.iterations": 50_000,
-    "train.pipeline.batch_size": 10,
-    "train.pipeline.blend_start": 3_000,
-    "train.pipeline.test_ratio": 0.3,
-    "train.pipeline.mask_weight": 1.0,
-    "train.pipeline.eval_every": 500,
-    "train.pipeline.patience": 2,
-    "train.pipeline.min_delta": 0.05,
-    "train.pipeline.save_every": 5_000,
-    "train.pipeline.prefetch_workers": 2,
-    "train.pipeline.max_frames": None,
+    # 已删除兜底：train.pipeline.iterations 50_000,
+    # 已删除兜底：train.pipeline.batch_size 10,
+    # 已删除兜底：train.pipeline.blend_start 3_000,
+    # 已删除兜底：train.pipeline.test_ratio 0.3,
+    # 已删除兜底：train.pipeline.mask_weight 1.0,
+    # 已删除兜底：train.pipeline.eval_every 500,
+    # 已删除兜底：train.pipeline.patience 2,
+    # 已删除兜底：train.pipeline.min_delta 0.05,
+    # 已删除兜底：train.pipeline.save_every 5_000,
+    # 已删除兜底：train.pipeline.prefetch_workers 2,
+    # 已删除兜底：train.pipeline.max_frames None,
 }
 
 # 需要解析为绝对路径的字段（相对路径按**仓库根**解析，而非 cwd）

@@ -44,8 +44,23 @@ def _cfg(tmp_path: Path, **overrides) -> Config:
         "train": {"pipeline": {"iterations": 100, "batch_size": 2,
                                "test_ratio": 0.3, "enabled": True}},
     }
-    data.update(overrides)
-    return Config(data)
+    cfg = Config(data)
+    from live3dgsavatar.pipeline.stages import apply_stage
+
+    apply_stage(cfg, "fit")
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            merged = dict(cfg.get(key) or {})
+            for sub, sub_value in value.items():
+                if isinstance(sub_value, dict) and isinstance(merged.get(sub), dict):
+                    inner = dict(merged[sub]); inner.update(sub_value)
+                    merged[sub] = inner
+                else:
+                    merged[sub] = sub_value
+            cfg.set(key, merged)
+        else:
+            cfg.set(key, value)
+    return cfg
 
 
 def _touch_static_mesh(tmp_path: Path, work: str = "unified") -> Path:

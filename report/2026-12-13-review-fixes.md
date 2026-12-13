@@ -27,13 +27,12 @@
 | **四（性能/小 bug）** | `--profile --frontface` 自行填 `timings`，不再 KeyError；删除 `settings.py` 的 `if False:` 死分支 | 代码路径检查 |
 | **AGENTS.md** | 按 `docs/Reviews/AGENTS-PROPOSAL` 精简重写：3 条硬规则、DoD、风格纪律（6 条）、协作边界、文档所有权、已知例外清单 | 不达标处已从"事实"降级为"目标/例外" |
 
+| **2.2 完整版** | 删除 `config/__init__` 的 11 个 `train.pipeline.*` 兜底；`build_settings` 对 25 个必填键做来源检查（缺键直接报错）；嵌套块（mask/split/selection/novel_view/densify/repair/geometry）键校验；experiments 改为先套 fit 模板再叠配方 | 新增 2 条测试；575 + 80 全绿 |
+
 ## 未完成（下一轮）
 
-1. **2.2 参数单一来源（完整版）**：删除 `config/__init__` 的 `train.pipeline.*` 兜底、
-   `build_settings` 缺键报错、嵌套块键校验；改完后 `test_stage_templates` 的
-   "裸跑"才有意义。
-2. **2.3 产品层**：`init/eval` 编排移入 `avatar/`；GUI 改用 `Avatar.load`；
+1. **2.3 产品层**：`init/eval` 编排移入 `avatar/`；GUI 改用 `Avatar.load`；
    `--model-config/--device` 接通或删除；清理 `_do_eval` 的 `/tmp` 目录。
-3. **死代码**：`hard_surface`（含 `if False:`）、densify 的 CLI 入口、28 处历史脚本注释。
-4. **性能**：单遍指标、一次 showcase/PoseDriver、mask LRU、流式 GT、`--profile --frontface` KeyError。
-5. **测试**：`verify` 的"stray 文件被 `write_checksums` 洗白"仍存在；补产品层行为测试。
+2. **死代码**：`hard_surface` 全量删除（54 处；stage 已恒为 base）、densify 的 CLI 入口、历史脚本注释。
+3. **性能**：单遍指标、一次 showcase/PoseDriver、mask LRU、流式 GT、`--profile --frontface` KeyError。
+4. **测试**：`verify` 的"stray 文件被 `write_checksums` 洗白"仍存在；补产品层行为测试。

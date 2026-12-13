@@ -45,17 +45,30 @@ def _args(**kw) -> argparse.Namespace:
 
 
 def _cfg(tmp_path: Path, **overrides) -> Config:
-    data = {
+    """最小配置 + fit 阶段模板（`build_settings` 现在要求键有来源）。"""
+    from live3dgsavatar.pipeline.stages import apply_stage
+
+    cfg = Config({
         "paths": {"data_root": str(tmp_path), "models_dir": str(tmp_path / "models"),
                   "output_dir": str(tmp_path / "output")},
-        "train": {"pipeline": {"iterations": 20000, "batch_size": 8,
-                               "blend_start": 0, "test_ratio": 0.3}},
         "regions": {"enabled": False, "band_px": 20.0,
                     "loss": {"head": 1.0, "collar": 0.8, "torso": 0.6,
                              "ssim": "head"}},
-    }
-    data.update(overrides)
-    return Config(data)
+    })
+    apply_stage(cfg, "fit")
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            merged = dict(cfg.get(key) or {})
+            for sub, sub_value in value.items():
+                if isinstance(sub_value, dict) and isinstance(merged.get(sub), dict):
+                    inner = dict(merged[sub]); inner.update(sub_value)
+                    merged[sub] = inner
+                else:
+                    merged[sub] = sub_value
+            cfg.set(key, merged)
+        else:
+            cfg.set(key, value)
+    return cfg
 
 
 def test_cli_wins_over_config(tmp_path) -> None:
@@ -74,15 +87,6 @@ def test_stage_is_an_internal_constant(tmp_path) -> None:
     assert build_settings(_args(), _cfg(tmp_path)).stage == "base"
     assert build_settings(_args(stage="hard_surface"),
                           _cfg(tmp_path)).stage == "base"
-
-
-def test_hard_surface_terms_are_isolated(tmp_path) -> None:
-    """hard_surface 随 unified/growth 隔离；头层（恒 base）把表面项清零。"""
-    s = build_settings(_args(surface_spill_weight=0.3), _cfg(tmp_path))
-    assert s.surface_spill == pytest.approx(0.0)
-    # 新视角项在几何初始化阶段必须清零
-    assert s.nv_spill == 0.0 and s.nv_hole == 0.0
-    assert not s.nv_enabled
 
 
 def test_base_zeroes_surface_terms(tmp_path) -> None:

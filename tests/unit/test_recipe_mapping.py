@@ -69,3 +69,21 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
     assert cfg.get("train.pipeline.merge_tex") == 384
 
 
+
+
+def test_nested_block_rejects_unknown_keys() -> None:
+    """嵌套块拼错键必须报错（评审 2.2）。"""
+    cfg = load_config()
+    with pytest.raises(SystemExit, match="未登记的键"):
+        apply_recipe(cfg, {"mask": {"kind": "full", "kindd": "typo"}})
+
+
+def test_missing_required_key_stops_early() -> None:
+    """没有任何阶段默认值时，缺 `iterations` 必须直接报错。"""
+    from live3dgsavatar.config import Config
+    from live3dgsavatar.pipeline.context import TrainContext
+    from live3dgsavatar.pipeline.settings import build_settings
+
+    with pytest.raises(SystemExit, match="训练参数缺失"):
+        build_settings(TrainContext(subject="u1", work_name="fit"),
+                       Config({"paths": {"data_root": "/tmp"}}))

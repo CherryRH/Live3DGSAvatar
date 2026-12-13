@@ -349,10 +349,71 @@ _RECIPE_TO_CFG = {
 #: 配方里不落到 cfg 的字段（说明性字段）。
 #: 配方里允许出现、但不落 cfg 的元字段（`family` 已从内核移除，
 #: 继续接受旧配方/experiments 里的这个键）。
-_RECIPE_META = ("recipe", "family", "name", "note",
-                # 已隔离的 extend 配方仍可能带这些键：内核接受但忽略
-                "unified", "growth", "free_static_geometry", "init_suffix",
-                "torso_work", "torso_rings", "torso_tex", "torso_fit")
+#: `build_settings` 必须有来源的键（阶段模板负责，代码不再给第二套默认值）。
+_REQUIRED = (
+    "iterations", "batch_size", "blend_start", "scene_extent", "test_ratio",
+    "mask_weight", "mask", "split", "selection", "eval_every", "eval_frames",
+    "patience", "min_delta", "save_every", "prefetch_workers", "max_frames",
+    "ssim_weight", "lpips_weight", "lpips_from", "alpha_weight",
+    "novel_view", "geometry", "repair_schedule", "xyz_lr", "merge_tex",
+)
+_CFG_PATH = {key: path for key, path in _RECIPE_TO_CFG.items() if key in _REQUIRED}
+_MISSING = object()
+#: 这些键允许在 cfg 里缺省（模板里写 null = 用代码默认）。
+_NULLABLE = {"xyz_lr", "merge_tex", "max_frames"}
+
+
+def _check_required(args, cfg) -> None:
+    missing = []
+    for name, path in _CFG_PATH.items():
+        if name in _NULLABLE:
+            continue
+        if getattr(args, name, None) is not None:
+            continue
+        if cfg.get(path, _MISSING) is _MISSING:
+            missing.append(f"{name}（{path}）")
+    if missing:
+        raise SystemExit(
+            "[error] 训练参数缺失：\n        " + "\n        ".join(missing) +
+            "\n        阶段模板必须是完整默认值（train 会自动套用）；"
+            "不要依赖 config/ 兜底")
+
+
+#: 嵌套配置块允许的键（拼错直接报错，而不是静默忽略）。
+_BLOCK_KEYS = {
+    "train.pipeline.mask": {"kind", "dilate", "outside_alpha"},
+    "train.pipeline.split": {"mode", "monitor_frames"},
+    "train.pipeline.selection": {"ssim", "lpips", "perceptual_frames"},
+    "train.pipeline.novel_view": {
+        "every", "spill_weight", "hole_weight", "spill_margin", "alpha_min",
+        "alpha_max", "min_px", "frames", "yaws"},
+    "train.pipeline.densify": {
+        "enabled", "every", "count", "budget", "shares", "max_gaussians",
+        "prune_opacity", "split_jitter", "split_mode", "split_scale",
+        "split_pattern", "split_hole_weight", "max_offset"},
+    "train.pipeline.repair": {
+        "schedule", "per_batch", "alpha_weight", "final_weight", "version",
+        "base_expression_weight", "auto_quantile", "auto_extrapolate",
+        "yaw_only", "step", "min_yaw", "view_bg", "refs_auto", "max_hole_px",
+        "max_invented_px", "invented_dilate", "max_consecutive_failures",
+        "min_coverage", "mask", "key_threshold", "inpaint", "max_head_black",
+        "syncfix_batch", "ref_size", "sharpen", "max_hole_ratio",
+        "max_invented_ratio", "edge_key_tol", "retry", "seed"},
+    "train.pipeline.geometry": {
+        "enabled", "neighbors", "skin_offset_mm", "color_sigma", "color_smooth",
+        "unseen_color", "uv_diffuse", "uv_diffuse_every", "uv_diffuse_steps",
+        "uv_diffuse_start", "uv_diffuse_residual", "visibility_frames",
+        "offset_smooth", "normal_smooth", "scale_smooth",
+        "basis_offset_smooth", "basis_rotation_smooth", "normal_align",
+        "scale_soft", "scale_soft_mm", "basis_l2", "start"},
+    "train.pipeline.hard_surface": {
+        "spill_weight", "margin", "every", "point_weight", "normal_weight",
+        "scale_weight", "size_weight", "iso_weight", "max_scale",
+        "outside_weight", "bg_weight", "max_offset", "xyz_lr",
+        "early_stop_after"},
+}
+
+_RECIPE_META = ("recipe", "family", "name", "note")
 
 
 def load_recipe(name: str) -> dict:
@@ -395,6 +456,13 @@ def apply_recipe(cfg, recipe: dict) -> None:
         # 同属 `train.pipeline.repair`；这样 `make_repairs` 也走 load_config，
         # 能吃到 `configs/local.yaml` 的覆盖。
         if isinstance(recipe[key], dict):
+            allowed = _BLOCK_KEYS.get(path)
+            if allowed is not None:
+                unknown = sorted(set(recipe[key]) - allowed)
+                if unknown:
+                    raise SystemExit(
+                        f"[error] {path} 里有未登记的键：{unknown}\n"
+                        f"        允许：{sorted(allowed)}")
             # 整块配置**合并**而不是替换：阶段模板 + 实例覆盖（如
             # `mask: {kind: full}`）只改自己写到的键，其余保持模板值。
             merged = dict(cfg.get(path, {}) or {})
@@ -477,6 +545,7 @@ def build_settings(args, cfg) -> TrainSettings:
     """
     from live3dgsavatar.config import resolve_data_dir
 
+    _check_required(args, cfg)
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
