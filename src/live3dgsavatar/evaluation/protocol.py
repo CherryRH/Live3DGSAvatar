@@ -24,7 +24,8 @@ from ..core.metrics import (Accum, max_abs_diff, psnr, psnr_masked,
 
 __all__ = ["EvaluationReport", "summarize_quality", "summarize_no_reference",
            "summarize_regions", "summarize_by_yaw", "DEFAULT_YAW_EDGES",
-           "frame_metrics", "evaluate_sequence", "lpips_score"]
+           "frame_metrics", "evaluate_sequence", "SequenceAccumulator",
+           "lpips_score"]
 
 #: 按 |yaw| 分桶的默认边界（度）。分桶的用途：修复图只影响大角度，正脸指标
 #: 会把它的效果平均掉；同一张表里混表面/全图口径又会误导。
@@ -55,6 +56,80 @@ def _frame_stats(image: np.ndarray, ref_rgb: np.ndarray,
     return stats
 
 
+class _QualityAccums:
+    """整体质量的累加器：`add(_frame_stats 的结果)` → `summary()`。"""
+
+    def __init__(self) -> None:
+        self.full = Accum()
+        self.masked = Accum()
+        self.mad = Accum()
+        self.struct = Accum()
+        self.sharp_r = Accum()
+        self.sharp_g = Accum()
+
+    def add(self, rec: dict) -> None:
+        self.full.add(rec["psnr_full"])
+        self.masked.add(rec["psnr_masked"])
+        self.mad.add(rec["max_abs_diff"])
+        self.struct.add(rec["ssim"])
+        self.sharp_r.add(rec.get("sharp_render"))
+        self.sharp_g.add(rec.get("sharp_gt"))
+
+    def summary(self) -> dict:
+        out: dict = {"psnr_full": self.full.summary(),
+                     "psnr_masked": self.masked.summary(),
+                     "max_abs_diff": self.mad.summary(),
+                     "ssim": self.struct.summary()}
+        sr, sg = self.sharp_r.summary(), self.sharp_g.summary()
+        if sr and sg and sg["median"] > 0:
+            out["sharpness"] = {"render": sr, "gt": sg,
+                                "ratio": round(sr["median"] / sg["median"], 3)}
+        return {k: v for k, v in out.items() if v is not None}
+
+
+class _YawBins:
+    """按 |yaw| 分桶的累加器（边界/标签/正负计数与旧实现一致）。"""
+
+    def __init__(self, yaws, edges: tuple[float, ...]) -> None:
+        self.y = np.asarray(yaws, dtype=np.float64).reshape(-1)
+        self.bounds = [float(e) for e in edges]
+        labels: list[str] = []
+        prev = 0.0
+        for bound in self.bounds:
+            labels.append(f"{prev:g}-{bound:g}")
+            prev = bound
+        labels.append(f">={prev:g}")
+        self.labels = labels
+        self.acc = {lab: {"psnr": Accum(), "ssim": Accum(),
+                          "n_pos": 0, "n_neg": 0} for lab in labels}
+
+    def add(self, index: int, rec: dict) -> None:
+        if not 0 <= int(index) < self.y.size:
+            return
+        value = float(self.y[int(index)])
+        pos = int(np.searchsorted(self.bounds, abs(value), side="right"))
+        entry = self.acc[self.labels[pos]]
+        entry["psnr"].add(rec["psnr_masked"])
+        entry["ssim"].add(rec["ssim"])
+        if value >= 0:
+            entry["n_pos"] += 1
+        else:
+            entry["n_neg"] += 1
+
+    def summary(self) -> dict | None:
+        bins: dict = {}
+        for lab in self.labels:
+            entry = self.acc[lab]
+            ps, ss = entry["psnr"].summary(), entry["ssim"].summary()
+            if not ps:
+                continue
+            bins[lab] = {"psnr_masked": ps, "ssim": ss, "n": int(ps["n"]),
+                         "n_pos": entry["n_pos"], "n_neg": entry["n_neg"]}
+        if not bins:
+            return None
+        return {"edges": self.bounds, "bins": bins}
+
+
 def summarize_quality(images: dict[int, np.ndarray],
                       gt: dict[int, tuple[np.ndarray, np.ndarray]], *,
                       stats: dict[int, dict] | None = None) -> dict:
@@ -69,9 +144,7 @@ def summarize_quality(images: dict[int, np.ndarray],
         每项都是 `Accum.summary()` 的结果（`median/min/max/mean/n`）；
         没有可比对的帧时返回空字典。
     """
-    full, masked, mad = Accum(), Accum(), Accum()
-    struct = Accum()
-    sharp_r, sharp_g = Accum(), Accum()
+    acc = _QualityAccums()
     for index, image in images.items():
         item = gt.get(index)
         if item is None:
@@ -82,22 +155,8 @@ def summarize_quality(images: dict[int, np.ndarray],
             rec = _frame_stats(image, ref_rgb, ref_mask)
         if not rec:
             continue
-        full.add(rec["psnr_full"])
-        masked.add(rec["psnr_masked"])
-        mad.add(rec["max_abs_diff"])
-        struct.add(rec["ssim"])
-        sharp_r.add(rec.get("sharp_render"))
-        sharp_g.add(rec.get("sharp_gt"))
-
-    out: dict = {"psnr_full": full.summary(),
-                 "psnr_masked": masked.summary(),
-                 "max_abs_diff": mad.summary(),
-                 "ssim": struct.summary()}
-    sr, sg = sharp_r.summary(), sharp_g.summary()
-    if sr and sg and sg["median"] > 0:
-        out["sharpness"] = {"render": sr, "gt": sg,
-                            "ratio": round(sr["median"] / sg["median"], 3)}
-    return {k: v for k, v in out.items() if v is not None}
+        acc.add(rec)
+    return acc.summary()
 
 
 def summarize_regions(images: dict[int, np.ndarray],
@@ -176,49 +235,83 @@ def summarize_by_yaw(images: dict[int, np.ndarray],
     """
     if yaws is None:
         return None
-    y = np.asarray(yaws, dtype=np.float64).reshape(-1)
-    if y.size == 0:
+    if np.asarray(yaws).size == 0:
         return None
-    bounds = [float(e) for e in edges]
-    labels: list[str] = []
-    prev = 0.0
-    for bound in bounds:
-        labels.append(f"{prev:g}-{bound:g}")
-        prev = bound
-    labels.append(f">={prev:g}")
-    acc = {lab: {"psnr": Accum(), "ssim": Accum(), "n_pos": 0, "n_neg": 0}
-           for lab in labels}
-
+    bins = _YawBins(yaws, edges)
     for index, image in images.items():
         item = gt.get(index)
-        if item is None or not 0 <= int(index) < y.size:
+        if item is None:
             continue
         ref_rgb, ref_mask = item
         rec = stats.get(index) if stats is not None else None
         if rec is None:
             rec = _frame_stats(image, ref_rgb, ref_mask)
-        if not rec:
-            continue
-        value = float(y[int(index)])
-        entry = acc[labels[int(np.searchsorted(bounds, abs(value), side="right"))]]
-        entry["psnr"].add(rec["psnr_masked"])
-        entry["ssim"].add(rec["ssim"])
-        if value >= 0:
-            entry["n_pos"] += 1
-        else:
-            entry["n_neg"] += 1
+        if rec:
+            bins.add(index, rec)
+    return bins.summary()
 
-    bins: dict = {}
-    for lab in labels:
-        entry = acc[lab]
-        ps, ss = entry["psnr"].summary(), entry["ssim"].summary()
-        if not ps:
-            continue
-        bins[lab] = {"psnr_masked": ps, "ssim": ss, "n": int(ps["n"]),
-                     "n_pos": entry["n_pos"], "n_neg": entry["n_neg"]}
-    if not bins:
-        return None
-    return {"edges": bounds, "bins": bins}
+
+class SequenceAccumulator:
+    """逐批喂帧的指标累加器（流式 eval 用）。
+
+    `add()` 每帧调用一次，`finish()` 产出与 `evaluate_sequence` 完全相同的
+    `(quality, per_frame)`。逐帧指标仍只算一次；`lpips_indices` 由调用方
+    按已选帧预先给出（`None` = 每帧都算，空集 = 不算）。
+    """
+
+    def __init__(self, *, yaws=None, edges: tuple[float, ...] = DEFAULT_YAW_EDGES,
+                 no_lpips: bool = False,
+                 lpips_indices: set[int] | None = None) -> None:
+        self._quality = _QualityAccums()
+        self._bins = None
+        if yaws is not None and np.asarray(yaws).size:
+            self._bins = _YawBins(yaws, edges)
+        self._no_lpips = bool(no_lpips)
+        self._lpips_indices = lpips_indices
+        self._lpips = Accum()
+        self.per_frame: dict[int, dict] = {}
+
+    def add(self, index: int, image: np.ndarray, ref_rgb: np.ndarray,
+            ref_mask: np.ndarray | None) -> None:
+        rec = _frame_stats(image, ref_rgb, ref_mask)
+        if not rec:
+            return
+        index = int(index)
+        self._quality.add(rec)
+        if self._bins is not None:
+            self._bins.add(index, rec)
+        with_lpips = (not self._no_lpips
+                      and (self._lpips_indices is None
+                           or index in self._lpips_indices))
+        lp = (lpips_score(image, ref_rgb, ref_mask) if with_lpips else None)
+        self._lpips.add(lp)
+        value = rec["psnr_masked"]
+        if value is None:
+            value = rec["psnr_full"]
+        self.per_frame[index] = {
+            "frame": index,
+            "psnr": round(float(value), 2) if value is not None else None,
+            "ssim": (round(float(rec["ssim"]), 4)
+                     if rec["ssim"] is not None else None),
+            "lpips": round(float(lp), 4) if lp is not None else None,
+        }
+
+    def finish(self) -> tuple[dict, dict[int, dict]]:
+        quality = self._quality.summary()
+        if not quality:
+            return {}, {}
+        if self._bins is not None:
+            by_yaw = self._bins.summary()
+            if by_yaw is not None:
+                quality["by_yaw"] = by_yaw
+        lp = self._lpips.summary()
+        if lp:
+            quality["lpips"] = {"median": round(lp["median"], 4),
+                                "min": round(lp["min"], 4),
+                                "max": round(lp["max"], 4),
+                                "mean": round(lp["mean"], 4),
+                                "n": int(lp["n"])}
+        return quality, self.per_frame
 
 
 def evaluate_sequence(images: dict[int, np.ndarray],
@@ -232,7 +325,7 @@ def evaluate_sequence(images: dict[int, np.ndarray],
 
     以前报告先调 `summarize_quality`、再调 `summarize_by_yaw`、最后逐帧
     `frame_metrics`，同一帧的 mask PSNR/SSIM 要算三遍。这里每帧只算一次
-    （`_frame_stats`），三份输出共用。
+    （`_frame_stats`），三份输出共用。流式场景用 `SequenceAccumulator`。
 
     Args:
         yaws: 逐帧 yaw（度）；给出时额外产出 `quality["by_yaw"]`
@@ -244,58 +337,18 @@ def evaluate_sequence(images: dict[int, np.ndarray],
         （多 `by_yaw` / `lpips`），`per_frame` 键与 `frame_metrics` 一致。
         没有可比对的帧时返回 `({}, {})`。
     """
-    stats: dict[int, dict] = {}
-    for index in sorted(images):
-        item = gt.get(index)
-        if item is None:
-            continue
-        rec = _frame_stats(images[index], *item)
-        if rec:
-            stats[index] = rec
-
-    quality = summarize_quality(images, gt, stats=stats)
-    if not quality:
-        return {}, {}
-    by_yaw = summarize_by_yaw(images, gt, yaws, edges=edges, stats=stats)
-    if by_yaw is not None:
-        quality["by_yaw"] = by_yaw
-
+    keys = [int(i) for i in sorted(images)
+            if gt.get(i) is not None and images[i].shape == gt[i][0].shape]
     lpips_set = None
     if not no_lpips and lpips_frames is not None:
         n = int(lpips_frames)
-        usable = sorted(stats)
         lpips_set = (set() if n == 0
-                     else set(usable[::max(1, len(usable) // n)][:n]))
-    lpips_acc: list[float] = []
-    per_frame: dict[int, dict] = {}
-    for index in sorted(stats):
-        rec = stats[index]
-        with_lpips = (not no_lpips
-                      and (lpips_set is None or index in lpips_set))
-        lp = (lpips_score(images[index], gt[index][0], gt[index][1])
-              if with_lpips else None)
-        if lp is not None:
-            lpips_acc.append(float(lp))
-        value = rec["psnr_masked"]
-        if value is None:
-            value = rec["psnr_full"]
-        per_frame[index] = {
-            "frame": int(index),
-            "psnr": round(float(value), 2) if value is not None else None,
-            "ssim": (round(float(rec["ssim"]), 4)
-                     if rec["ssim"] is not None else None),
-            "lpips": round(float(lp), 4) if lp is not None else None,
-        }
-
-    if lpips_acc:
-        arr = np.asarray(lpips_acc, dtype=np.float64)
-        quality["lpips"] = {
-            "median": round(float(np.median(arr)), 4),
-            "min": round(float(arr.min()), 4),
-            "max": round(float(arr.max()), 4),
-            "mean": round(float(arr.mean()), 4),
-            "n": int(arr.size)}
-    return quality, per_frame
+                     else set(keys[::max(1, len(keys) // n)][:n]))
+    acc = SequenceAccumulator(yaws=yaws, edges=edges, no_lpips=no_lpips,
+                              lpips_indices=lpips_set)
+    for index in keys:
+        acc.add(index, images[index], *gt[index])
+    return acc.finish()
 
 
 def frame_metrics(image: np.ndarray, ref_rgb: np.ndarray,

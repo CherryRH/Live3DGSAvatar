@@ -97,8 +97,18 @@
   解析后配置、Python/torch/CUDA/GPU；
 - `provenance`：git commit/dirty、模型 sha256、metric version、mask 定义。
 
-`--save-video` 才写视频；默认只出报告、`showcase.png` 与
-`showcase_head_turn.png`。
+`--save-video` 才写视频；默认只出报告与 `showcase.png`（纯头模型；
+复合拓扑才会额外有 `showcase_head_turn.png`）。
+
+### 流式评估（内存不随帧数增长）
+
+单模型 + 有 GT + 未开 `--regions` 时，eval 按 batch 推进：渲染 → 解码同批
+GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`--frame-mode all`
+在 10k 帧上也不会 OOM（实测 100 帧与 3436 帧峰值 RSS 均约 1.5 GiB，
+3436 帧端到端 20.7 帧/s）。
+
+多模型对比（`--work-names`）、`--regions`、以及没有 GT 的三条路径仍整段
+驻留 —— 它们需要"同帧跨模型"或全量图像。
 
 ## 6. 区域指标
 

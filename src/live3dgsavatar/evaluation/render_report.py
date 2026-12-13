@@ -336,13 +336,16 @@ avatar_rasterizer: list = [None]
 
 def render_core(args, scene, frames: list[int], out_dir: Path,
                 share_dir: Path | None = None, *, ply: Path | None = None,
-                draw_angle: bool = True):
+                draw_angle: bool = True, consumer=None):
     """用本项目 `core/` 渲染一个模型。
 
     Args:
         ply: 要加载的 PLY；``None`` 时用 ``args.ply``（单模型兼容路径）。
         share_dir: 非 ``None`` 时额外落盘 PNG。图像总是留在内存里（拼视频用）。
         draw_angle: 单模型 showcase 时把角度写在图上；多模型由拼图标签统一写。
+        consumer: 非 ``None`` 时每渲染完一批就调用
+            `consumer(chunk, arr)`（`arr` 是 `[B,H,W,3] uint8`），并且**不保留**
+            整段渲染图 —— 流式评估用（指标/视频在回调里做完就丢）。
     """
     import torch
 
@@ -460,9 +463,12 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
 
         arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte().cpu().numpy()
         for j, i in enumerate(chunk):
-            images[i] = arr[j]
             if share_dir is not None:
                 Image.fromarray(arr[j]).save(share_dir / f"{i:05d}.png")
+            if consumer is None:
+                images[i] = arr[j]
+        if consumer is not None:
+            consumer(chunk, arr)
 
     print(f"  [render] {total_frames}/{total_frames} 完成", flush=True)
     _fps = 1000.0 / np.asarray(per_frame_ms, dtype=np.float64).clip(min=1e-6)
@@ -822,7 +828,7 @@ def select_indices(total: int, frames: int | None, mode: str, *,
     return list(range(start, min(total, start + n)))
 
 
-def load_gt(args, frames: list[int], offset: int = 0):
+def load_gt(args, frames: list[int], offset: int = 0, *, files=None):
     """读取数据集原图（RGBA）。返回 `{i: (rgb HxWx3, mask HxW bool)}`。
 
     `frames` 是**场景内的下标**（0..n-1），`offset` 是它们在数据集里的起始
@@ -835,7 +841,8 @@ def load_gt(args, frames: list[int], offset: int = 0):
 
     if not args.gt_dir.is_dir():
         return None
-    files = sorted(args.gt_dir.iterdir())
+    if files is None:
+        files = sorted(args.gt_dir.iterdir())
     out = {}
     for i in frames:
         gid = int(offset) + int(i)
@@ -880,25 +887,36 @@ def _metric_mask_spec(args, models, cfg):
     return MaskSpec()
 
 
-def _apply_metric_mask(gt, args, models, indices, cfg):
-    """把指标 mask（训练同源）∩ 到 GT 前景上；返回 `(gt, 说明)`。"""
+def _metric_masker(args, models, cfg):
+    """指标 mask 的逐帧读取器；返回 `(masker 或 None, 说明)`。
+
+    `masker=None` 表示退回全图前景（未启用或数据缺 mask）。流式 eval 在
+    渲染前建一次，逐批 `_mask_gt`；非流式路径直接用它。
+    """
     from live3dgsavatar.data.masks import FrameMasks, SURFACE_MASKS_FILE
 
     spec = _metric_mask_spec(args, models, cfg)
     if not spec.enabled:
-        return gt, "全图前景"
+        return None, "全图前景"
     data_dir = Path(getattr(args, "data", "") or "")
     masker = FrameMasks.open(data_dir, spec)
     if masker is None:
         print(f"      [warn] 缺 {data_dir / SURFACE_MASKS_FILE}，指标退回全图前景；"
               f"先跑 python scripts/build_dataset.py --from {data_dir}", flush=True)
-        return gt, "全图前景"
+        return None, "全图前景"
+    return masker, spec.describe()
+
+
+def _mask_gt(gt, masker):
+    """把指标 mask（训练同源）∩ 到 GT 前景上；`masker=None` 原样返回。"""
+    if masker is None or gt is None:
+        return gt
     out = {}
     for index, (rgb, mask) in gt.items():
         if 0 <= int(index) < len(masker):
             mask = mask & masker.mask(int(index))[0, 0].numpy()
         out[int(index)] = (rgb, mask)
-    return out, spec.describe()
+    return out
 
 
 def _frame_yaws(scene) -> np.ndarray | None:
@@ -954,6 +972,59 @@ def _evaluate_images(images: dict[int, np.ndarray], gt, args,
 
 
 # ----------------------------------------------------------------- 主流程 --
+
+
+class _VideoSink:
+    """流式对比视频：渲染/评估逐批推进，不在内存里攒整段帧。
+
+    imageio 可用时逐帧 append（mp4/H.264）；不可用时退回内存缓冲 + WebP
+    （旧行为，帧数很大时这里仍会占内存，但没有更好的无损降级）。
+    """
+
+    def __init__(self, path: Path, fps: float) -> None:
+        self.path = Path(path)
+        self.fps = max(1.0, float(fps))
+        try:
+            import imageio.v2 as iio
+        except Exception:                               # noqa: BLE001
+            iio = None
+        self._iio = iio
+        self._writer = None
+        self._frames: list[np.ndarray] = []
+        self.count = 0
+
+    def append(self, frame) -> None:
+        if self._iio is not None and self._writer is None:
+            real = self.path.with_suffix(".mp4")
+            real.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self._writer = self._iio.get_writer(
+                    str(real), fps=self.fps, codec="libx264", quality=8,
+                    macro_block_size=1)
+            except Exception:                           # noqa: BLE001
+                self._iio = None
+        if self._writer is not None:
+            self._writer.append_data(frame)
+        else:
+            self._frames.append(frame)
+        self.count += 1
+
+    def close(self) -> Path | None:
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
+            return self.path.with_suffix(".mp4") if self.count else None
+        if not self._frames:
+            return None
+        from PIL import Image
+
+        real = self.path.with_suffix(".webp")
+        real.parent.mkdir(parents=True, exist_ok=True)
+        images = [Image.fromarray(np.ascontiguousarray(f)) for f in self._frames]
+        images[0].save(real, save_all=True, append_images=images[1:],
+                       duration=int(1000 / self.fps), loop=0, quality=90)
+        self._frames.clear()
+        return real
 
 
 def run(args, cfg) -> int:
@@ -1022,6 +1093,67 @@ def run(args, cfg) -> int:
     if stale:
         print(f"  清理旧产物：{stale} 张", flush=True)
 
+    # `--regions` 必须在加载 region mask 之前解析；否则命令行会被静默忽略。
+    if getattr(args, "regions", None) is None:
+        args._regions = bool((cfg.get("regions", {}) or {}).get("enabled", False))
+    else:
+        args._regions = bool(args.regions)
+
+    # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）。
+    # 提前建一次：流式与非流式共用，`mask_note` 写进报告。
+    model_stubs = [{"work_name": w} for w in args.work_names]
+    metric_masker, mask_note = _metric_masker(args, model_stubs, cfg)
+
+    # 流式评估（单模型 + 有 GT + 不分区域）：渲染一批 → 解码同批 GT →
+    # 算指标/拼视频 → 丢弃，内存不随帧数增长。多模型要同帧对比、分区指标
+    # 要全量图像，暂时走原来的整段路径。
+    streaming = (not args._multi and args.gt_dir.is_dir()
+                 and not bool(getattr(args, "_regions", False)))
+    stream_acc = None
+    video_sink = None
+    gt_files = None
+    consume = None
+    if streaming:
+        from live3dgsavatar.evaluation import SequenceAccumulator
+
+        gt_files = sorted(args.gt_dir.iterdir())
+        usable = [int(i) for i in indices if 0 <= int(i) < len(gt_files)]
+        lpips_set = None
+        lpips_n = getattr(args, "lpips_frames", None)
+        if not args.no_lpips and lpips_n is not None:
+            m = int(lpips_n)
+            lpips_set = (set() if m == 0
+                         else set(usable[::max(1, len(usable) // m)][:m]))
+        stream_acc = SequenceAccumulator(yaws=frame_yaws,
+                                         no_lpips=bool(args.no_lpips),
+                                         lpips_indices=lpips_set)
+        if args.save_video:
+            video_sink = _VideoSink(out_root / "compare", args.video_fps)
+
+        def consume(chunk, arr):
+            gt_batch = load_gt(args, list(chunk), files=gt_files)
+            gt_batch = _mask_gt(gt_batch, metric_masker)
+            if not gt_batch:
+                return
+            for j, i in enumerate(chunk):
+                item = gt_batch.get(int(i))
+                if item is None:
+                    continue
+                stream_acc.add(int(i), arr[j], *item)
+                if video_sink is None:
+                    continue
+                stats = stream_acc.per_frame.get(int(i), {})
+                parts = []
+                if stats.get("psnr") is not None:
+                    parts.append(f"PSNR {stats['psnr']:.2f}")
+                if stats.get("ssim") is not None:
+                    parts.append(f"SSIM {stats['ssim']:.4f}")
+                if stats.get("lpips") is not None:
+                    parts.append(f"LPIPS {stats['lpips']:.4f}")
+                video_sink.append(compose_pair(
+                    item[0], arr[j], f"target {int(i):05d}",
+                    f"render {int(i):05d} | " + " | ".join(parts)))
+
     # 逐个模型渲染。一次只把一套模型放上 GPU，渲染完释放显存；
     # 图像留在内存里，后面统一做指标、拼视频。
     models: list[dict] = []
@@ -1050,7 +1182,8 @@ def run(args, cfg) -> int:
                                      static_mesh=static_path)
         model_images, model_perf, model_showcase, model_showcase_head = render_core(
             args, scene_model, indices, out_root, model_share,
-            ply=args.plies[k], draw_angle=draw_angle)
+            ply=args.plies[k], draw_angle=draw_angle,
+            consumer=(consume if (streaming and k == 0) else None))
         if scene_model is not scene:
             del scene_model
         models.append({
@@ -1078,11 +1211,6 @@ def run(args, cfg) -> int:
         "model_path": m["model_path"],
         "model_config": m["model_config"],
     } for m in models]
-    # `--regions` 必须在加载 region mask 之前解析；否则命令行会被静默忽略。
-    if getattr(args, "regions", None) is None:
-        args._regions = bool((cfg.get("regions", {}) or {}).get("enabled", False))
-    else:
-        args._regions = bool(args.regions)
     region_masks = None
     if bool(getattr(args, "_regions", False)):
         try:
@@ -1099,9 +1227,6 @@ def run(args, cfg) -> int:
         except Exception as exc:                      # noqa: BLE001
             print(f"      [warn] 区域掩码不可用，跳过分区指标："
                   f"{type(exc).__name__}: {exc}", flush=True)
-    # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）
-    _metric_spec = _metric_mask_spec(args, models, cfg)
-    mask_note = _metric_spec.describe() if _metric_spec.enabled else None
     params = {
         "command": args._command,
         "model_path": primary["model_path"],
@@ -1174,25 +1299,45 @@ def run(args, cfg) -> int:
                "showcase_frames": 8 if primary["showcase"] is not None else 0})
     report: dict = result.to_dict()
 
-    print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
-          flush=True)
-    gt = load_gt(args, indices)
-    mask_note = None
-    if gt is not None:
-        gt, mask_note = _apply_metric_mask(gt, args, models, indices, cfg)
-        print(f"  原图就绪：{len(gt)} 张  mask: {mask_note or '全图前景'}",
+    video_path = None
+    if streaming:
+        quality, per_frame = stream_acc.finish()
+        if quality:
+            quality["haze"] = {"median": models[0]["perf"].get("haze")}
+            if per_frame:
+                quality["per_frame"] = [per_frame[i] for i in sorted(per_frame)]
+        models[0]["quality"] = quality
+        models[0]["per_frame"] = per_frame
+        if not args.no_lpips and (not quality or "lpips" not in quality):
+            print("      [warn] LPIPS 不可用（缺 lpips 或权重），已跳过",
+                  flush=True)
+        if video_sink is not None:
+            video_path = video_sink.close()
+            if video_path is not None:
+                print(f"\n  对比视频：{video_path}（{video_sink.count} 帧，"
+                      f"{args.video_fps:.0f} FPS；主模型均值 "
+                      f"{models[0]['perf']['fps']:.0f} FPS）")
+        print(f"  指标：逐批流式计算（{n} 帧，渲染图/GT 不驻留内存）",
               flush=True)
+    else:
+        print(f"  读取原图：{n} 张（解码 512² PNG，"
+              f"约 {n * 14 / 1000:.0f} s）…", flush=True)
+        gt = load_gt(args, indices)
+        if gt is not None:
+            gt = _mask_gt(gt, metric_masker)
+            print(f"  原图就绪：{len(gt)} 张  mask: {mask_note or '全图前景'}",
+                  flush=True)
 
-    for m in models:
-        quality, per_frame = _evaluate_images(m["images"], gt, args,
-                                              region_masks=region_masks,
-                                              yaws=frame_yaws)
-        if quality is not None:
-            quality["haze"] = {"median": m["perf"].get("haze")}
-        m["quality"] = quality
-        m["per_frame"] = per_frame
-        if gt is None:
-            m["no_reference"] = summarize_no_reference(m["images"])
+        for m in models:
+            quality, per_frame = _evaluate_images(m["images"], gt, args,
+                                                  region_masks=region_masks,
+                                                  yaws=frame_yaws)
+            if quality is not None:
+                quality["haze"] = {"median": m["perf"].get("haze")}
+            m["quality"] = quality
+            m["per_frame"] = per_frame
+            if gt is None:
+                m["no_reference"] = summarize_no_reference(m["images"])
     report["models"] = [{
         "work_name": m["work_name"],
         "model_path": m["model_path"],
@@ -1205,8 +1350,7 @@ def run(args, cfg) -> int:
     else:
         report["no_reference"] = models[0].get("no_reference")
 
-    video_path = None
-    if gt is not None and args.save_video:
+    if not streaming and gt is not None and args.save_video:
         # 对比视频：原图 | 模型1 | 模型2 | …；单模型保持原来的两格布局。
         # 逐帧拼、逐帧写（`write_video` 流式消费），不在内存里攒一整段视频。
         produced = 0

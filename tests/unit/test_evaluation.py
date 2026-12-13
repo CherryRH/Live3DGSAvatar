@@ -238,6 +238,29 @@ def test_evaluate_sequence_computes_each_frame_once() -> None:
     assert len(calls) == 3
 
 
+def test_sequence_accumulator_matches_evaluate_sequence() -> None:
+    """逐批喂帧（流式）与一次性聚合必须给出完全相同的结果。"""
+    from live3dgsavatar.evaluation import SequenceAccumulator
+
+    rng = np.random.default_rng(1)
+    gt, images = {}, {}
+    for i in range(3):
+        ref = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
+        images[i] = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
+        gt[i] = (ref, np.ones((8, 8), bool))
+    yaws = np.array([0.0, 25.0, -50.0])
+
+    quality, per_frame = evaluate_sequence(
+        images, gt, yaws=yaws, no_lpips=True)
+    acc = SequenceAccumulator(yaws=yaws, no_lpips=True)
+    for index in sorted(images):
+        acc.add(index, images[index], *gt[index])
+    quality2, per_frame2 = acc.finish()
+
+    assert quality2 == quality
+    assert per_frame2 == per_frame
+
+
 # -------------------------------------------------------------- 无真值度量 --
 
 

@@ -334,6 +334,23 @@ def test_write_video_empty_source_writes_nothing(tmp_path) -> None:
     assert not out.exists()
 
 
+def test_video_sink_streams_frames_without_buffering(tmp_path) -> None:
+    """流式 eval 逐批 `append`，最后 `close` 出文件并计数。"""
+    m = _impl()
+    sink = m._VideoSink(tmp_path / "compare", 12.0)
+    for fill in (0, 255):
+        sink.append(np.full((8, 8, 3), fill, np.uint8))
+    out = sink.close()
+    assert sink.count == 2
+    assert out is not None and out.is_file()
+
+
+def test_video_sink_empty_produces_nothing(tmp_path) -> None:
+    m = _impl()
+    sink = m._VideoSink(tmp_path / "empty", 12.0)
+    assert sink.close() is None
+
+
 # ------------------------------------------------------------- 取帧方式 --
 
 

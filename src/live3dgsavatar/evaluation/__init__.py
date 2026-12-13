@@ -17,7 +17,8 @@
 from __future__ import annotations
 
 from .protocol import (DEFAULT_YAW_EDGES, EvaluationReport,  # noqa: F401
-                       evaluate_sequence, summarize_by_yaw, summarize_no_reference,
+                       SequenceAccumulator, evaluate_sequence,
+                       summarize_by_yaw, summarize_no_reference,
                        summarize_quality, summarize_regions)
 from .defects import (HOLE_THRESHOLD, DefectMap,  # noqa: F401
                       alpha_hole_ratio, attribute_to_faces, build_defect_map,
@@ -59,6 +60,7 @@ __all__ = [
     "refine_weight_map",
     "sharpness_map",
     "DEFAULT_YAW_EDGES",
+    "SequenceAccumulator",
     "evaluate_sequence",
     "summarize_by_yaw",
     "summarize_no_reference",
