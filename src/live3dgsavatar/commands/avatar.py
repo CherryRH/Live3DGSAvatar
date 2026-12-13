@@ -76,8 +76,6 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--config", type=Path, default=None,
                     help="实例覆盖 yaml（键同 configs/stages/*.yaml；不给就用"
                          "该阶段的模板默认）")
-    tr.add_argument("--model-config", type=Path, default=None,
-                    help="结构 YAML（缺省用 init 阶段的 config.yaml）")
     tr.add_argument("--iterations", type=int, default=None, help="覆盖步数（调试）")
     tr.add_argument("--device", default="cuda")
     tr.add_argument("--force", action="store_true",
@@ -154,56 +152,14 @@ def _summary(profile, path: Path) -> dict:
 # ---------------------------------------------------------------- 子命令 --
 
 def _do_init(args, cfg) -> int:
-    """建包 + 写"表单"（structure/mask/runtime）+ 生成 init 起点模型。"""
-    import yaml
+    """建包 + 表单 + init 起点（编排在 `avatar/init.py::create_bundle`）。"""
+    from ..avatar import create_bundle
 
-    from ..avatar import SCHEMA, Bundle, Profile, run_init
-    from ..avatar import runtime_doc, structure_form
-    from ..data.artifact import artifact_fingerprint
-    from ..data.datasets import resolve_dataset_dir
-    from ..pipeline.stages import load_stage
-
-    dataset_dir = resolve_dataset_dir(cfg, args.dataset)
-    subject = args.subject or args.dataset
-    bundle = Bundle.create(_avatars_root(args, cfg), subject=subject,
-                           name=args.name)
-
-    # 形状：init 模板指向的结构 YAML；初始化参数：fit 模板的 `init:`
-    structure_path = Path(str(load_stage("init").get("model_config")
-                             or "configs/model.yaml"))
-    if args.config is not None:                      # 显式换形状（如盘状）
-        structure_path = Path(args.config)
-    raw = yaml.safe_load(structure_path.read_text(encoding="utf-8")) or {}
-    structure = structure_form(raw.get("model") or {})
-    if not structure:
-        raise SystemExit(f"[error] {structure_path} 里没有 model.tex_size 等形状字段")
-    init_params = dict(load_stage("fit").get("init") or {})
-    mask = {"kind": args.mask, "dilate": int(args.mask_dilate)}
-    runtime = runtime_doc(structure)
-
-    fingerprint = artifact_fingerprint(dataset_dir)
-    bundle.profile = Profile.from_dict({
-        "schema": SCHEMA,
-        "identity": {"subject": subject, "name": bundle.root.name,
-                     "requested": args.name},
-        "dataset": {"name": args.dataset, "fingerprint": fingerprint},
-        "structure": structure,
-        "mask": mask,
-        "runtime": runtime,
-        "models": [],
-        "selected": "",
-        "stages": [{"name": "init", "dir": "stages/01-init"}],
-        "extensions": [],
-        "provenance": {"dataset": "provenance/dataset.json"},
-    })
-    bundle.save_profile()
-    run_init(bundle, dataset_dir=dataset_dir, cfg=cfg, structure=structure,
-             init=init_params, device=args.device)
-    (bundle.provenance_dir / "dataset.json").write_text(
-        json.dumps({"name": args.dataset, "path": str(dataset_dir),
-                    "fingerprint": fingerprint}, indent=2, ensure_ascii=False),
-        encoding="utf-8")
-    bundle.write_checksums()
+    bundle, structure_path = create_bundle(
+        _avatars_root(args, cfg), dataset=args.dataset, name=args.name,
+        subject=args.subject, config=args.config, mask=args.mask,
+        mask_dilate=args.mask_dilate, cfg=cfg, device=args.device)
+    mask = dict(bundle.profile.mask)
     print(f"[init] {bundle.root}（{structure_path.name}，mask {mask['kind']}/{mask['dilate']}）")
     return 0
 
@@ -269,8 +225,8 @@ def _do_train(args, cfg) -> int:
             raise SystemExit(f"[error] 找不到实例配置：{args.config}")
         instance = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
     run_stage(bundle, stage=args.stage, dataset_dir=dataset_dir, cfg=cfg,
-              instance=instance, model_config=args.model_config,
-              iterations=args.iterations, device=args.device,
+              instance=instance, iterations=args.iterations,
+              device=args.device,
               force=bool(args.force))
     return 0
 
@@ -372,62 +328,16 @@ def _do_gc(args) -> int:
 
 
 def _do_eval(args, cfg) -> int:
-    """复用 `render_test` 的渲染与指标，产物写进 `eval/<stage>/<run>/`。
-
-    评测**不写 profile**：profile 只存参数；结果只存在目录里（免得一个数字两处存）。
-    """
+    """评测（编排在 `avatar/eval.py::evaluate_bundle`）。"""
     from ..avatar import Bundle
-    from . import render_test as render_cli
+    from ..avatar.eval import evaluate_bundle
 
     bundle = Bundle.open(args.dir)
-    profile = bundle.profile
-    dataset = (profile.payload.get("dataset") or {}).get("name") or profile.subject
-    stage = args.stage or profile.payload.get("selected")
-    entry = bundle.model_entry(stage)
-    ply = bundle.root / str(entry["file"])
-    mask = dict(profile.payload.get("mask") or {"kind": "surface", "dilate": 16})
-
-    run = f"{_now_tag()}_{args.frame_mode or 'stratified'}"
-    out = bundle.eval_dir / str(entry["stage"]) / run
-    # `render_test` 从 ply 的同级目录找 config.yaml；avatar 不存那份文件，
-    # 所以派生一份到 run 目录并软链模型（派生文件，不污染 models/）。
-    import tempfile
-
-    eval_dir = bundle.eval_dir / str(entry["stage"]) / run
-    eval_dir.mkdir(parents=True, exist_ok=True)
-    model_link_dir = Path(tempfile.mkdtemp(prefix="avatar-eval-"))
-    (model_link_dir / "model.ply").symlink_to(ply.resolve())
-    import yaml
-
-    (model_link_dir / "config.yaml").write_text(
-        yaml.safe_dump({"model": profile.payload.get("structure") or {}},
-                       sort_keys=False), encoding="utf-8")
-    argv = ["--subject", profile.subject, "--work-name", str(entry["stage"]),
-            "--dataset", str(dataset), "--ply", str(model_link_dir / "model.ply"),
-            "--output-dir", str(out),
-            "--mask", str(mask.get("kind", "surface")),
-            "--mask-dilate", str(int(mask.get("dilate", 16)))]
-    if args.frame_mode:
-        argv += ["--frame-mode", args.frame_mode]
-    if args.frames is not None:
-        argv += ["--frames", str(args.frames)]
-    if args.no_lpips:
-        argv.append("--no-lpips")
-    if args.lpips_frames is not None:
-        argv += ["--lpips-frames", str(args.lpips_frames)]
-    print(f"[eval] {bundle.root} / {entry['stage']} → {out}")
-    code = render_cli.main(argv)
-    if code != 0:
-        return code
-    report = out / "report.json"
-    if report.is_file():
-        payload = json.loads(report.read_text(encoding="utf-8"))
-        q = (payload.get("quality") or {}).get("psnr_masked") or {}
-        if q.get("median") is not None:
-            print(f"  PSNR(mask) {q['median']:.2f} dB  n={q.get('n')}")
-    # 评测产物新写入 eval/：登记进校验和（profile 不变——它只存参数）
-    bundle.write_checksums()
-    return 0
+    result = evaluate_bundle(
+        bundle, stage=args.stage, frame_mode=args.frame_mode,
+        frames=args.frames, no_lpips=args.no_lpips,
+        lpips_frames=args.lpips_frames)
+    return int(result.get("exit", 0))
 
 
 def _now_tag() -> str:

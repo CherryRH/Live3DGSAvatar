@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-__all__ = ["run_init"]
+__all__ = ["create_bundle", "run_init"]
 
 
 def run_init(bundle, *, dataset_dir: Path, cfg, structure: dict,
@@ -62,3 +62,67 @@ def run_init(bundle, *, dataset_dir: Path, cfg, structure: dict,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[init] {int(avatar.num_gaussians)} 个高斯 → {out_ply}")
     return stage_dir
+
+
+def create_bundle(avatars_root, *, dataset: str, name: str,
+                  subject: str | None = None, config=None,
+                  mask: str = "surface", mask_dilate: int = 16,
+                  cfg=None, device: str = "cuda"):
+    """建 avatar 包 + 写 profile 表单 + 生成 init 起点模型。
+
+    CLI/GUI/批量脚本都调这里；命令行入口只解析参数与打印。
+    """
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from ..config import load_config
+    from ..data.artifact import artifact_fingerprint
+    from ..data.datasets import resolve_dataset_dir
+    from ..pipeline.stages import load_stage
+    from .bundle import Bundle, _runtime_doc, structure_form
+    from .profile import SCHEMA, Profile
+
+    cfg = cfg or load_config()
+    dataset_dir = resolve_dataset_dir(cfg, dataset)
+    subject = subject or dataset
+    bundle = Bundle.create(Path(avatars_root), subject=subject, name=name)
+
+    # 形状来自 init 模板；初始化参数来自 fit 模板（`init:` 块）
+    structure_path = Path(str(load_stage("init").get("model_config")
+                             or "configs/model.yaml"))
+    if config is not None:
+        structure_path = Path(config)
+    raw = yaml.safe_load(structure_path.read_text(encoding="utf-8")) or {}
+    structure = structure_form(raw.get("model") or {})
+    if not structure:
+        raise SystemExit(f"[error] {structure_path} 里没有 model.tex_size 等形状字段")
+    init_params = dict(load_stage("fit").get("init") or {})
+    mask_spec = {"kind": mask, "dilate": int(mask_dilate)}
+    runtime = _runtime_doc(structure)
+    fingerprint = artifact_fingerprint(dataset_dir)
+
+    bundle.profile = Profile.from_dict({
+        "schema": SCHEMA,
+        "identity": {"subject": subject, "name": bundle.root.name,
+                     "requested": name},
+        "dataset": {"name": dataset, "fingerprint": fingerprint},
+        "structure": structure,
+        "mask": mask_spec,
+        "runtime": runtime,
+        "models": [],
+        "selected": "",
+        "stages": [{"name": "init", "dir": "stages/01-init"}],
+        "extensions": [],
+        "provenance": {"dataset": "provenance/dataset.json"},
+    })
+    bundle.save_profile()
+    run_init(bundle, dataset_dir=dataset_dir, cfg=cfg, structure=structure,
+             init=init_params, device=device)
+    (bundle.provenance_dir / "dataset.json").write_text(
+        json.dumps({"name": dataset, "path": str(dataset_dir),
+                    "fingerprint": fingerprint}, indent=2, ensure_ascii=False),
+        encoding="utf-8")
+    bundle.write_checksums()
+    return bundle, structure_path

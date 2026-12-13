@@ -300,8 +300,6 @@ class Session:
                 "请在能访问 GPU 的终端运行。")
 
         from ..avatar import default_stage, resolve_avatar
-        from ..core.avatar import AvatarConfig
-        from ..core.io import load_ply
         from ..core.render import SimpleRasterizer
         from ..core.types import Camera
         from ..data.scene import load_scene
@@ -329,10 +327,14 @@ class Session:
         scene = load_scene(cfg, frames=preload, device=self.device,
                            static_mesh=static_path)
 
-        # 形状来自 profile（不再依赖模型目录里的 config.yaml）
-        av_cfg = AvatarConfig.from_dict(ref.structure)
+        # 走产品层入口（与 `Avatar.load` 同一套：profile + models/），
+        # 避免 GUI 自己再实现一份加载逻辑（评审 2.3）。
+        from ..avatar import Avatar
+
+        loaded = Avatar.load(ref.root, stage=stage, device=self.device)
+        av_cfg = loaded.config
         try:
-            avatar = load_ply(model_ply, config=av_cfg, device=self.device)
+            avatar = loaded.gaussians
             # 生长模型没有 static_mesh：靠"自由高斯"判定它有没有身体
             from ..tracking.view_turn import mark_body
             mark_body(scene, avatar)

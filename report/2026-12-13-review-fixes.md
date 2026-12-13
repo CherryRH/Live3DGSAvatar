@@ -22,6 +22,9 @@
 测试：`python tests/run_tests.py tests/unit` → **575 passed / 0 failed / 2 skipped**；
 `python -m pytest experiments/tests` → **80 passed**。
 
+| **2.3 产品层（部分）** | `init` 编排移入 `avatar/init.py::create_bundle`；`eval` 编排移入 `avatar/eval.py`（含 `/tmp` 清理）；GUI 改用 `Avatar.load`；`train --model-config` 删除；`--device` 接到 `runtime.device` | 冒烟：`init` + `verify` + `eval` 通过；`Avatar.load` 首次被真实入口使用 |
+| **AGENTS.md** | 按 `docs/Reviews/AGENTS-PROPOSAL` 精简重写：3 条硬规则、DoD、风格纪律（6 条）、协作边界、文档所有权、已知例外清单 | 不达标处已从"事实"降级为"目标/例外" |
+
 ## 未完成（下一轮）
 
 1. **2.2 参数单一来源（完整版）**：删除 `config/__init__` 的 `train.pipeline.*` 兜底、

@@ -95,7 +95,7 @@ def _settings_doc(job, cfg) -> dict:
 
 
 def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
-              instance: dict | None = None, model_config: Path | None = None,
+              instance: dict | None = None,
               iterations: int | None = None, device: str = "cuda",
               force: bool = False) -> Path:
     """训练一个阶段并登记为只读模型，返回 `models/<stage>/`。
@@ -105,7 +105,6 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
         dataset_dir: 数据集目录
         cfg: `load_config()` 的结果（会被就地合并实例参数）
         instance: 配方格式的覆盖项（`None` = 只用仓库配置）
-        model_config: 结构 YAML（`fit` 缺省用 init 的结构；`repair` 必须同 fit）
         iterations: 覆盖步数（调试用）
         device: 训练设备
         force: 该阶段已存在时删旧重训（否则拒绝）
@@ -117,6 +116,8 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     from .init import run_init
 
     check_stage_ready(bundle, stage)
+    # 设备是运行期事实：训练器读 cfg.runtime.device，init 用同一个值。
+    cfg.set("runtime.device", str(device))
     # 参数：代码兜底 < 阶段模板 < 实例覆盖（不再读 configs/train.yaml）
     apply_stage(cfg, stage, instance)
 
