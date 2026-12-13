@@ -46,6 +46,44 @@ def clean_previous_outputs(out_root: Path, share_dir: Path | None) -> int:
     return removed
 
 
+class _ImageSaver:
+    """后台线程写 `--save-images` 的 PNG。
+
+    默认压缩等级 6 在 512² 上约 35–38 ms/帧，比渲染本身（约 2 ms）贵一个
+    数量级。这里用 `compress_level=1`（实测 9–12 ms，体积只大 ~15%），并在
+    后台线程里写：4 线程实测约 2 ms/帧，能跟渲染重叠。队列有上限
+    （`workers*2`），避免渲染比写盘快时把整段图堆在内存里。
+    """
+
+    def __init__(self, directory: Path, workers: int = 4) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self._executor = ThreadPoolExecutor(max_workers=workers)
+        self._pending: list = []
+        self._limit = max(1, int(workers)) * 2
+
+    @staticmethod
+    def _write(path: Path, image: np.ndarray) -> None:
+        from PIL import Image
+
+        Image.fromarray(np.ascontiguousarray(image)).save(path,
+                                                          compress_level=1)
+
+    def submit(self, index: int, image: np.ndarray) -> None:
+        self._pending.append(self._executor.submit(
+            self._write, self.directory / f"{int(index):05d}.png", image))
+        while len(self._pending) > self._limit:
+            self._pending.pop(0).result()
+
+    def close(self) -> None:
+        for future in self._pending:
+            future.result()
+        self._pending.clear()
+        self._executor.shutdown()
+
+
 def _images_have_alpha(directory: Path) -> bool:
     """抽一张图看是否有 alpha 通道（决定对比时的背景色）。"""
     from PIL import Image
@@ -448,27 +486,31 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     # 进度：不打印的话，几百帧的渲染在终端里看起来就是"卡住"。
     # 每 10% 打一次，且随总帧数自适应（少帧时每帧都打太吵）。
     step = max(1, total_frames // 10)
-    for start in range(0, len(frames), args.batch_size):
-        if start % step == 0:
-            print(f"  [render] {start}/{total_frames}", flush=True)
-        chunk = frames[start:start + args.batch_size]
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        out = run_batch(chunk)
-        torch.cuda.synchronize()
-        dt = (time.perf_counter() - t0) * 1000.0
-        per_frame_ms.extend([dt / len(chunk)] * len(chunk))
+    saver = _ImageSaver(share_dir) if share_dir is not None else None
+    try:
+        for start in range(0, len(frames), args.batch_size):
+            if start % step == 0:
+                print(f"  [render] {start}/{total_frames}", flush=True)
+            chunk = frames[start:start + args.batch_size]
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            out = run_batch(chunk)
+            torch.cuda.synchronize()
+            dt = (time.perf_counter() - t0) * 1000.0
+            per_frame_ms.extend([dt / len(chunk)] * len(chunk))
 
-        from PIL import Image
-
-        arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte().cpu().numpy()
-        for j, i in enumerate(chunk):
-            if share_dir is not None:
-                Image.fromarray(arr[j]).save(share_dir / f"{i:05d}.png")
-            if consumer is None:
-                images[i] = arr[j]
-        if consumer is not None:
-            consumer(chunk, arr)
+            arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1)
+                   * 255).byte().cpu().numpy()
+            for j, i in enumerate(chunk):
+                if saver is not None:
+                    saver.submit(i, arr[j])
+                if consumer is None:
+                    images[i] = arr[j]
+            if consumer is not None:
+                consumer(chunk, arr)
+    finally:
+        if saver is not None:
+            saver.close()
 
     print(f"  [render] {total_frames}/{total_frames} 完成", flush=True)
     _fps = 1000.0 / np.asarray(per_frame_ms, dtype=np.float64).clip(min=1e-6)

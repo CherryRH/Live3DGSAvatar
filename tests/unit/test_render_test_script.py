@@ -351,6 +351,22 @@ def test_video_sink_empty_produces_nothing(tmp_path) -> None:
     assert sink.close() is None
 
 
+def test_image_saver_writes_lossless_pngs(tmp_path) -> None:
+    """`--save-images` 后台写 PNG 仍逐像素无损。"""
+    from PIL import Image
+
+    m = _impl()
+    frames = [np.full((8, 8, 3), value, np.uint8) for value in (0, 128, 255)]
+    saver = m._ImageSaver(tmp_path)
+    for index, frame in enumerate(frames):
+        saver.submit(index, frame)
+    saver.close()
+    for index, frame in enumerate(frames):
+        path = tmp_path / f"{index:05d}.png"
+        assert path.is_file()
+        assert np.array_equal(np.array(Image.open(path)), frame)
+
+
 # ------------------------------------------------------------- 取帧方式 --
 
 
