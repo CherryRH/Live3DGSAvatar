@@ -152,7 +152,13 @@ K / w2c       [B,...] 可选，逐样本相机
 
 这些函数用于选角、统计与角度加权采样，不参与模型前向。
 
-## 6. 模型目录（旧）
+## 6. 数据集构建的抠图
+
+`build_dataset` 对视频默认跑 BiRefNet 生成 RGBA；如果输入帧**已经带 alpha**，
+会自动识别并跳过（不再对已抠好的图二次 matte），也可用 `--no-matte` 强制。
+已抠图的输入缺少 alpha 时会补不透明 alpha，由调用方保证背景已去除。
+
+## 7. 模型目录（旧）
 
 `models.py` 仍保留旧目录工具（`models_root` / `list_models` / `promote_model`），
 服务 `render_test.py` 等"直接给 PLY"的路径；新流程的模型在 avatar 包里
@@ -161,7 +167,7 @@ K / w2c       [B,...] 可选，逐样本相机
 加载结构时按"PLY 内嵌 → avatar `profile.structure` → 旧目录 `config.yaml`"的顺序；
 新流程只用前两者。
 
-## 7. RDF 导出
+## 8. RDF 导出
 
 `tracking/tracked.py`：
 

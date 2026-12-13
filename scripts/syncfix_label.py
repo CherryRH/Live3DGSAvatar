@@ -28,6 +28,7 @@ def parse_args(argv=None):
     p.add_argument("--ref-size", type=int, default=4)
     p.add_argument("--height", type=int, default=512)
     p.add_argument("--width", type=int, default=512)
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
@@ -68,7 +69,8 @@ def main(argv=None) -> int:
            "--n_per_pass", str(args.n_per_pass),
            "--ref_size", str(args.ref_size),
            "--height", str(args.height),
-           "--width", str(args.width)]
+           "--width", str(args.width),
+           "--seed", str(args.seed)]
     print("$ " + " ".join(cmd), flush=True)
     if args.dry_run:
         return 0

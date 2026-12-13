@@ -306,3 +306,20 @@ def test_check_destination_handles_in_place_baking(tmp_path) -> None:
     with pytest.raises(FileExistsError, match="--force"):
         m.check_destination(d, other)
     assert m.check_destination(d, other, force=True) == "proceed"
+
+def test_input_alpha_detection_skips_rematte(tmp_path) -> None:
+    """已经是抠好的 RGBA 输入要能自动识别（跳过 BiRefNet 二次 matte）。"""
+    import numpy as np
+    from PIL import Image
+
+    from live3dgsavatar.pipeline.build_dataset import _input_has_alpha
+
+    rgb = tmp_path / "rgb"
+    rgba = tmp_path / "rgba"
+    rgb.mkdir(); rgba.mkdir()
+    Image.new("RGB", (8, 8), (10, 10, 10)).save(rgb / "00000.png")
+    arr = np.full((8, 8, 4), 255, np.uint8)
+    arr[:2, :, 3] = 0
+    Image.fromarray(arr).save(rgba / "00000.png")
+    assert _input_has_alpha(sorted(rgb.glob("*.png"))) is False
+    assert _input_has_alpha(sorted(rgba.glob("*.png"))) is True

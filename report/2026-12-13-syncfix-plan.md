@@ -1,6 +1,6 @@
 # SyncFix 修复图：遗留问题清单与优化方案
 
-状态：**方案整理，待实施**。承接 [`2026-12-12-review.md`](2026-12-12-review.md) §B
+状态：**P0 已实施**（几何 alpha / 比例判据 / 参考图与重试）；P1 待做。承接 [`2026-12-12-review.md`](2026-12-12-review.md) §B
 （当时的问题清单），只保留**重构后仍然成立**的部分，并补三条新结论：
 
 1. 过滤判据从"绝对像素"升级为**比例 + 外观/身份一致性**；
@@ -212,3 +212,43 @@ LPIPS 已有现成实现（`evaluation/protocol.py`），成本 ~2 ms/图。
   阈值需按对象标定。
 - 单侧一次 forward 可能爆显存：先测 crh（24 张、512²）显存峰值，超过则按
   `syncfix_batch=8` 分两批，并在 manifest 记录分组（可复现优先于速度）。
+
+
+---
+
+## 9. P0 实施记录（2026-12-13）
+
+### 9.1 改动
+
+| 项 | 实现 |
+|---|---|
+| 几何 alpha | 新增 `mask: render`：alpha = base 渲染 alpha，RGB 原样；`configs/stages/repair.yaml` 默认改为 `render` |
+| 比例判据 | `max_hole_ratio: 0.02`、`max_invented_ratio: 0.03`；绝对像素设为 0（关闭）；`_invented_px` 返回 `(px, ratio)`，分母为渲染 alpha 面积 |
+| 重试 | `retry: 1`：某张被判坏时**只重试该张**，重试后再判；**永不因一张失败而放弃同侧后续角度** |
+| 提前停止 | 删除"连续失败停整侧"逻辑 |
+| 参考图 | `_ordered_refs()` 统一重命名（`00_base…`），base 永远第一；`--ref-size` 取有序列表长度 |
+| 单侧一次 forward | 每侧一次 `syncfix_label`（模型只加载一次）；失败视角的重试再起一次 |
+| seed | `--seed` 透传到 SyncFix；生成端固定组内顺序，seed 写进 manifest |
+| manifest | 新增 `params_digest` / `params` / `refs` / `views`（每张的 hole/invented 数值与 attempt）/ `rejected`（原因）；失效判定改用参数摘要（`repair_cache.params_digest`） |
+| 过程目录 | `_sxf_*` 每次生成后清理；判据与重试记录留在 manifest |
+
+**SyncFix 仓库需要的一处补丁**（已在本机 `/home/test/Projects/SyncFix` 改好、未提交）：
+`inference.py` 的 `ref_images[i:i+n]` → `ref_images[:n]`（原来第二批起没有参考图）；
+`torch.manual_seed(args.seed)` 真正生效。
+
+### 9.2 crh 验证
+
+| 指标 | 旧（key） | 新（render） |
+|---|---:|---:|
+| 修复图数量 | 24 | **26** |
+| alpha 相对渲染的损失 | 8.5% | **0.021%** |
+| 下半区（衣领）损失 | 20–35% | ~0（不再有锯齿洞） |
+| repair 最佳验证 score | 32.01（1999 步） | **32.11（2999 步）** |
+| repair PSNR(mask, 60 帧) | 29.88 | **30.08** |
+
+衣领可视化：把 `yaw+50` 的 alpha 叠在绿底上，衣领连续、背景干净。
+
+### 9.3 数据集侧
+
+`build_dataset` 新增 `--no-matte`，并**自动检测**输入帧是否已带 alpha：
+已抠好的输入直接作为 `images/`，不再跑 BiRefNet 二次 matte（避免把衣领/发丝再啃一遍）。

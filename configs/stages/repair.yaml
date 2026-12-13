@@ -37,12 +37,19 @@ repair:
   view_bg: 0.8
   refs_auto: 3
   # 有效性：FLAME 头部最大连通缺口 / 渲染轮廓外凭空造出的像素
-  max_hole_px: 3000
-  max_invented_px: 1000
   invented_dilate: 8
-  max_consecutive_failures: 3
   min_coverage: 0.65
-  mask: key
+  # 判据用**比例**（跨分辨率自洽）；绝对像素设为 0 关闭
+  max_hole_ratio: 0.02
+  max_invented_ratio: 0.03
+  max_hole_px: 0
+  max_invented_px: 0
+  # 被判坏的视角单独重试次数（目标：修复图越多越好）
+  retry: 1
+  seed: 42
+  # 只按几何去背景（alpha = base 渲染 alpha）；不做颜色抠图/matte，
+  # 否则白衣领靠近浅灰底时会被色键吃掉，修复图出现锯齿洞。
+  mask: render
   key_threshold: 18
   inpaint: true
   max_head_black: 0.0

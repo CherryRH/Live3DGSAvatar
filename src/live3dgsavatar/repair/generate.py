@@ -69,15 +69,16 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
 
     from live3dgsavatar.config import load_config
-    from live3dgsavatar.pipeline import apply_recipe, load_recipe
+    from live3dgsavatar.pipeline.stages import apply_stage
 
-    # 走同一套配置合并：配方 → cfg，于是 `configs/local.yaml` 也能覆盖
-    # 修复图参数（以前这里直接 open YAML，是第三条参数路径）。
+    # 走同一套配置合并：阶段模板 → cfg，于是 `configs/local.yaml` 也能覆盖。
+    # ⚠️ 别再读旧配方：`train_avatar.yaml` 已删，静默回退会让这里全部吃默认值
+    # （mask=key、refs_auto=2、无比例判据）。
     cfg = load_config()
     try:
-        apply_recipe(cfg, load_recipe("avatar"))
-    except SystemExit as exc:                     # 配方缺失时不应阻断修复图
-        print(f"[warn] 读不到 avatar 配方：{exc}", file=sys.stderr)
+        apply_stage(cfg, "repair")
+    except SystemExit as exc:                     # 模板缺失时不应阻断修复图
+        print(f"[warn] 读不到 repair 阶段模板：{exc}", file=sys.stderr)
     rcfg: dict = cfg.get("train.pipeline.repair", {}) or {}
     sxf = cfg.get("syncfix", {}) or {}
     # 调参项：config 为唯一来源（脚本不再挂这些命令）
@@ -88,8 +89,12 @@ def parse_args(argv=None):
     args.min_yaw = float(rcfg.get("min_yaw", 0.0))
     args.view_bg = float(rcfg.get("view_bg", 0.8))
     args.refs_auto = int(rcfg.get("refs_auto", 2))
-    args.max_hole_px = int(rcfg.get("max_hole_px", 3000))
-    args.max_invented_px = int(rcfg.get("max_invented_px", 1000))
+    args.max_hole_px = int(rcfg.get("max_hole_px", 0))          # 0 = 关（用比例）
+    args.max_invented_px = int(rcfg.get("max_invented_px", 0))
+    args.max_hole_ratio = float(rcfg.get("max_hole_ratio", 0.02))
+    args.max_invented_ratio = float(rcfg.get("max_invented_ratio", 0.03))
+    args.retry = max(0, int(rcfg.get("retry", 1)))
+    args.seed = int(rcfg.get("seed", 42))
     args.invented_dilate = int(rcfg.get("invented_dilate", 8))
     args.max_head_black = float(rcfg.get("max_head_black", 0.0))  # 旧比例判据，默认关
     args.repair_version = int(rcfg.get("version", 0))
@@ -98,8 +103,6 @@ def parse_args(argv=None):
     args.key_threshold = int(rcfg.get("key_threshold", 18))
     args.no_inpaint = not bool(rcfg.get("inpaint", True))
     args.syncfix_batch = int(rcfg.get("syncfix_batch", 4))
-    # 连续多少张被判坏才停掉整侧；0 = 旧行为（一张就停整侧）
-    args.max_consecutive_failures = int(rcfg.get("max_consecutive_failures", 3))
     args.ref_size = max(int(rcfg.get("ref_size", 3)),
                         max(3, int(rcfg.get("refs_auto", 3))))
     args.sharpen = float(rcfg.get("sharpen", 0.35))
@@ -301,8 +304,34 @@ def _surface_rgba(src_dir: Path, dst_dir: Path, out: Path) -> int:
     return n
 
 
+def _render_rgba(src_dir: Path, dst_dir: Path, out: Path) -> int:
+    """只按**几何**去背景：alpha = base 渲染 alpha，RGB 原样保留。
+
+    这是 `mask: render` 的实现：修复图只需要去掉背景，不需要颜色抠图/matte。
+    背景是我们自己渲染的灰底，用渲染 alpha 就能干净地切掉；而"前景色与背景色
+    接近"（白衣领 vs 浅灰底）时，色键会把衣领一起吃掉 —— 修复图的锯齿洞就是
+    这么来的。
+    """
+    from PIL import Image
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for p in sorted(src_dir.glob("*.png")):
+        rgb = np.asarray(Image.open(p).convert("RGB"), np.uint8)
+        ra_path = out / "render_alpha" / f"{p.stem}.png"
+        if ra_path.is_file():
+            alpha = (np.asarray(Image.open(ra_path)) > 127).astype(np.uint8) * 255
+        else:                                   # 没有渲染 alpha 时不裁（交给训练侧 mask）
+            alpha = np.full(rgb.shape[:2], 255, np.uint8)
+        out_arr = np.dstack([rgb, alpha])
+        out_arr[alpha == 0, :3] = 0
+        Image.fromarray(out_arr).save(dst_dir / p.name)
+        n += 1
+    return n
+
+
 def _invented_px(out: Path, label: str, matte_path: Path,
-                 dilate: int = 8) -> int:
+                 dilate: int = 8) -> tuple[int, float]:
     """修复图在"渲染轮廓之外"凭空造出的像素数（SyncFix 幻觉检测）。
 
     极端角度下 SyncFix 会补出不存在的结构（biden +70 起的"第二只耳朵"）。
@@ -317,7 +346,12 @@ def _invented_px(out: Path, label: str, matte_path: Path,
     ref = np.asarray(Image.open(ap)) > 127
     ref = ndimage.binary_dilation(ref, iterations=int(dilate))
     m = np.asarray(Image.open(matte_path).convert("RGBA"))[..., 3] > 127
-    return int((m & ~ref).sum())
+    invented = int((m & ~ref).sum())
+    # 分母用渲染 alpha 面积（不是整图）：跨分辨率时比例才稳定。
+    ra_path = out / "render_alpha" / f"{label}.png"
+    denom = (int((np.asarray(Image.open(ra_path)) > 127).sum())
+             if ra_path.is_file() else int(m.size))
+    return invented, float(invented) / float(max(denom, 1))
 
 
 def _head_black_fraction(out: Path, label: str, matte_path: Path,
@@ -381,6 +415,102 @@ def _clean_alpha(alpha: np.ndarray) -> np.ndarray:
     out = np.zeros_like(alpha)
     out[m] = 255
     return out
+
+
+
+def _ordered_refs(refs_dir: Path, work: Path, *, limit: int = 4) -> Path:
+    """把参考图复制成**有序**名字（`00_base…`、`01_…`）。
+
+    SyncFix 侧按字典序取前 `ref_size` 张；原来的 `auto_*`/`base_*` 混排会让
+    用户丢进来的真实参考图把 base 身份锚点挤掉。这里统一重命名，base 永远第一。
+    """
+    import shutil as _shutil
+
+    dst = work / "refs_ordered"
+    if dst.is_dir():
+        _shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    files = sorted(refs_dir.glob("*.png"))
+    base = [f for f in files if f.stem.startswith("base_")]
+    others = [f for f in files if f not in base]
+    picked = (base + others)[:max(1, int(limit))]
+    for i, f in enumerate(picked):
+        _shutil.copyfile(f, dst / f"{i:02d}_{f.stem}.png")
+    return dst
+
+
+def _run_syncfix(work: Path, n_views: int, args) -> None:
+    """一次 SyncFix forward（一个侧/一次重试），模型只加载一次。"""
+    import subprocess
+
+    cmd = [sys.executable, str(REPO_ROOT / "scripts" / "syncfix_label.py"),
+           "--defects", str(work), "--out", str(work / "fix"),
+           "--repo", str(args.syncfix_repo),
+           "--python", str(args.syncfix_python),
+           "--model", str(args.syncfix_model),
+           "--ref-size", str(sum(1 for _ in (work / "refs").glob("*.png"))),
+           "--n-per-pass", str(min(4, max(1, int(n_views)))),
+           "--seed", str(int(args.seed))]
+    subprocess.run(cmd, check=True)
+
+
+def _apply_mask(src_dir: Path, dst_dir: Path, out: Path, args) -> None:
+    """把 SyncFix 输出变成训练用 RGBA（`mask` 决定 alpha 口径）。"""
+    import subprocess
+
+    if args.mask_mode in ("none", "surface"):
+        _surface_rgba(src_dir, dst_dir, out)
+    elif args.mask_mode == "render":
+        _render_rgba(src_dir, dst_dir, out)
+    elif args.mask_mode == "key":
+        _key_rgba(src_dir, dst_dir, threshold=args.key_threshold)
+    else:
+        subprocess.run([
+            sys.executable, "-m", "live3dgsavatar.commands.matte",
+            "--input", str(src_dir), "--out", str(dst_dir), "--force",
+        ], check=True)
+        if args.mask_mode == "auto":
+            key_dir = dst_dir.parent / "matte_key"
+            _key_rgba(src_dir, key_dir, threshold=args.key_threshold)
+            from PIL import Image
+
+            for kp in key_dir.glob("*.png"):
+                bp = dst_dir / kp.name
+                if not bp.is_file():
+                    import shutil as _shutil
+                    _shutil.copyfile(kp, bp)
+                    continue
+                b = np.asarray(Image.open(bp).convert("RGBA"))
+                k2 = np.asarray(Image.open(kp).convert("RGBA"))
+                b[..., 3] = np.maximum(b[..., 3], k2[..., 3])
+                Image.fromarray(b).save(bp)
+
+
+def _accept(label: str, matte_dir: Path, out: Path, args) -> tuple[bool, str, dict]:
+    """判定一张修复图是否可用；返回 `(ok, 原因, 指标)`。
+
+    比例判据是主判据（跨分辨率自洽），绝对像素只作兜底（0 = 关）。
+    `mask: render/surface/none` 下 alpha 来自几何，"破洞/幻觉"判据不适用。
+    """
+    if args.mask_mode in ("none", "surface", "render"):
+        return True, "", {"mask": args.mask_mode}
+    src = matte_dir / f"{label}.png"
+    biggest, frac = _head_hole_px(out, label, src)
+    invented, invented_frac = _invented_px(out, label, src,
+                                           dilate=args.invented_dilate)
+    metrics = {"hole_px": biggest, "hole_ratio": round(frac, 4),
+               "invented_px": invented,
+               "invented_ratio": round(invented_frac, 4)}
+    hole_bad = ((args.max_hole_px > 0 and biggest > int(args.max_hole_px))
+                or (args.max_hole_ratio > 0 and frac > float(args.max_hole_ratio)))
+    invented_bad = ((args.max_invented_px > 0 and invented > int(args.max_invented_px))
+                    or (args.max_invented_ratio > 0
+                        and invented_frac > float(args.max_invented_ratio)))
+    if hole_bad:
+        return False, (f"破洞 {biggest}px（{frac:.1%}）> 阈值"), metrics
+    if invented_bad:
+        return False, (f"幻觉 {invented}px（{invented_frac:.1%}）> 阈值"), metrics
+    return True, "", metrics
 
 
 def main(argv=None) -> int:
@@ -643,11 +773,9 @@ def main(argv=None) -> int:
         }, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"  输出   : {views_dir}")
 
-        # ---- SyncFix 修复：按**角度从里往外**分批；某一侧一旦出现破洞就整侧停 ----
-        import subprocess
+        # ---- SyncFix：每侧一次 forward；失败视角重试 `retry` 次 ----
         from live3dgsavatar.evaluation.views import parse_view_label
 
-        group = max(1, int(args.syncfix_batch))
         rgb_dir = out / "syncfix"
         rgb_dir.mkdir(parents=True, exist_ok=True)
         matte_dir = out / "matte"
@@ -661,100 +789,54 @@ def main(argv=None) -> int:
                           key=lambda v: abs(yaw_of[v])),
             "zero": [v for v in labels if abs(yaw_of[v]) < 1e-9],
         }
+        refs_ordered = _ordered_refs(refs_dir, out)
         kept: list[str] = []
-        # 一张图被判坏就停掉整侧，会把"略超阈值的一张"放大成"整个方向没有
-        # 监督"（实测 user1 的 +45 只超 26%，却让 +50..+90 全部丢失）。
-        # 现在逐视角判：连续 `stop_after` 张失败才认为该侧确实不可用。
-        stop_after = max(0, int(args.max_consecutive_failures))
+        rejected: dict[str, str] = {}
+        view_metrics: dict[str, dict] = {}
+        # 目标：修复图**越多越好**。某张被判坏 → 单独重试 `--retry` 次，
+        # 从不因一张失败而放弃同侧后续角度。
         for side, labs in sides.items():
-            if not labs:
-                continue
-            stopped = False
-            consecutive = 0
-            for gi in range(0, len(labs), group):
-                grp = labs[gi:gi + group]
-                gdir = out / f"_g_{side}_{gi // group}"
-                (gdir / "views").mkdir(parents=True, exist_ok=True)
-                (gdir / "refs").mkdir(parents=True, exist_ok=True)
-                for lab in grp:
-                    shutil.copyfile(views_dir / f"{lab}.png",
-                                    gdir / "views" / f"{lab}.png")
-                for ref in refs_dir.glob("*.png"):
-                    shutil.copyfile(ref, gdir / "refs" / ref.name)
-                subprocess.run([
-                    sys.executable, str(REPO_ROOT / "scripts" / "syncfix_label.py"),
-                    "--defects", str(gdir), "--out", str(gdir / "fix"),
-                    "--repo", str(args.syncfix_repo),
-                    "--python", str(args.syncfix_python),
-                    "--model", str(args.syncfix_model),
-                    "--ref-size", str(args.ref_size),
-                    "--n-per-pass", str(min(group, 4)),
-                ], check=True)
-                for f in sorted((gdir / "fix").glob("*.png")):
-                    shutil.copyfile(f, rgb_dir / f.name)
-                if args.mask_mode in ("none", "surface"):
-                    # 不抠图：alpha = FLAME 表面，RGB 不动。
-                    _surface_rgba(gdir / "fix", gdir / "matte", out)
-                elif args.mask_mode == "key":
-                    _key_rgba(gdir / "fix", gdir / "matte",
-                              threshold=args.key_threshold)
-                else:
-                    subprocess.run([
-                        sys.executable, "-m", "live3dgsavatar.commands.matte",
-                        "--input", str(gdir / "fix"), "--out", str(gdir / "matte"),
-                        "--force",
-                    ], check=True)
-                    if args.mask_mode == "auto":
-                        key_dir = gdir / "matte_key"
-                        _key_rgba(gdir / "fix", key_dir,
-                                  threshold=args.key_threshold)
-                        for kp in key_dir.glob("*.png"):
-                            bp = gdir / "matte" / kp.name
-                            if not bp.is_file():
-                                shutil.copyfile(kp, bp)
-                                continue
-                            b = np.asarray(Image.open(bp).convert("RGBA"))
-                            k2 = np.asarray(Image.open(kp).convert("RGBA"))
-                            b[..., 3] = np.maximum(b[..., 3], k2[..., 3])
-                            Image.fromarray(b).save(bp)
-                for lab in grp:
-                    src = gdir / "matte" / f"{lab}.png"
-                    if not src.is_file():
-                        continue
-                    if args.mask_mode in ("none", "surface"):
-                        # 没有 matte 就没有"最大缺口/渲染外幻觉"这两条判据；
-                        # 画面内的黑洞由 final 的 max_head_black 兜底。
-                        biggest, frac, invented = 0, 0.0, 0
-                        too_big = False
-                    else:
-                        biggest, frac = _head_hole_px(out, lab, src)
-                        invented = _invented_px(out, lab, src,
-                                                dilate=args.invented_dilate)
-                        too_big = (args.max_hole_px > 0
-                                   and biggest > int(args.max_hole_px))
-                    if too_big:
-                        print(f"  {lab}  破洞 {biggest}px（占头部 {frac:.1%}）> "
-                              f"{args.max_hole_px}px → 跳过该视角")
-                    elif (args.max_invented_px > 0
-                          and invented > int(args.max_invented_px)):
-                        print(f"  {lab}  幻觉 {invented}px > "
-                              f"{args.max_invented_px}px（渲染外凭空造内容）"
-                              f" → 跳过该视角")
-                        too_big = True
-                    if too_big:
-                        consecutive += 1
-                        if stop_after and consecutive >= stop_after:
-                            print(f"  {side} 侧连续 {consecutive} 张被拒 → 停止该侧")
-                            stopped = True
-                            break
-                        continue
-                    consecutive = 0
-                    shutil.copyfile(src, matte_dir / f"{lab}.png")
-                    kept.append(lab)
-                if stopped:
+            pending = list(labs)
+            for attempt in range(0, int(args.retry) + 1):
+                if not pending:
                     break
+                work = out / f"_sxf_{side}_{attempt}"
+                (work / "views").mkdir(parents=True, exist_ok=True)
+                for lab in pending:
+                    shutil.copyfile(views_dir / f"{lab}.png",
+                                    work / "views" / f"{lab}.png")
+                if (work / "refs").is_dir():
+                    shutil.rmtree(work / "refs")
+                shutil.copytree(refs_ordered, work / "refs")
+                _run_syncfix(work, len(pending), args)
+                for f in sorted((work / "fix").glob("*.png")):
+                    shutil.copyfile(f, rgb_dir / f.name)
+                _apply_mask(work / "fix", work / "matte", out, args)
+                still: list[str] = []
+                for lab in pending:
+                    src = work / "matte" / f"{lab}.png"
+                    if not src.is_file():
+                        rejected[lab] = "SyncFix 没有输出"
+                        still.append(lab)
+                        continue
+                    ok, reason, metrics = _accept(lab, work / "matte", out, args)
+                    view_metrics[lab] = {**metrics, "attempt": attempt}
+                    if ok:
+                        shutil.copyfile(src, matte_dir / f"{lab}.png")
+                        kept.append(lab)
+                    else:
+                        rejected[lab] = reason
+                        still.append(lab)
+                if still and attempt < int(args.retry):
+                    print(f"  {side} 侧重试 {len(still)} 张（第 {attempt + 1} 次）")
+                pending = still
+            for lab in pending:
+                print(f"  {lab}  放弃：{rejected.get(lab, '未知原因')}")
+            # 过程目录只留最终证据：重试次数/原因已写进 manifest。
+            for stale in out.glob(f"_sxf_{side}_*"):
+                shutil.rmtree(stale, ignore_errors=True)
         if not kept:
-            raise SystemExit("[error] 所有角度都被判为破洞")
+            raise SystemExit("[error] 所有角度都被判为不可用")
         final_src = matte_dir
 
         # ---- unsharp + 输出到 --out-dir（有 alpha 就保留）----
@@ -834,6 +916,22 @@ def main(argv=None) -> int:
                 if p.resolve() != dst.resolve():   # --out-dir 可能就是 root/repairs
                     shutil.copyfile(p, dst)
             base_ply = Path(ply)
+            from live3dgsavatar.data.repair_cache import params_digest
+
+            params = {
+                "mask": args.mask_mode, "key_threshold": args.key_threshold,
+                "max_hole_ratio": args.max_hole_ratio,
+                "max_invented_ratio": args.max_invented_ratio,
+                "max_hole_px": args.max_hole_px,
+                "max_invented_px": args.max_invented_px,
+                "invented_dilate": args.invented_dilate,
+                "refs_auto": args.refs_auto, "ref_size": args.ref_size,
+                "min_coverage": args.min_coverage, "view_bg": args.view_bg,
+                "sharpen": args.sharpen, "retry": args.retry,
+                "seed": args.seed,
+                "syncfix_repo": str(args.syncfix_repo),
+                "syncfix_model": str(args.syncfix_model),
+            }
             (root / "manifest.json").write_text(json.dumps({
                 "subject": subject, "base_frame": base_idx, "yaws": yaws,
                 "base_yaw": float(yaw_all[base_idx]),
@@ -844,7 +942,13 @@ def main(argv=None) -> int:
                 "base_model_mtime": float(base_ply.stat().st_mtime),
                 "base_model_size": int(base_ply.stat().st_size),
                 "repair_version": int(args.repair_version),
-                "source": f"SyncFix (batched, refs per batch), alpha={args.mask_mode}",
+                "params_digest": params_digest(cfg),
+                "params": params,
+                "refs": sorted(p.name for p in refs_dir.glob("*.png")),
+                "views": view_metrics,
+                "rejected": rejected,
+                "source": f"SyncFix (single pass per side, retry={args.retry}), "
+                          f"alpha={args.mask_mode}",
                 "files": {"views": "views/", "repairs": "repairs/",
                           "masks": "masks/", "refs": "refs/"},
             }, indent=2, ensure_ascii=False), encoding="utf-8")

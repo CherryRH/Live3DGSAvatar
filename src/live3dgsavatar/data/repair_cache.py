@@ -19,7 +19,30 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-__all__ = ["expected_base_frame", "manifest_of", "stale_reason"]
+__all__ = ["expected_base_frame", "manifest_of", "params_digest",
+           "stale_reason"]
+
+
+def params_digest(cfg) -> str:
+    """影响修复图结果的参数摘要（用于失效判定，替代手工 `version`）。
+
+    只包含"会改变图像"的项：mask 口径、阈值、参考图数量、SyncFix 身份。
+    """
+    import hashlib
+    import json
+
+    repair = dict(cfg.get("train.pipeline.repair", {}) or {})
+    syncfix = dict(cfg.get("syncfix", {}) or {})
+    keys = ("mask", "key_threshold", "max_hole_ratio", "max_invented_ratio",
+            "max_hole_px", "max_invented_px", "invented_dilate", "refs_auto",
+            "ref_size", "min_coverage", "view_bg", "sharpen", "retry",
+            "base_expression_weight", "auto_quantile", "auto_extrapolate",
+            "yaw_only", "step", "min_yaw")
+    payload = {key: repair.get(key) for key in keys}
+    payload["syncfix_repo"] = str(syncfix.get("repo", ""))
+    payload["syncfix_model"] = str(syncfix.get("model", ""))
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
 def expected_base_frame(cfg, data_dir: Path, *, frames: int | None = None) -> int:
@@ -77,6 +100,11 @@ def stale_reason(manifest: dict | None, *, repair_root: Path, data_dir: Path,
     current = manifest.get("base_frame")
     if current != expected:
         return f"基帧过期（当前 {current}，应为 {expected}）"
+    stored_digest = manifest.get("params_digest")
+    if stored_digest:
+        current = params_digest(cfg)
+        if stored_digest != current:
+            return f"生成参数变了（{stored_digest} → {current}）"
     want_version = int((cfg.get("train.pipeline.repair", {}) or {}).get(
         "version", 0))
     current_version = manifest.get("repair_version")

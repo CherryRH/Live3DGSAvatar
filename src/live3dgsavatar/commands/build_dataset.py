@@ -29,6 +29,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--size", type=int, default=None, help="输出方形边长")
     p.add_argument("--head-factor", type=float, default=None)
     p.add_argument("--top-margin", type=float, default=None)
+    p.add_argument("--no-matte", action="store_true",
+                   help="输入帧已经是抠好的 RGBA（带 alpha）：跳过 BiRefNet，"
+                        "直接作为 images/；不自动检测时用它强制")
     clothes = p.add_mutually_exclusive_group()
     clothes.add_argument("--keep-clothes", action="store_true", default=None,
                          help="保留上衣（默认；覆盖配置）")

@@ -24,15 +24,16 @@
 
 ---
 
-## I-2026-12-13-repair-quality  **进行中**
+## I-2026-12-13-repair-quality  **已完成 P0**
 
-- **现象**：`crh` 的 `repair` 在 1999 步达峰、3000 步早停，29.88 dB，与 fit 的
-  30.03 dB 基本持平；`user1/full` 上 repair 低 0.9 dB。
-- **判断**：修复图 alpha 在下半区被色键吃掉 20–35%（白衣领 ≈ 灰背景），
-  标签本身有洞；另外验收判据只有"缺/多"，没有外观/身份一致性。
-- **选项**：见 [`report/2026-12-13-syncfix-plan.md`](../report/2026-12-13-syncfix-plan.md)
-  的 P0 三项（几何 alpha / 比例判据 / 参考图与分批）。
-- **结论**：待实施；先做 P0，再用 crh 复跑对比 `by_yaw` 与衣领。
+- **现象**：crh 的 repair 与 fit 基本持平（29.88 vs 30.03）；修复图 alpha 在下半区
+  被色键吃掉 20–35%（白衣领 ≈ 灰背景）。
+- **判断**：标签 alpha 有洞 + 判据只有绝对像素的"缺/多"。
+- **结论**：P0 已做——`mask: render`（几何去背景）、比例判据、每张失败重试 1 次、
+  参考图有序、单侧一次 forward、manifest 记录判据；crh 重跑：26 张、衣领无洞、
+  repair **30.08 dB**（+0.20）。
+- **下一步**：P1 身份/外观一致性（insightface 已具备）+ 跨视图 CVSC；详见
+  [`report/2026-12-13-syncfix-plan.md`](../report/2026-12-13-syncfix-plan.md)。
 
 ## I-2026-12-13-extend-integration  **待定**
 
