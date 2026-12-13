@@ -42,8 +42,6 @@ from live3dgsavatar.training.param_mask import (COLUMN_PARAMS, ParamSnapshot,
 def _reject(args) -> None:
     if getattr(args, "layer", None) not in (None, "all"):
         raise SystemExit("[error] 生长模型只有一层（头 + 生出来的躯干），不接受 --layer")
-    if getattr(args, "stage", None) not in (None, "base"):
-        raise SystemExit("[error] 生长路线只做 --stage base")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
     mask_arg = (getattr(args, "mask", None)
@@ -602,7 +600,7 @@ def run(args, cfg) -> int:
                  and train.nv_enabled and train.nv_spill > 0)
     if nv_on:
         objective.nv_spill = float(train.nv_spill)
-    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=nv_on,
+    setup = RenderSetup(alpha_region=None, nv_enabled=nv_on,
                         nv_every=train.nv_every,
                         nv_spill=(float(train.nv_spill) if nv_on else 0.0),
                         nv_hole=0.0,
@@ -620,14 +618,14 @@ def run(args, cfg) -> int:
     last_eval: dict[str, float] = {}
     evaluate = make_evaluator(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
-        make_mesh=make_mesh, camera=camera, stage="base",
+        make_mesh=make_mesh, camera=camera,
         batch_size=train.batch_size, eval_frames=train.eval_frames,
         sel_ssim=train.sel_ssim, sel_lpips=train.sel_lpips,
         sel_frames=train.sel_frames, surfaces=None, forwards=forwards,
         geom_ref={}, last_eval=last_eval, mask_region=None)
     train.out_dir.mkdir(parents=True, exist_ok=True)
     ckpt = CheckpointManager(
-        avatar=avatar, out_dir=train.out_dir, stage="base", val_source=val_src,
+        avatar=avatar, out_dir=train.out_dir, val_source=val_src,
         evaluate=evaluate, eval_every=train.eval_every, patience=train.patience,
         min_delta=train.min_delta, early_stop_after=train.early_stop_after,
         save_every=train.save_every, early_metric=train.early_metric,

@@ -153,13 +153,6 @@ def test_rejects_layered_training(tmp_path) -> None:
         unified_pipeline._reject(_parse(), s)
 
 
-def test_rejects_geometry_init_stage(tmp_path) -> None:
-    s = _settings(tmp_path)
-    s = replace(s, train=replace(s.train, stage="hard_surface"))
-    with pytest.raises(SystemExit, match="hard_surface"):
-        unified_pipeline._reject(_parse(), s)
-
-
 def test_rejects_repair_dir(tmp_path) -> None:
     s = _settings(tmp_path)
     with pytest.raises(SystemExit, match="repair-dir"):

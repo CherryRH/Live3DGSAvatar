@@ -82,13 +82,6 @@ def test_config_wins_over_fallback(tmp_path) -> None:
     assert s.iterations == 20000 and s.batch_size == 8
 
 
-def test_stage_is_an_internal_constant(tmp_path) -> None:
-    """`stage` 不再是表单字段：头层恒为 base，传别的值也不影响。"""
-    assert build_settings(_args(), _cfg(tmp_path)).stage == "base"
-    assert build_settings(_args(stage="hard_surface"),
-                          _cfg(tmp_path)).stage == "base"
-
-
 def test_base_zeroes_surface_terms(tmp_path) -> None:
     s = build_settings(_args(surface_spill_weight=0.3, nv_every=4,
                              nv_spill_weight=0.2), _cfg(tmp_path))

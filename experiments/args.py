@@ -62,9 +62,6 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
     p.add_argument("--model-config", type=Path, default=None,
                    help="模型结构配置（默认：模型目录里的 config.yaml，"
                         "没有就用仓库模板 configs/model.yaml）")
-    p.add_argument("--stage", choices=("base", "hard_surface"), default=None,
-                   help="训练阶段标签：base 保持旧流程；hard_surface 从 UV/FLAME "
-                        "初始化，先拟合几何表面（可选工具，主流程不用）")
     p.add_argument("--surface-spill-weight", type=float, default=None,
                    help="几何初始化：FLAME 表面外半透明溢出的权重（默认取配置）")
     p.add_argument("--surface-margin", type=int, default=None,
@@ -137,7 +134,7 @@ def build_parser(description: str = DESCRIPTION) -> argparse.ArgumentParser:
     p.add_argument("--hard-offset-cap", type=float, default=None,
                    help="几何初始化：切空间偏移上限（米）；每步后投影，防止长训练缓慢外漂")
     p.add_argument("--resume-hard", action="store_true",
-                   help="hard_surface 阶段允许 --init-ply 热启动（带几何约束的 refine）")
+                   help=argparse.SUPPRESS)
     p.add_argument("--init-ply", type=Path, default=None,
                    help="从已有 PLY warm start（默认从 UV 绑定新建）")
 

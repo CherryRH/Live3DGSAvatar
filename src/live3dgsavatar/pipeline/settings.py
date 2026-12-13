@@ -153,7 +153,6 @@ class TrainSettings:
     outside_alpha: float
 
     # ---- 阶段与步数 ----
-    stage: str
     iterations: int
     batch_size: int
     blend_start: int
@@ -300,7 +299,6 @@ _RECIPE_TO_CFG = {
     "densify_every": "train.pipeline.densify.every",
     "densify_count": "train.pipeline.densify.budget",
     "densify_shares": "train.pipeline.densify.shares",
-    "stage": "train.pipeline.stage",
     "ssim_weight": "train.pipeline.ssim_weight",
     "lpips_weight": "train.pipeline.lpips_weight",
     "lpips_from": "train.pipeline.lpips_from",
@@ -478,7 +476,7 @@ def _optional_int(value) -> int | None:
     return int(value)
 
 
-def _resolve_xyz_lr(args, cfg, stage: str) -> float | None:
+def _resolve_xyz_lr(args, cfg) -> float | None:
     """xyz 学习率的覆盖值。
 
     优先级：`--hard-xyz-lr` > 配方里的 `xyz_lr`（任何阶段都生效，avatar 的
@@ -491,11 +489,7 @@ def _resolve_xyz_lr(args, cfg, stage: str) -> float | None:
     if explicit is not None:
         return float(explicit)
     from_recipe = _optional_float(cfg.get("train.pipeline.xyz_lr"))
-    if from_recipe is not None:
-        return from_recipe
-    if stage == "hard_surface":
-        return _optional_float(cfg.get("train.pipeline.hard_surface.xyz_lr"))
-    return None
+    return from_recipe
 
 
 def _optional_float(value) -> float | None:
@@ -572,9 +566,6 @@ def build_settings(args, cfg) -> TrainSettings:
         raise SystemExit(
             f"[error] --layer 只能是 all/head，实际 {layer!r}（纯头层的两种口径；"
             "头+上半身合一请用 experiments/scripts/train_unified.py）")
-
-    # `stage` 是内核内部的训练相；头层恒为 `base`（hard_surface 随 unified 路线一起隔离）。
-    stage = "base"
 
     init_path = (Path(args.init_ply).expanduser()
                  if args.init_ply is not None else None)
@@ -662,9 +653,6 @@ def build_settings(args, cfg) -> TrainSettings:
 
     if args.early_stop_after is not None:
         early_stop_after = max(0, int(args.early_stop_after))
-    elif stage == "hard_surface":
-        early_stop_after = int(cfg.get(
-            "train.pipeline.hard_surface.early_stop_after", 200))
     else:
         early_stop_after = max(0, blend_start + 1000)
 
@@ -694,21 +682,12 @@ def build_settings(args, cfg) -> TrainSettings:
     }
     if surface["every"] <= 0:
         raise SystemExit("[error] --surface-every 必须为正")
-    if stage != "hard_surface":
-        # 表面约束只用于几何初始化；其它阶段一律清零（防止误开）
-        for key in ("spill", "point", "normal", "scale", "size", "iso",
-                    "outside", "bg"):
-            surface[key] = 0.0
-    else:
-        nv["hole"] = nv["spill"] = 0.0   # 该阶段用真实视角的表面约束
-    if (stage == "hard_surface" and init_path is not None
-            and not args.resume_hard):
-        raise SystemExit(
-            "[error] hard_surface 阶段默认从 UV/FLAME 初始化；"
-            "若要做带几何约束的 refine，请加 --resume-hard")
+    # 表面约束只属于已删除的几何初始化相；头层一律清零（防止误开）。
+    for key in ("spill", "point", "normal", "scale", "size", "iso",
+                "outside", "bg"):
+        surface[key] = 0.0
 
-    nv_enabled = (stage != "hard_surface" and nv["every"] > 0
-                  and (nv["hole"] > 0 or nv["spill"] > 0))
+    nv_enabled = nv["every"] > 0 and (nv["hole"] > 0 or nv["spill"] > 0)
     if nv_enabled and not nv_yaws:
         raise SystemExit("[error] 新视角监督需要至少一个 --nv-yaws")
 
@@ -789,7 +768,7 @@ def build_settings(args, cfg) -> TrainSettings:
         model_cfg=model_cfg, init_path=init_path,
         mask=mask_spec, outside_alpha=outside_alpha,
         layer=layer,
-        stage=stage, iterations=iterations, batch_size=batch_size,
+        iterations=iterations, batch_size=batch_size,
         blend_start=blend_start, scene_extent=scene_extent, merge_tex=merge_tex,
         densify=densify,
         split_mode=split_mode,
@@ -811,7 +790,7 @@ def build_settings(args, cfg) -> TrainSettings:
         surface_max_scale=surface["max_scale"],
         surface_outside=surface["outside"], surface_bg=surface["bg"],
         init_ply_for_hard=bool(args.resume_hard),
-        hard_xyz_lr=_resolve_xyz_lr(args, cfg, stage),
+        hard_xyz_lr=_resolve_xyz_lr(args, cfg),
         hard_max_offset=float(
             args.hard_offset_cap if args.hard_offset_cap is not None
             else cfg.get("train.pipeline.hard_surface.max_offset", 0.003)),

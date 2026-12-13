@@ -32,7 +32,6 @@ def _avatar(n: int = 64, k: int = 2) -> GaussianAvatar:
 
 
 def _manager(tmp_path, **kwargs):
-    kwargs.setdefault("stage", "base")
     kwargs.setdefault("save_every", 400)
     return CheckpointManager(
         avatar=kwargs.pop("avatar", _avatar()), out_dir=tmp_path,
@@ -41,13 +40,12 @@ def _manager(tmp_path, **kwargs):
 
 
 def test_resolve_metric_defaults_and_guards() -> None:
-    assert resolve_metric("base", None) == "score"
-    assert resolve_metric("hard_surface", None) == "psnr_surface"
-    assert resolve_metric("base", "psnr") == "psnr"
-    with pytest.raises(SystemExit, match="psnr_surface"):
-        resolve_metric("base", "psnr_surface")
-    with pytest.raises(SystemExit, match="score"):
-        resolve_metric("hard_surface", "score")
+    assert resolve_metric(None) == "score"
+    assert resolve_metric("psnr") == "psnr"
+    import pytest
+
+    with pytest.raises(SystemExit, match="已删除"):
+        resolve_metric("psnr_surface")
 
 
 def test_hooks_cover_log_validation_and_checkpoint(tmp_path) -> None:
@@ -97,7 +95,7 @@ def test_save_best_prints_psnr_in_db(tmp_path) -> None:
 
 
 REPORT_KEYS = {
-    "subject", "work_name", "stage", "iterations", "seconds", "best_psnr",
+    "subject", "work_name", "iterations", "seconds", "best_psnr",
     "best_iteration", "best_metric", "best_metric_name", "best_metric_values",
     "best_saved", "best_seconds", "checkpoints", "eval_every", "patience",
     "min_delta", "early_stop_after", "ssim_weight", "lpips_weight",
@@ -106,7 +104,7 @@ REPORT_KEYS = {
 
 
 def _meta() -> RunMeta:
-    return RunMeta(subject="user1", work="w", stage="base", metric_name="score",
+    return RunMeta(subject="user1", work="w", metric_name="score",
                    eval_every=200, patience=4, min_delta=0.05,
                    early_stop_after=1000, ssim_weight=0.1, lpips_weight=0.0,
                    lpips_from=5000)
@@ -126,7 +124,7 @@ def _val_hook() -> SimpleNamespace:
 
 
 def test_run_meta_reads_settings() -> None:
-    settings = SimpleNamespace(subject="s", work="w", stage="base",
+    settings = SimpleNamespace(subject="s", work="w",
                                eval_every=500, patience=4, min_delta=0.05,
                                early_stop_after=1000, ssim_weight=0.1,
                                lpips_weight=0.0, lpips_from=20000)

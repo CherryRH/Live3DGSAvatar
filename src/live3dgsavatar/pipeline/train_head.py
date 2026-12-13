@@ -29,7 +29,6 @@ def run_settings(settings, ctx, cfg) -> int:
     target_name = settings.target_name
     model_cfg = settings.model_cfg
     init_path = settings.init_path
-    stage = settings.stage
     iterations, batch_size, blend_start = (settings.iterations,
                                            settings.batch_size,
                                            settings.blend_start)
@@ -116,7 +115,6 @@ def run_settings(settings, ctx, cfg) -> int:
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
-    print(f"  阶段   : {stage}")
     if split_mode == "all":
         print(f"  训练集 : {len(train_src)} 帧（全部）  监控集 : {len(val_src)} 帧"
               f"（全量里的等间隔抽样，只用于选 checkpoint，不代表泛化）")
@@ -158,10 +156,6 @@ def run_settings(settings, ctx, cfg) -> int:
                   f"hole {nv_hole:g} + spill {nv_spill:g}"
                   f"（margin {nv_margin}px, alpha "
                   f"{nv_alpha_min:g}–{nv_alpha_max:g}）")
-        if stage == "hard_surface":
-            print(f"  [dry-run] 几何初始化: spill "
-                  f"{surface_spill:g}（每 {surface_every} 步，"
-                  f"margin {surface_margin}px）")
         print(f"  [dry-run] 产物目录 {out_dir}")
         print("  [dry-run] 未执行训练（需要 GPU）")
         return 0
@@ -282,8 +276,6 @@ def run_settings(settings, ctx, cfg) -> int:
     # 几何初始化时，可把 SyncFix 修复图作为等比例额外观测。
     # 修复图没有相机/网格，用基准帧的 mesh + 目标 yaw 构造 camera。
     if ctx.repair_dir is not None:
-        if stage not in ("hard_surface", "base"):
-            raise SystemExit("--repair-dir 只用于 --stage hard_surface/base")
         from PIL import Image
         from live3dgsavatar.core.camera import (orbit_w2c_matrix, rotation_x,
                                                 rotation_y)
@@ -399,19 +391,7 @@ def run_settings(settings, ctx, cfg) -> int:
     def params_groups():
         return avatar.parameter_groups()
 
-    # 几何初始化允许微小形变（补偿 FLAME/RDF 误差），但每步把切空间偏移投影到
-    # 上限之内：否则长期训练时 1% 的高斯会慢慢漂到表面外 8mm+，既不再是
-    # 几何初始化，也浪费步数。
     offset_guard = None
-    if stage == "hard_surface":
-        cap = float(settings.hard_max_offset)
-        if cap > 0:
-            def offset_guard() -> None:
-                with torch.no_grad():
-                    n = avatar.xyz.data.norm(dim=-1, keepdim=True)
-                    f = (cap / n.clamp_min(1e-8)).clamp(max=1.0)
-                    avatar.xyz.data.mul_(f)
-            print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
     # mask 口径由家族决定（base/avatar=surface，rgb=full），解析一次并写进
     # 模型目录的 mask.json；验证/评测脚本读同一份，不再各写一套。
@@ -427,8 +407,7 @@ def run_settings(settings, ctx, cfg) -> int:
               f"mask 外 alpha 权重 {mask_out:g}）")
     # 地盘开着时，mask 外（= 网格外）的像素必须**完全**不进 L1：mask_weight 是
     # "mask 外的权重"，只有 0 才是真的不看。
-    objective.mask_weight = (0.0 if (stage == "hard_surface" or territory)
-                             else mask_weight)
+    objective.mask_weight = 0.0 if territory else mask_weight
     objective.mask_out = (float(mask_out) if territory else 0.0)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
@@ -450,7 +429,7 @@ def run_settings(settings, ctx, cfg) -> int:
         objective.region_l1 = region_loss_cfg
         objective.region_ssim = region_ssim
     supported_face = None
-    effective_mask_weight = (0.0 if (stage == "hard_surface" or territory)
+    effective_mask_weight = (0.0 if territory
                              else mask_weight)
     loss_terms = [f"L1（背景权重 {effective_mask_weight:.2f}）"]
     if territory:
@@ -501,28 +480,14 @@ def run_settings(settings, ctx, cfg) -> int:
               f"（margin {nv_margin}px, alpha {nv_alpha_min:g}–{nv_alpha_max:g}）")
     else:
         print("  新视角 : 关闭")
-    if stage == "hard_surface":
-        print(f"  几何初始化 : spill {surface_spill:g}"
-              f"（每 {surface_every} 步，margin {surface_margin}px），"
-              f"point {surface_point:g} + normal {surface_normal:g} + "
-              f"scale {surface_scale:g} + size {surface_size:g} + "
-              f"iso {surface_iso:g} + outside {surface_outside:g} + "
-              f"bg {surface_bg:g}（cap {surface_max_scale:g}m）")
     from live3dgsavatar.pipeline.evaluate import make_evaluator
     from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
                                                 SurfaceMaskCache,
                                                 make_render_fn)
 
     setup = RenderSetup(
-        stage=stage,
         alpha_region=(layer if (region_masks is not None
                                 and layer == "head") else None),
-        surface_spill=surface_spill, surface_margin=surface_margin,
-        surface_every=surface_every, surface_point=surface_point,
-        surface_normal=surface_normal, surface_scale=surface_scale,
-        surface_size=surface_size, surface_iso=surface_iso,
-        surface_outside=surface_outside, surface_bg=surface_bg,
-        surface_max_scale=surface_max_scale,
         nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
@@ -532,7 +497,7 @@ def run_settings(settings, ctx, cfg) -> int:
     forwards = ForwardBundle.from_setup(setup)
 
     surfaces = None
-    if stage == "hard_surface" or territory:
+    if territory:
         surfaces, hit = SurfaceMaskCache.load(
             scene, camera, glctx, device, data_dir / "surface_masks.npz")
         if hit:
@@ -546,7 +511,7 @@ def run_settings(settings, ctx, cfg) -> int:
 
     evaluate = make_evaluator(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
-        make_mesh=make_mesh, camera=camera, stage=stage, batch_size=batch_size,
+        make_mesh=make_mesh, camera=camera, batch_size=batch_size,
         eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
         surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
@@ -559,7 +524,7 @@ def run_settings(settings, ctx, cfg) -> int:
     from live3dgsavatar.pipeline.checkpoints import CheckpointManager
 
     ckpt = CheckpointManager(
-        avatar=avatar, out_dir=out_dir, stage=stage, val_source=val_src,
+        avatar=avatar, out_dir=out_dir, val_source=val_src,
         evaluate=evaluate, eval_every=eval_every, patience=patience,
         min_delta=min_delta, early_stop_after=early_stop_after,
         save_every=save_every, early_metric=early_metric, last_eval=last_eval)

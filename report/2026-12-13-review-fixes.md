@@ -29,10 +29,12 @@
 
 | **2.2 完整版** | 删除 `config/__init__` 的 11 个 `train.pipeline.*` 兜底；`build_settings` 对 25 个必填键做来源检查（缺键直接报错）；嵌套块（mask/split/selection/novel_view/densify/repair/geometry）键校验；experiments 改为先套 fit 模板再叠配方 | 新增 2 条测试；575 + 80 全绿 |
 
+| **stage / hard_surface 删除** | 删除 `TrainSettings.stage`、`RenderSetup.stage`、`CheckpointManager.stage`、`make_evaluator(stage=)`、`TrainJob.stage`、`TrainContext.stage`；`resolve_metric` 不再按阶段取默认；渲染/评估/早停里的 `hard_surface` 分支全部移除；experiments 的 `--stage` 与 `hard_surface` 守卫同步删掉 | 575 + 79 全绿 |
+
 ## 未完成（下一轮）
 
 1. **2.3 产品层**：`init/eval` 编排移入 `avatar/`；GUI 改用 `Avatar.load`；
    `--model-config/--device` 接通或删除；清理 `_do_eval` 的 `/tmp` 目录。
-2. **死代码**：`hard_surface` 全量删除（54 处；stage 已恒为 base）、densify 的 CLI 入口、历史脚本注释。
+2. **残余死代码**：`TrainSettings.surface_*` 字段（已恒为 0，渲染已不读）与 `TrainContext` 里对应旧 flags、历史脚本注释。
 3. **性能**：单遍指标、一次 showcase/PoseDriver、mask LRU、流式 GT、`--profile --frontface` KeyError。
 4. **测试**：`verify` 的"stray 文件被 `write_checksums` 洗白"仍存在；补产品层行为测试。

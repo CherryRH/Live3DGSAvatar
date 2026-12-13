@@ -165,7 +165,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     job = TrainJob(subject=subject, dataset_dir=dataset_dir, out_dir=out_dir,
                    structure=structure, overrides=overrides, cfg=cfg,
                    start_ply=start_ply, repairs_dir=repairs_dir,
-                   device=device, stage="base", name=stage)
+                   device=device, name=stage)
     try:
         code = run_job(job)
     except BaseException:

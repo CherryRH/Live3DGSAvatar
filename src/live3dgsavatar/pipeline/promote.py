@@ -25,7 +25,6 @@ class RunMeta:
 
     subject: str
     work: str
-    stage: str
     metric_name: str
     eval_every: int
     patience: int
@@ -39,7 +38,7 @@ class RunMeta:
     def of(cls, settings, *, metric_name: str | None = None) -> "RunMeta":
         """从训练设置取字段；`metric_name` 允许策略层覆盖早停指标。"""
         return cls(
-            subject=settings.subject, work=settings.work, stage=settings.stage,
+            subject=settings.subject, work=settings.work,
             metric_name=metric_name or "score",
             eval_every=int(settings.eval_every),
             patience=int(settings.patience),
@@ -88,7 +87,7 @@ def write_report(*, out_dir: Path, meta: RunMeta, report, val_hook,
             break
     path = Path(out_dir) / "report.json"
     path.write_text(json.dumps({
-        "subject": meta.subject, "work_name": meta.work, "stage": meta.stage,
+        "subject": meta.subject, "work_name": meta.work,
         "iterations": report.iterations, "seconds": report.seconds,
         "best_psnr": best_psnr, "best_iteration": report.best_iteration,
         "best_metric": report.best_metric,

@@ -50,7 +50,7 @@ def test_job_materializes_structure_and_forwards_overrides(tmp_path) -> None:
             out_dir=tmp_path / "out",
             structure={"tex_size": 64, "num_basis_in": 8},
             overrides=TrainOverrides.from_dict({"iterations": 7}),
-            cfg=object(), start_ply=None, repairs_dir=None, stage="base")
+            cfg=object(), start_ply=None, repairs_dir=None)
         assert run_job(job) == 0
     finally:
         settings_mod.build_settings = original_settings
@@ -58,7 +58,6 @@ def test_job_materializes_structure_and_forwards_overrides(tmp_path) -> None:
 
     ctx = captured["ctx"]
     assert ctx.subject == "u1"
-    assert ctx.stage == "base"
     assert ctx.init_ply is None and ctx.repair_dir is None
     assert ctx.iterations == 7, "覆盖必须写进 build_settings 读到的上下文"
     assert captured["cfg"] is job.cfg

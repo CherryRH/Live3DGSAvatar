@@ -39,10 +39,6 @@ def _reject(args, settings: UnifiedSettings) -> None:
         raise SystemExit(
             f"[error] 统一模型不接受 --layer {train.layer}；"
             "分层训练走 scripts/train.py")
-    if train.stage != "base":
-        raise SystemExit(
-            f"[error] 统一模型只做 --stage base（当前 {train.stage}）："
-            "几何初始化与硬表面约束是为纯头层准备的")
     if getattr(args, "repair_dir", None) is not None:
         raise SystemExit("[error] --repair-dir 只用于 pure-head 入口")
     if settings.train.mask.kind != "full":
@@ -325,7 +321,7 @@ def run(args, cfg) -> int:
         if domain_masks is None:
             raise SystemExit(
                 "[error] loss_domain != full 需要 surface_masks.npz")
-    setup = RenderSetup(stage="base", alpha_region=None, nv_enabled=nv_on,
+    setup = RenderSetup(alpha_region=None, nv_enabled=nv_on,
                         nv_every=train.nv_every, nv_spill=train.nv_spill,
                         nv_hole=0.0, nv_margin=train.nv_margin,
                         nv_alpha_min=train.nv_alpha_min,
@@ -346,7 +342,7 @@ def run(args, cfg) -> int:
     last_eval: dict[str, float] = {}
     evaluate = make_evaluator(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
-        make_mesh=make_mesh, camera=camera, stage="base",
+        make_mesh=make_mesh, camera=camera,
         batch_size=train.batch_size, eval_frames=train.eval_frames,
         sel_ssim=train.sel_ssim, sel_lpips=train.sel_lpips,
         sel_frames=train.sel_frames, surfaces=None, forwards=forwards,
@@ -354,7 +350,7 @@ def run(args, cfg) -> int:
 
     train.out_dir.mkdir(parents=True, exist_ok=True)
     ckpt = CheckpointManager(
-        avatar=avatar, out_dir=train.out_dir, stage="base", val_source=val_src,
+        avatar=avatar, out_dir=train.out_dir, val_source=val_src,
         evaluate=evaluate, eval_every=train.eval_every,
         patience=train.patience, min_delta=train.min_delta,
         early_stop_after=train.early_stop_after, save_every=train.save_every,

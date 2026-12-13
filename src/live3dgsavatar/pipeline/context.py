@@ -34,7 +34,6 @@ class TrainContext:
     early_stop_after: object = None
     seed: int = 0
     model_config: object = None
-    stage: object = None
     surface_spill_weight: object = None
     surface_margin: object = None
     surface_every: object = None

@@ -35,7 +35,6 @@ class TrainJob:
         start_ply: 热启动模型；`None` = 从 UV 绑定初始化
         repairs_dir: 修复图标签目录（`repair` 阶段）
         device: 训练设备
-        stage: 内部训练相（`base`；`hard_surface` 只留给旧入口）
     """
 
     subject: str
@@ -47,7 +46,6 @@ class TrainJob:
     start_ply: Path | None = None
     repairs_dir: Path | None = None
     device: str = "cuda"
-    stage: str = "base"
     name: str = "head"
     freeze_xyz: bool = False
     angle_weight: float = 0.0
@@ -86,7 +84,6 @@ def job_context(job: TrainJob):
         model_config=job.structure_path(),
         init_ply=job.start_ply,
         repair_dir=job.repairs_dir,
-        stage=job.stage,
         freeze_xyz=bool(job.freeze_xyz),
         angle_weight=float(job.angle_weight),
         resume_hard=bool(job.resume_hard),

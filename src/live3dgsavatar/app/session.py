@@ -347,9 +347,7 @@ class Session:
             raise ValueError(f"{model_ply} 加载失败：{e}{hint}") from e
 
 
-        # 旧的几何初始化产物训练时用前表面门控；GUI 渲染保持一致。
-        self._frontface = model_ply.parent.name.startswith(
-            ("hard_surface", "densify_hard"))
+        self._frontface = False
 
         # 状态一致性：先算完再替换，避免中途失败留下半初始化状态
         # ⚠️ **赋值顺序决定并发安全**：`ready` 由 `avatar` / `scene` / `timeline`
