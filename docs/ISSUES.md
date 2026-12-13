@@ -31,8 +31,8 @@
 - **判断**：标签 alpha 有洞 + 判据只有绝对像素的"缺/多"。
 - **结论**：P0 已做——`mask: render`（几何去背景）、比例判据、每张失败重试 1 次、
   参考图有序、单侧一次 forward、manifest 记录判据；crh 重跑：26 张、衣领无洞。
-  修复图用 submodule 版 SyncFix（refs 补丁生效）重生成后，repair **29.65 dB**
-  （score 32.09）；补丁前一次是 30.08。
+  修复图用 submodule 版 SyncFix（refs 补丁生效）重生成后，repair 29.65 dB；
+  再做"软 alpha + un-composite + 边缘去背景"去灰边后 **30.02 dB**（score 31.98）。
 - **下一步**：P1 身份/外观一致性（insightface 已具备）+ 跨视图 CVSC；详见
   [`report/2026-12-13-syncfix-plan.md`](../report/2026-12-13-syncfix-plan.md)。
 

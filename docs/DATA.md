@@ -167,7 +167,13 @@ K / w2c       [B,...] 可选，逐样本相机
 加载结构时按"PLY 内嵌 → avatar `profile.structure` → 旧目录 `config.yaml`"的顺序；
 新流程只用前两者。
 
-## 8. RDF 导出
+## 8. 修复图背景
+
+修复图渲染在灰底（`view_bg`）。SyncFix 输出会保留灰底，因此
+`repair/generate.py` 用**软 alpha + un-composite** 去混色，并在轮廓 2px 环带内
+把近似背景色判成背景（`repair.edge_key_tol`）。不做 matte，避免啃衣领。
+
+## 9. RDF 导出
 
 `tracking/tracked.py`：
 

@@ -35,7 +35,8 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    repo = Path(args.repo).expanduser()
+    repo = Path(args.repo).expanduser().resolve()
+    # 必须是绝对路径：subprocess 的 cwd 是 repo，相对路径会被解析成 repo/repo/…
     infer = repo / "inference.py"
     model = Path(args.model).expanduser()
     # SyncFix 在它自己的仓库目录下运行，相对路径会失效 —— 统一转绝对路径

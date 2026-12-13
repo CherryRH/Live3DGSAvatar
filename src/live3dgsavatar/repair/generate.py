@@ -95,6 +95,7 @@ def parse_args(argv=None):
     args.max_invented_ratio = float(rcfg.get("max_invented_ratio", 0.03))
     args.retry = max(0, int(rcfg.get("retry", 1)))
     args.seed = int(rcfg.get("seed", 42))
+    args.edge_key_tol = int(rcfg.get("edge_key_tol", 16))
     args.invented_dilate = int(rcfg.get("invented_dilate", 8))
     args.max_head_black = float(rcfg.get("max_head_black", 0.0))  # 旧比例判据，默认关
     args.repair_version = int(rcfg.get("version", 0))
@@ -310,27 +311,59 @@ def _surface_rgba(src_dir: Path, dst_dir: Path, out: Path) -> int:
     return n
 
 
-def _render_rgba(src_dir: Path, dst_dir: Path, out: Path) -> int:
-    """只按**几何**去背景：alpha = base 渲染 alpha，RGB 原样保留。
+def _render_rgba(src_dir: Path, dst_dir: Path, out: Path,
+                 *, view_bg: float = 0.8, edge_key_tol: int = 16) -> int:
+    """`mask: render`：软 alpha + **去背景混色**（un-composite），不做 matte。
 
-    这是 `mask: render` 的实现：修复图只需要去掉背景，不需要颜色抠图/matte。
-    背景是我们自己渲染的灰底，用渲染 alpha 就能干净地切掉；而"前景色与背景色
-    接近"（白衣领 vs 浅灰底）时，色键会把衣领一起吃掉 —— 修复图的锯齿洞就是
-    这么来的。
+    修复图边缘的灰边来自合成：渲染在轮廓处是半覆盖像素（`I = a·F + (1-a)·bg`），
+    SyncFix 又把灰底原样画回来；如果只按 127 阈值切成硬 alpha，这些灰就留在
+    前景里被当成"真实颜色"学进模型。这里用渲染的**连续 alpha** 反解前景：
+
+        F = (I − (1−a)·bg) / max(a, ε)
+
+    bg 用 SyncFix 输出里 `a≈0` 的像素中位数估计（它可能把灰底重画成略不同的灰）。
+    只影响半透明边缘；内部（a≈1）颜色不动。这样既不需要 matte（不会啃衣领），
+    也不需要在 SyncFix 里加 alpha 通道。
     """
     from PIL import Image
 
     dst_dir.mkdir(parents=True, exist_ok=True)
     n = 0
+    eps = 1e-3
     for p in sorted(src_dir.glob("*.png")):
-        rgb = np.asarray(Image.open(p).convert("RGB"), np.uint8)
+        rgb = np.asarray(Image.open(p).convert("RGB"), np.float32)
         ra_path = out / "render_alpha" / f"{p.stem}.png"
         if ra_path.is_file():
-            alpha = (np.asarray(Image.open(ra_path)) > 127).astype(np.uint8) * 255
+            a = np.asarray(Image.open(ra_path), np.float32) / 255.0
         else:                                   # 没有渲染 alpha 时不裁（交给训练侧 mask）
-            alpha = np.full(rgb.shape[:2], 255, np.uint8)
-        out_arr = np.dstack([rgb, alpha])
-        out_arr[alpha == 0, :3] = 0
+            a = np.ones(rgb.shape[:2], np.float32)
+        a = np.clip(a, 0.0, 1.0)
+
+        # 用背景像素估计 SyncFix 实际用的底灰（逐通道，抵消色调漂移）
+        bg_px = rgb[a < 0.02]
+        if bg_px.size:
+            bg = np.median(bg_px, axis=0)
+        else:
+            bg = np.full(3, float(view_bg) * 255.0, np.float32)
+
+        # 边缘 2px 内、颜色≈背景的像素判为背景：SyncFix 不知道 alpha，轮廓处
+        # 常把灰底原样画回来；只按几何 alpha 保留会形成灰色描边（被模型学进去）。
+        # 只在边缘带里做，不动内部（白衣领等内部像素不受影响）。
+        from scipy import ndimage
+
+        fg = a > 0.5
+        if int(edge_key_tol) > 0 and bool(fg.any()):
+            edge = fg & ndimage.binary_dilation(~fg, iterations=2)
+            dist_bg = np.abs(rgb - bg[None, None, :]).max(axis=-1)
+            remove = edge & (dist_bg < float(edge_key_tol))
+            a = np.where(remove, 0.0, a)
+
+        safe = np.maximum(a, eps)[..., None]
+        fg = (rgb - (1.0 - a)[..., None] * bg[None, None, :]) / safe
+        fg = np.clip(fg, 0, 255)
+        # 极低覆盖像素不要残留颜色（alpha≈0 的地方训练不监督）
+        fg[a < 0.02] = 0
+        out_arr = np.dstack([fg, a * 255.0]).round().astype(np.uint8)
         Image.fromarray(out_arr).save(dst_dir / p.name)
         n += 1
     return n
@@ -418,8 +451,9 @@ def _clean_alpha(alpha: np.ndarray) -> np.ndarray:
     m = ndimage.binary_fill_holes(m)
     m = ndimage.binary_closing(m, iterations=1)
     m = ndimage.binary_fill_holes(m)
+    # 拓扑按二值清理，但**边缘保留原始软值**：硬切会重新引入灰边。
     out = np.zeros_like(alpha)
-    out[m] = 255
+    out[m] = alpha[m]
     return out
 
 
@@ -467,7 +501,8 @@ def _apply_mask(src_dir: Path, dst_dir: Path, out: Path, args) -> None:
     if args.mask_mode in ("none", "surface"):
         _surface_rgba(src_dir, dst_dir, out)
     elif args.mask_mode == "render":
-        _render_rgba(src_dir, dst_dir, out)
+        _render_rgba(src_dir, dst_dir, out, view_bg=args.view_bg,
+                     edge_key_tol=args.edge_key_tol)
     elif args.mask_mode == "key":
         _key_rgba(src_dir, dst_dir, threshold=args.key_threshold)
     else:

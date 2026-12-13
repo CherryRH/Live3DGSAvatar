@@ -150,3 +150,30 @@ def test_accept_uses_ratio_thresholds(tmp_path) -> None:
 
     args.max_hole_ratio = 0.10
     assert _accept("x", out / "matte", out, args)[0] is True
+
+def test_render_alpha_removes_background_fringe_on_edges(tmp_path) -> None:
+    """边缘带里颜色≈背景的像素要被判成背景（去灰边），内部不受影响。"""
+    import numpy as np
+    from PIL import Image
+
+    from live3dgsavatar.repair.generate import _render_rgba
+
+    src = tmp_path / "syncfix"
+    src.mkdir()
+    bg = 204
+    rgb = np.full((20, 20, 3), bg, np.uint8)
+    rgb[5:15, 5:15] = (30, 25, 20)            # 主体（头发）
+    rgb[5:7, 5:15] = bg                       # 主体内部上沿被 SyncFix 画成背景色
+    rgb[10:12, 10:12] = (250, 250, 250)       # 内部白衣领
+    Image.fromarray(rgb).save(src / "x.png")
+    out = tmp_path
+    (out / "render_alpha").mkdir()
+    alpha = np.zeros((20, 20), np.uint8)
+    alpha[5:15, 5:15] = 255
+    Image.fromarray(alpha).save(out / "render_alpha" / "x.png")
+    dst = tmp_path / "matte"
+    _render_rgba(src, dst, out, view_bg=0.8, edge_key_tol=16)
+    got = np.asarray(Image.open(dst / "x.png").convert("RGBA"))
+    assert got[6, 10, 3] == 0, "边缘灰带必须去掉"
+    assert got[11, 11, 3] == 255, "内部白衣领必须保留"
+    assert tuple(got[11, 11, :3]) == (250, 250, 250)
