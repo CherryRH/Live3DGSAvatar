@@ -49,15 +49,17 @@
 
 ## 3. 大角度
 
-`render_test.py` 默认输出两张 showcase：
+`render_test.py` 默认输出 showcase：
 
-- `showcase.png`：**camera yaw**，相机绕模型转（整体旋转；见 `tracking/view_turn.py`）；
-- `showcase_head_turn.png`：**head yaw**，同一组 yaw 的**转头**。转头使用
-  `PoseDriver.turn(..., neck_skin=False)`，修改 blend 的 `[100:106]` rot6d，
-  与数据集 GT 的整头转头语义一致，不使用颈部 LBS/蒙皮接口。
+- 纯头模型（FLAME 拓扑）：只出一张 `showcase.png`，标签是 **head yaw**。
+  转头使用 `PoseDriver.turn(..., neck_skin=False)`，修改 blend 的 `[100:106]`
+  rot6d，与数据集 GT 的整头转头语义一致，不使用颈部 LBS/蒙皮接口。
+  这种情况下 camera/head 两种模式渲染结果逐像素相同，因此不再重复渲染。
+- 复合拓扑（头 + 静态/生成躯干）：出两张——
+  `showcase.png`（**camera yaw**，相机绕模型转，见 `tracking/view_turn.py`）
+  与 `showcase_head_turn.png`（**head yaw**，头相对躯干转）。
 
-拼图内标签会明确写 `camera yaw` / `head yaw`；多模型时分别写
-`showcase_<work>.png` 和 `showcase_head_turn_<work>.png`。
+多模型时分别写 `showcase_<work>.png` 和 `showcase_head_turn_<work>.png`。
 
 `perf.large_angle`（默认 ±45°）只做无 GT 的几何/感知代理：
 
@@ -88,7 +90,9 @@
 `report.json` 至少包含：
 
 - `quality`：PSNR/SSIM/LPIPS/锐度、`regions`（若有区域掩码）；
-- `perf`：吞吐/显存/大角度代理；
+- `perf`：吞吐/显存/大角度代理。`fps` 只计 `run_batch`（渲染吞吐），
+  `end_to_end_fps` 是整次 eval 的 wall-clock（含载入/解码/指标/视频），
+  两者差约 50×，不要拿 `fps` 当"评估速度"；
 - `params`：命令、模型/数据路径、帧模式与实际帧号、背景、批大小、
   解析后配置、Python/torch/CUDA/GPU；
 - `provenance`：git commit/dirty、模型 sha256、metric version、mask 定义。

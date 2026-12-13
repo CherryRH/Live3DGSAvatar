@@ -271,6 +271,58 @@ def test_verify_reports_missing_extra_and_tampered(tmp_path) -> None:
     assert any("sha256" in p for p in bundle.verify())
 
 
+def test_verify_hashes_each_file_once(tmp_path) -> None:
+    """模型 sha 与 CHECKSUMS 共用同一份摘要（以前 400 MiB 的模型哈希两遍）。"""
+    from live3dgsavatar.avatar import bundle as bundle_module
+
+    bundle = _import(tmp_path)
+    calls: list[str] = []
+    original = bundle_module.sha256_file
+
+    def counting(path, *args, **kwargs):
+        calls.append(str(path))
+        return original(path, *args, **kwargs)
+
+    bundle_module.sha256_file = counting
+    try:
+        assert bundle.verify() == []
+    finally:
+        bundle_module.sha256_file = original
+    assert len(calls) == len(set(calls)), "同一个文件被哈希了多次"
+    assert len(calls) == len(bundle._checksums())
+
+
+def test_write_checksums_is_incremental(tmp_path) -> None:
+    """未变（size+mtime）的文件复用摘要；改动一个文件只重算它。"""
+    from live3dgsavatar.avatar import bundle as bundle_module
+
+    bundle = _import(tmp_path)
+    calls: list[str] = []
+    original = bundle_module.sha256_file
+
+    def counting(path, *args, **kwargs):
+        calls.append(str(path))
+        return original(path, *args, **kwargs)
+
+    bundle_module.sha256_file = counting
+    try:
+        (bundle.root / "notes.txt").write_text("x", encoding="utf-8")
+        bundle.write_checksums()
+        assert calls                       # 首次会算
+
+        calls.clear()
+        bundle.write_checksums()
+        assert calls == [], "没有任何变化时不应重算摘要"
+
+        (bundle.root / "notes.txt").write_text("yy", encoding="utf-8")
+        calls.clear()
+        bundle.write_checksums()
+        assert len(calls) == 1 and calls[0].endswith("notes.txt")
+    finally:
+        bundle_module.sha256_file = original
+    assert bundle.verify() == []
+
+
 def test_gc_keeps_models_and_prunes_checkpoints(tmp_path) -> None:
     bundle = _import(tmp_path)
     stage_dir = bundle.stages_dir / "01-fit"

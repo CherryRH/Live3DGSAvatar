@@ -89,7 +89,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="相机绕转指标用的 yaw（默认 45,-45,60,-60）")
     p.add_argument("--showcase", dest="showcase", action="store_true",
                    default=True,
-                   help="额外输出两张展示拼图（默认开）：camera yaw 与 head yaw")
+                   help="额外输出展示拼图（默认开）：纯头为 head yaw，"
+                        "复合拓扑额外再出一张 camera yaw")
     p.add_argument("--no-showcase", dest="showcase", action="store_false",
                    help="不输出展示视频")
     p.add_argument("--showcase-frames", type=int, default=8,

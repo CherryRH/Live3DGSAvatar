@@ -319,6 +319,21 @@ def test_write_video_produces_a_file(tmp_path) -> None:
     assert out.suffix in (".mp4", ".webp")
 
 
+def test_write_video_streams_from_a_source(tmp_path) -> None:
+    """`frames` 可以传"每次调用返回新迭代器"的函数：视频逐帧消费不进内存。"""
+    m = _impl()
+    frames = [np.zeros((8, 8, 3), np.uint8),
+              np.full((8, 8, 3), 255, np.uint8)]
+    out = m.write_video(tmp_path / "compare", lambda: iter(frames), 12.0)
+    assert out.is_file() and out.stat().st_size > 0
+
+
+def test_write_video_empty_source_writes_nothing(tmp_path) -> None:
+    m = _impl()
+    out = m.write_video(tmp_path / "empty", lambda: iter(()), 12.0)
+    assert not out.exists()
+
+
 # ------------------------------------------------------------- 取帧方式 --
 
 

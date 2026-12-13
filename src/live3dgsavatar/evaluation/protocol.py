@@ -24,7 +24,7 @@ from ..core.metrics import (Accum, max_abs_diff, psnr, psnr_masked,
 
 __all__ = ["EvaluationReport", "summarize_quality", "summarize_no_reference",
            "summarize_regions", "summarize_by_yaw", "DEFAULT_YAW_EDGES",
-           "frame_metrics", "lpips_score"]
+           "frame_metrics", "evaluate_sequence", "lpips_score"]
 
 #: 按 |yaw| 分桶的默认边界（度）。分桶的用途：修复图只影响大角度，正脸指标
 #: 会把它的效果平均掉；同一张表里混表面/全图口径又会误导。
@@ -32,13 +32,38 @@ __all__ = ["EvaluationReport", "summarize_quality", "summarize_no_reference",
 DEFAULT_YAW_EDGES: tuple[float, ...] = (15.0, 30.0, 45.0, 60.0)
 
 
+def _frame_stats(image: np.ndarray, ref_rgb: np.ndarray,
+                 ref_mask: np.ndarray | None) -> dict:
+    """单帧的全部标量指标（未舍入）；形状不一致时返回空字典。
+
+    逐帧只算一次，`summarize_quality` / `summarize_by_yaw` 与逐帧表
+    （`evaluate_sequence`）共用同一份结果，避免同一张图算三遍。
+    """
+    if image.shape != ref_rgb.shape:
+        return {}
+    stats = {
+        "psnr_full": psnr(image, ref_rgb),
+        "psnr_masked": psnr_masked(image, ref_rgb, ref_mask),
+        "max_abs_diff": max_abs_diff(image, ref_rgb),
+        "ssim": ssim(image, ref_rgb, ref_mask),
+    }
+    # 锐度：只在掩码内统计平均梯度。PSNR 会奖励"更平滑"，必须同时看它，
+    # 否则"PSNR 涨了但细节糊了"这种退化会被漏掉（踩过）。
+    if ref_mask is not None and bool(ref_mask.any()):
+        stats["sharp_render"] = _mean_gradient(image, ref_mask)
+        stats["sharp_gt"] = _mean_gradient(ref_rgb, ref_mask)
+    return stats
+
+
 def summarize_quality(images: dict[int, np.ndarray],
-                      gt: dict[int, tuple[np.ndarray, np.ndarray]]) -> dict:
+                      gt: dict[int, tuple[np.ndarray, np.ndarray]], *,
+                      stats: dict[int, dict] | None = None) -> dict:
     """逐帧与真值比对，返回 `{psnr_full, psnr_masked, max_abs_diff}`。
 
     Args:
         images: `{帧号: HxWx3 uint8 渲染图}`
         gt: `{帧号: (HxWx3 uint8 原图, HxW bool 掩码)}`；缺帧会被跳过
+        stats: 已算好的逐帧指标（`_frame_stats`）；给出时不重复计算
 
     Returns:
         每项都是 `Accum.summary()` 的结果（`median/min/max/mean/n`）；
@@ -52,17 +77,17 @@ def summarize_quality(images: dict[int, np.ndarray],
         if item is None:
             continue
         ref_rgb, ref_mask = item
-        if image.shape != ref_rgb.shape:
+        rec = stats.get(index) if stats is not None else None
+        if rec is None:
+            rec = _frame_stats(image, ref_rgb, ref_mask)
+        if not rec:
             continue
-        full.add(psnr(image, ref_rgb))
-        masked.add(psnr_masked(image, ref_rgb, ref_mask))
-        mad.add(max_abs_diff(image, ref_rgb))
-        struct.add(ssim(image, ref_rgb, ref_mask))
-        # 锐度：只在掩码内统计平均梯度。PSNR 会奖励"更平滑"，必须同时看它，
-        # 否则"PSNR 涨了但细节糊了"这种退化会被漏掉（踩过）。
-        if ref_mask is not None and bool(ref_mask.any()):
-            sharp_r.add(_mean_gradient(image, ref_mask))
-            sharp_g.add(_mean_gradient(ref_rgb, ref_mask))
+        full.add(rec["psnr_full"])
+        masked.add(rec["psnr_masked"])
+        mad.add(rec["max_abs_diff"])
+        struct.add(rec["ssim"])
+        sharp_r.add(rec.get("sharp_render"))
+        sharp_g.add(rec.get("sharp_gt"))
 
     out: dict = {"psnr_full": full.summary(),
                  "psnr_masked": masked.summary(),
@@ -129,7 +154,8 @@ def summarize_regions(images: dict[int, np.ndarray],
 def summarize_by_yaw(images: dict[int, np.ndarray],
                      gt: dict[int, tuple[np.ndarray, np.ndarray]],
                      yaws: np.ndarray | None, *,
-                     edges: tuple[float, ...] = DEFAULT_YAW_EDGES) -> dict | None:
+                     edges: tuple[float, ...] = DEFAULT_YAW_EDGES,
+                     stats: dict[int, dict] | None = None) -> dict | None:
     """按 |yaw| 分桶汇总 PSNR/SSIM（口径与 `summarize_quality` 完全一致）。
 
     为什么需要分桶：`surface` 模型的整体指标由正脸帧主导（留出集几乎全正脸），
@@ -142,6 +168,7 @@ def summarize_by_yaw(images: dict[int, np.ndarray],
         gt: `{帧号: (原图, 前景 mask)}`
         yaws: `[N]` 逐帧 yaw（度，带符号）；`None` 或越界的帧计入不了桶
         edges: 升序边界；`(15,30,45,60)` → `<15 / 15-30 / 30-45 / 45-60 / >=60`
+        stats: 已算好的逐帧指标（`_frame_stats`）；给出时不重复计算
 
     Returns:
         `{"edges": [...], "bins": {标签: {"psnr_masked", "ssim", "n", "n_pos",
@@ -167,12 +194,15 @@ def summarize_by_yaw(images: dict[int, np.ndarray],
         if item is None or not 0 <= int(index) < y.size:
             continue
         ref_rgb, ref_mask = item
-        if image.shape != ref_rgb.shape:
+        rec = stats.get(index) if stats is not None else None
+        if rec is None:
+            rec = _frame_stats(image, ref_rgb, ref_mask)
+        if not rec:
             continue
         value = float(y[int(index)])
         entry = acc[labels[int(np.searchsorted(bounds, abs(value), side="right"))]]
-        entry["psnr"].add(psnr_masked(image, ref_rgb, ref_mask))
-        entry["ssim"].add(ssim(image, ref_rgb, ref_mask))
+        entry["psnr"].add(rec["psnr_masked"])
+        entry["ssim"].add(rec["ssim"])
         if value >= 0:
             entry["n_pos"] += 1
         else:
@@ -189,6 +219,83 @@ def summarize_by_yaw(images: dict[int, np.ndarray],
     if not bins:
         return None
     return {"edges": bounds, "bins": bins}
+
+
+def evaluate_sequence(images: dict[int, np.ndarray],
+                      gt: dict[int, tuple[np.ndarray, np.ndarray]], *,
+                      yaws: np.ndarray | None = None,
+                      edges: tuple[float, ...] = DEFAULT_YAW_EDGES,
+                      no_lpips: bool = False,
+                      lpips_frames: int | None = None
+                      ) -> tuple[dict, dict[int, dict]]:
+    """一次遍历算完整体质量、按 yaw 分桶与逐帧表。
+
+    以前报告先调 `summarize_quality`、再调 `summarize_by_yaw`、最后逐帧
+    `frame_metrics`，同一帧的 mask PSNR/SSIM 要算三遍。这里每帧只算一次
+    （`_frame_stats`），三份输出共用。
+
+    Args:
+        yaws: 逐帧 yaw（度）；给出时额外产出 `quality["by_yaw"]`
+        no_lpips: 关掉 LPIPS（权重/依赖不可用时调用方传 True）
+        lpips_frames: 只在这些帧上算 LPIPS（`None` = 全部；0 = 不算）
+
+    Returns:
+        `(quality, per_frame)`：`quality` 键与 `summarize_quality` 一致
+        （多 `by_yaw` / `lpips`），`per_frame` 键与 `frame_metrics` 一致。
+        没有可比对的帧时返回 `({}, {})`。
+    """
+    stats: dict[int, dict] = {}
+    for index in sorted(images):
+        item = gt.get(index)
+        if item is None:
+            continue
+        rec = _frame_stats(images[index], *item)
+        if rec:
+            stats[index] = rec
+
+    quality = summarize_quality(images, gt, stats=stats)
+    if not quality:
+        return {}, {}
+    by_yaw = summarize_by_yaw(images, gt, yaws, edges=edges, stats=stats)
+    if by_yaw is not None:
+        quality["by_yaw"] = by_yaw
+
+    lpips_set = None
+    if not no_lpips and lpips_frames is not None:
+        n = int(lpips_frames)
+        usable = sorted(stats)
+        lpips_set = (set() if n == 0
+                     else set(usable[::max(1, len(usable) // n)][:n]))
+    lpips_acc: list[float] = []
+    per_frame: dict[int, dict] = {}
+    for index in sorted(stats):
+        rec = stats[index]
+        with_lpips = (not no_lpips
+                      and (lpips_set is None or index in lpips_set))
+        lp = (lpips_score(images[index], gt[index][0], gt[index][1])
+              if with_lpips else None)
+        if lp is not None:
+            lpips_acc.append(float(lp))
+        value = rec["psnr_masked"]
+        if value is None:
+            value = rec["psnr_full"]
+        per_frame[index] = {
+            "frame": int(index),
+            "psnr": round(float(value), 2) if value is not None else None,
+            "ssim": (round(float(rec["ssim"]), 4)
+                     if rec["ssim"] is not None else None),
+            "lpips": round(float(lp), 4) if lp is not None else None,
+        }
+
+    if lpips_acc:
+        arr = np.asarray(lpips_acc, dtype=np.float64)
+        quality["lpips"] = {
+            "median": round(float(np.median(arr)), 4),
+            "min": round(float(arr.min()), 4),
+            "max": round(float(arr.max()), 4),
+            "mean": round(float(arr.mean()), 4),
+            "n": int(arr.size)}
+    return quality, per_frame
 
 
 def frame_metrics(image: np.ndarray, ref_rgb: np.ndarray,

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import random
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -86,37 +87,60 @@ class SurfaceMaskCache:
     """按全局帧号缓存半分辨率 FLAME 支撑面 mask。
 
     几何初始化每步都要在"FLAME 表面内"算 L1；512² 的面 id 光栅化太贵，
-    所以半分辨率算一次再最近邻上采样。缓存只为几何初始化阶段启用。
+    所以半分辨率算一次再最近邻上采样。
+
+    缓存是 **LRU**（`max_frames` 帧上限）且 `surface_masks.npz` 按需解码：
+    以前一次性把全部帧读进内存（3436 帧 ≈ 874 MiB，10k 帧 ≈ 2.6 GiB），
+    现在只在命中上限内驻留。
 
     Args:
         scene: 数据集场景（取 faces / 分辨率 / 内参）
         glctx: nvdiffrast 光栅化上下文
         device: 输出放到哪个设备
+        max_frames: 内存里最多保留多少帧（`<=0` = 不限）
     """
 
-    def __init__(self, scene, camera, glctx, device) -> None:
+    def __init__(self, scene, camera, glctx, device, *,
+                 max_frames: int = 512) -> None:
         self.scene = scene
         self.glctx = glctx
         self.device = device
+        self.max_frames = int(max_frames)
         k_half = scene.K.clone()
         k_half[:2] *= 0.5
         self.cam_half = Camera(K=k_half, w2c=camera.w2c[:1],
                                width=max(1, scene.width // 2),
                                height=max(1, scene.height // 2)).to(device)
-        self.cache: dict[int, torch.Tensor] = {}
+        self.cache: "OrderedDict[int, torch.Tensor]" = OrderedDict()
+        self._npz = None
+        self._npz_keys: dict[int, str] = {}
 
     @classmethod
     def load(cls, scene, camera, glctx, device,
-             path: Path) -> tuple["SurfaceMaskCache", bool]:
-        """从 `surface_masks.npz` 预载缓存；返回 `(cache, 是否命中)`。"""
-        obj = cls(scene, camera, glctx, device)
-        if not Path(path).is_file():
+             path: Path, *, max_frames: int = 512
+             ) -> tuple["SurfaceMaskCache", bool]:
+        """打开 `surface_masks.npz`（按需解码）；返回 `(cache, 是否命中)`。"""
+        obj = cls(scene, camera, glctx, device, max_frames=max_frames)
+        path = Path(path)
+        if not path.is_file():
             return obj, False
         import numpy as np
-        with np.load(path) as d:
-            obj.cache = {int(k): torch.from_numpy(d[k].copy()).bool()[None, None]
-                         for k in d.files}
+        obj._npz = np.load(path)
+        obj._npz_keys = {int(k): k for k in obj._npz.files}
         return obj, True
+
+    def _remember(self, key: int, value: torch.Tensor) -> None:
+        self.cache[key] = value
+        self.cache.move_to_end(key)
+        if self.max_frames > 0:
+            while len(self.cache) > self.max_frames:
+                self.cache.popitem(last=False)
+
+    def _stored(self, key: int) -> torch.Tensor | None:
+        name = self._npz_keys.get(key)
+        if name is None:
+            return None
+        return torch.from_numpy(self._npz[name].copy()).bool()[None, None]
 
     def mask(self, batch, i: int) -> torch.Tensor:
         """第 i 帧的 `[1,1,H,W]` CPU bool mask（缺缓存时现算）。"""
@@ -127,7 +151,12 @@ class SurfaceMaskCache:
                is not None else -1)
         cached = self.cache.get(key)
         if cached is not None:
+            self.cache.move_to_end(key)
             return cached
+        stored = self._stored(key) if key >= 0 else None
+        if stored is not None:
+            self._remember(key, stored)
+            return stored
         with torch.no_grad():
             ids = face_id_map(batch.mesh[i:i + 1].to(self.device),
                               self.scene.faces.to(self.device),
@@ -137,7 +166,7 @@ class SurfaceMaskCache:
                 s, size=(self.scene.height, self.scene.width), mode="nearest")
             s = (s > 0.5).cpu()
         if key >= 0:
-            self.cache[key] = s
+            self._remember(key, s)
         return s
 
     def stack(self, batch) -> torch.Tensor:
@@ -339,4 +368,3 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
             out_nv.alpha, surface_nv.unsqueeze(0).unsqueeze(0),
             margin=setup.nv_margin, alpha_min=setup.nv_alpha_min,
             alpha_max=setup.nv_alpha_max)
-

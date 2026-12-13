@@ -466,7 +466,8 @@ def run_settings(settings, ctx, cfg) -> int:
         surfaces, hit = SurfaceMaskCache.load(
             scene, camera, glctx, device, data_dir / "surface_masks.npz")
         if hit:
-            print(f"  表面mask: 缓存 {len(surfaces.cache)} 帧（surface_masks.npz）")
+            print("  表面mask: surface_masks.npz 按需加载"
+                  f"（LRU {surfaces.max_frames} 帧）")
         else:
             print("  表面mask: 未找到缓存，训练中按需光栅化（可能较慢）",
                   flush=True)

@@ -24,7 +24,8 @@ from live3dgsavatar.core.camera import (orbit_w2c, project_point,  # noqa: E402
 from live3dgsavatar.evaluation import (DEFAULT_YAW_EDGES,  # noqa: E402
                                        EvaluationReport, ViewSpec,
                                        axis_extremes, candidate_views, cluster,
-                                       grid_size, summarize_by_yaw,
+                                       evaluate_sequence, grid_size,
+                                       summarize_by_yaw,
                                        summarize_no_reference,
                                        summarize_quality)
 
@@ -188,6 +189,53 @@ def test_summarize_by_yaw_degrades_without_yaws() -> None:
     assert summarize_by_yaw({0: img}, gt, np.zeros(0)) is None
     # 帧号超出 yaws 范围的帧被跳过，不会 IndexError
     assert summarize_by_yaw({5: img}, gt, np.array([0.0])) is None
+
+
+# ------------------------------------------------- 单遍聚合（性能回归） --
+
+def test_evaluate_sequence_matches_separate_summaries() -> None:
+    """单遍输出必须与分开调 summarize_* 完全一致（同样口径）。"""
+    rng = np.random.default_rng(0)
+    gt, images = {}, {}
+    for i in range(4):
+        ref = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
+        img = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
+        mask = np.zeros((8, 8), bool)
+        mask[i:6, i:6] = True
+        gt[i], images[i] = (ref, mask), img
+    yaws = np.array([0.0, 20.0, -40.0, 70.0])
+
+    quality, per_frame = evaluate_sequence(
+        images, gt, yaws=yaws, no_lpips=True)
+
+    assert quality["psnr_full"] == summarize_quality(images, gt)["psnr_full"]
+    assert quality["ssim"] == summarize_quality(images, gt)["ssim"]
+    assert quality["by_yaw"] == summarize_by_yaw(images, gt, yaws)
+    assert set(per_frame) == set(gt)
+    assert per_frame[0]["frame"] == 0
+    assert per_frame[0]["psnr"] is not None and per_frame[0]["lpips"] is None
+
+
+def test_evaluate_sequence_computes_each_frame_once() -> None:
+    """每帧指标只算一遍：summarize_quality / by_yaw / 逐帧表共用。"""
+    import live3dgsavatar.evaluation.protocol as protocol
+
+    calls: list[int] = []
+    original = protocol._frame_stats
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    img = np.zeros((8, 8, 3), np.uint8)
+    gt = {i: (img, np.ones((8, 8), bool)) for i in range(3)}
+    protocol._frame_stats = counting
+    try:
+        evaluate_sequence({i: img for i in range(3)}, gt,
+                          yaws=np.zeros(3), no_lpips=True)
+    finally:
+        protocol._frame_stats = original
+    assert len(calls) == 3
 
 
 # -------------------------------------------------------------- 无真值度量 --

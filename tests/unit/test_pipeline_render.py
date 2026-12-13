@@ -199,6 +199,34 @@ def test_surface_cache_prefers_explicit_batch_mask() -> None:
     assert got.shape == batch.surface.shape
 
 
+def test_surface_cache_is_lru_and_lazy(tmp_path) -> None:
+    """`surface_masks.npz` 按需解码，超过上限的帧被淘汰（不再整份驻留）。"""
+    import numpy as np
+
+    only_corner = np.zeros((8, 8), dtype=bool)
+    only_corner[0, 0] = True
+    masks = {f"{i:05d}": (only_corner if i == 0
+                          else np.zeros((8, 8), dtype=bool))
+             for i in range(4)}
+    path = tmp_path / "surface_masks.npz"
+    np.savez(path, **masks)
+
+    cache, hit = SurfaceMaskCache.load(_scene(), _camera(), None, "cpu", path,
+                                       max_frames=2)
+    assert hit and not cache.cache          # 惰性：打开文件但不预读
+    batch = _batch(3)
+    batch.indices = torch.tensor([0, 1, 2])
+
+    first = cache.mask(batch, 0)
+    assert first.shape == (1, 1, 8, 8)
+    assert bool(first[0, 0, 0, 0]) and not bool(first[0, 0, 2, 2])
+    cache.mask(batch, 1)
+    cache.mask(batch, 2)
+    assert len(cache.cache) == 2            # 上限生效
+    assert 0 not in cache.cache             # 最久未用被淘汰
+    assert [1, 2] == list(cache.cache)
+
+
 # -------------------------------------------------------------- evaluate --
 
 class _Src:

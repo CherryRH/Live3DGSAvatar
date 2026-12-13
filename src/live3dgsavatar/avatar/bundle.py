@@ -44,6 +44,9 @@ DATA_DIR = "data"
 EVAL_DIR = "eval"
 PROVENANCE_DIR = "provenance"
 CHECKSUMS = "CHECKSUMS.sha256"
+#: 校验和的增量缓存（`rel → {sha256,size,mtime_ns}`）。它不是契约：
+#: 丢了就下次全量重算；`verify` 不读它（仍按 CHECKSUMS 全量校验）。
+CHECKSUMS_INDEX = "CHECKSUMS.index.json"
 
 #: 模型文件名 = `models/model_<stage>.ply`；结构与口径在 `profile` 里。
 MODEL_PREFIX = "model_"
@@ -450,18 +453,47 @@ class Bundle:
 
     # ------------------------------------------------------------ 校验和 --
 
+    def _checksum_index(self) -> dict[str, dict]:
+        path = self.provenance_dir / CHECKSUMS_INDEX
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def write_checksums(self) -> Path:
+        """写 `CHECKSUMS.sha256`；未变（size+mtime）的文件复用旧摘要。
+
+        评审：每次写命令都要把整棵树（400 MiB 起）重哈希一遍，eval 产物越
+        多、写命令越慢。现在只哈希新增/变动文件；摘要缓存单独放
+        `provenance/CHECKSUMS.index.json`，丢了就退化成全量。
+        """
+        previous = self._checksum_index()
         lines: list[str] = []
+        index: dict[str, dict] = {}
         for path in sorted(self.root.rglob("*")):
-            if not path.is_file() or path.name == CHECKSUMS:
+            if not path.is_file() or path.name in (CHECKSUMS, CHECKSUMS_INDEX):
                 continue
             rel = path.relative_to(self.root).as_posix()
             if rel.startswith((".staging/", "data/", "trash/")):
                 continue                      # 缓存/暂存/回收站不进校验和
-            lines.append(f"{sha256_file(path)}  {rel}")
+            st = path.stat()
+            stamp = {"size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)}
+            old = previous.get(rel)
+            if (isinstance(old, dict) and old.get("sha256")
+                    and old.get("size") == stamp["size"]
+                    and old.get("mtime_ns") == stamp["mtime_ns"]):
+                digest = str(old["sha256"])
+            else:
+                digest = sha256_file(path)
+            lines.append(f"{digest}  {rel}")
+            index[rel] = {"sha256": digest, **stamp}
         target = self.provenance_dir / CHECKSUMS
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        index_path = self.provenance_dir / CHECKSUMS_INDEX
+        index_path.write_text(json.dumps(index, indent=2, sort_keys=True),
+                              encoding="utf-8")
         return target
 
     def _checksums(self) -> dict[str, str] | None:
@@ -477,7 +509,15 @@ class Bundle:
         return out
 
     def verify(self, *, check_extra: bool = True) -> list[str]:
+        """校验 profile 与 CHECKSUMS。每个文件只哈希一次（模型不再算两遍）。"""
         problems: list[str] = []
+        digests: dict[str, str] = {}
+
+        def digest_of(rel: str) -> str:
+            if rel not in digests:
+                digests[rel] = sha256_file(self.root / rel)
+            return digests[rel]
+
         try:
             profile = self.profile or read_profile(self.profile_path)
             profile.validate()
@@ -495,7 +535,7 @@ class Bundle:
                 problems.append(f"{stage}: 缺少文件 {rel}")
             recorded = entry.get("sha256")
             if rel and recorded and (self.root / rel).is_file():
-                actual = sha256_file(self.root / rel)
+                actual = digest_of(rel)
                 if actual != recorded:
                     problems.append(f"{stage}: model 的 sha256 与 profile 不符"
                                     f"（{actual[:12]}… vs {recorded[:12]}…）")
@@ -506,12 +546,13 @@ class Bundle:
             return problems
         actual_files = {p.relative_to(self.root).as_posix()
                         for p in self.root.rglob("*")
-                        if p.is_file() and p.name != CHECKSUMS}
+                        if p.is_file() and p.name not in (CHECKSUMS,
+                                                          CHECKSUMS_INDEX)}
         for rel, digest in expected.items():
             path = self.root / rel
             if not path.is_file():
                 problems.append(f"登记的文件缺失：{rel}")
-            elif sha256_file(path) != digest:
+            elif digest_of(rel) != digest:
                 problems.append(f"文件内容变化：{rel}")
         if check_extra:
             for rel in sorted(actual_files - set(expected)):
