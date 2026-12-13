@@ -265,3 +265,17 @@ LPIPS 已有现成实现（`evaluation/protocol.py`），成本 ~2 ms/图。
 - 配置：`syncfix.repo: submodules/SyncFix`、`syncfix.model: submodules/SyncFix/models/paper`；
   相对路径按**仓库根**解析（不依赖当前工作目录）。
 - 克隆主仓库后需要 `git submodule update --init submodules/SyncFix` 再放权重。
+
+
+### 10.1 submodule 版本重跑
+
+把 SyncFix 换成 fork submodule（`refs[:n]` + seed 补丁生效）后重生成修复图并重训：
+
+| 指标 | key 版（最初） | render 版（补丁前） | render 版（submodule/补丁后） |
+|---|---:|---:|---:|
+| 修复图 | 24 | 26 | 26 |
+| repair score | 32.01 | 32.11 | **32.09** |
+| repair PSNR | 29.88 | 30.08 | **29.65** |
+
+差异来自"每个 batch 现在都带参考图"（补丁前第二批起无 refs），属于预期内的结果变化；
+以补丁后的版本为准。
