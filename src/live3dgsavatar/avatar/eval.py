@@ -22,7 +22,9 @@ def run_tag() -> str:
 def evaluate_bundle(bundle, *, stage: str | None = None,
                     frame_mode: str | None = None, frames: int | None = None,
                     no_lpips: bool = False,
-                    lpips_frames: int | None = None) -> dict:
+                    lpips_frames: int | None = None,
+                    mask: object = None,
+                    mask_dilate: int | None = None) -> dict:
     """评测某个阶段并返回摘要（同时写入 `eval/<stage>/<run>/`）。
 
     返回：`{"stage", "run", "out", "report", "psnr_masked"}`。
@@ -31,7 +33,21 @@ def evaluate_bundle(bundle, *, stage: str | None = None,
     dataset = (profile.payload.get("dataset") or {}).get("name") or profile.subject
     entry = bundle.model_entry(stage or profile.payload.get("selected"))
     ply = bundle.root / str(entry["file"])
-    mask = dict(profile.payload.get("mask") or {"kind": "surface", "dilate": 16})
+    # mask 是阶段参数：显式参数 > profile.masks[该阶段] > 旧全局 mask > surface。
+    from ..data.masks import MaskSpec
+
+    base = MaskSpec.from_dict(profile.mask_for(str(entry["stage"])))
+    if mask is None:
+        spec = base
+    elif hasattr(mask, "kind"):
+        spec = MaskSpec(kind=str(mask.kind), dilate=int(mask.dilate))
+    elif isinstance(mask, dict):
+        spec = MaskSpec.from_dict(mask)
+    else:
+        # 只覆盖 kind 时沿用阶段 mask 的 dilate
+        spec = MaskSpec(kind=str(mask), dilate=base.dilate)
+    if mask_dilate is not None:
+        spec = MaskSpec(kind=spec.kind, dilate=int(mask_dilate))
     run = f"{run_tag()}_{frame_mode or 'stratified'}"
     out = bundle.eval_dir / str(entry["stage"]) / run
     out.mkdir(parents=True, exist_ok=True)
@@ -47,8 +63,8 @@ def evaluate_bundle(bundle, *, stage: str | None = None,
         argv = ["--subject", profile.subject, "--work-name", str(entry["stage"]),
                 "--dataset", str(dataset), "--ply", str(work / "model.ply"),
                 "--output-dir", str(out),
-                "--mask", str(mask.get("kind", "surface")),
-                "--mask-dilate", str(int(mask.get("dilate", 16)))]
+                "--mask", spec.kind,
+                "--mask-dilate", str(int(spec.dilate))]
         if frame_mode:
             argv += ["--frame-mode", frame_mode]
         if frames is not None:

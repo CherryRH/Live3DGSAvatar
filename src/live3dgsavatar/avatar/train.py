@@ -62,6 +62,16 @@ def _stage_dir(bundle, stage: str) -> Path:
     return bundle.stages_dir / f"{count:02d}-{stage}"
 
 
+def stage_mask(bundle, stage: str):
+    """阶段 mask：profile.masks[stage] > 旧包 global/resolved；无则 None（走模板）。"""
+    spec = bundle.profile.mask_for(stage)
+    if not spec:
+        return None
+    from ..data.masks import MaskSpec
+
+    return MaskSpec.from_dict(spec)
+
+
 def _settings_doc(job, cfg) -> dict:
     """本次生效的关键参数（profile 只存参数）。"""
     from dataclasses import asdict
@@ -87,20 +97,6 @@ def _settings_doc(job, cfg) -> dict:
         return str(value)
 
     return _jsonable(doc)
-
-
-def _apply_profile_mask(bundle, cfg) -> None:
-    """把 avatar 建包时的 mask 契约套到训练 cfg 上。
-
-    `init --mask` 写进 profile；阶段模板里的 mask 只是没有 profile 时的兜底。
-    合并而不是整块替换，保留模板里的 `outside_alpha` 等生成参数。
-    """
-    profile_mask = (bundle.profile.payload.get("mask") or {})
-    if not profile_mask:
-        return
-    current = dict(cfg.get("train.pipeline.mask") or {})
-    current.update(profile_mask)
-    cfg.set("train.pipeline.mask", current)
 
 
 def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
@@ -129,7 +125,6 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     cfg.set("runtime.device", str(device))
     # 参数：代码兜底 < 阶段模板 < 实例覆盖（不再读 configs/train.yaml）
     apply_stage(cfg, stage, instance)
-    _apply_profile_mask(bundle, cfg)
 
     backup = None
     subject = bundle.profile.subject
@@ -172,10 +167,13 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     out_dir = _stage_dir(bundle, stage)
     overrides = TrainOverrides({"iterations": iterations}) if iterations else \
         TrainOverrides()
+    # mask 是阶段参数：profile.masks[stage] 优先，旧包则沿用它记录的
+    # resolved/global；都没有就交给阶段模板（job 里 None）。
+    mask_spec = stage_mask(bundle, stage)
     job = TrainJob(subject=subject, dataset_dir=dataset_dir, out_dir=out_dir,
                    structure=structure, overrides=overrides, cfg=cfg,
                    start_ply=start_ply, repairs_dir=repairs_dir,
-                   device=device, name=stage)
+                   mask=mask_spec, device=device, name=stage)
     try:
         code = run_job(job)
     except BaseException:

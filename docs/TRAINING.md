@@ -14,7 +14,7 @@
 ## 2. 命令
 
 ```bash
-./avatar.sh init  --dataset user1 --name avatar [--mask full]
+./avatar.sh init  --dataset user1 --name avatar [--fit-mask full] [--repair-mask full]
 ./avatar.sh train avatars/user1/avatar --stage fit [--config configs/instances/rgb.yaml]
 ./avatar.sh repair avatars/user1/avatar [--force]
 ./avatar.sh train avatars/user1/avatar --stage repair [--iterations N]

@@ -5,7 +5,7 @@
 1. 这是什么（subject/name/创建时间/代码版本）；
 2. 从哪来的（数据集指纹、初始化来源、修复图来源、stage 链）；
 3. 训练用了什么参数（`stages[].resolved`，存**解析后**的结果，不重放优先级）；
-4. 形状/口径/驱动约定（`structure` / `mask` / `runtime`，init 时定死）；
+4. 形状/口径/驱动约定（`structure` / `masks`（fit/repair 各一份）/ `runtime`）；
 5. 产物在哪（`models[]` 指向 `models/model_<stage>.ply` 与摘要）。
 
 为什么要有 schema 校验：`profile` 是运行期唯一入口，格式漂移的代价是"模型能加载
@@ -91,8 +91,37 @@ class Profile:
         return dict(self.payload.get("structure") or {})
 
     @property
+    def masks(self) -> dict:
+        """阶段 mask 表：`{"fit": {...}, "repair": {...}}`。"""
+        return {str(k): dict(v or {})
+                for k, v in (self.payload.get("masks") or {}).items()}
+
+    @property
     def mask(self) -> dict:
+        """旧包（schema avatar/2 早期）的全局 mask；新包不再写这个键。"""
         return dict(self.payload.get("mask") or {})
+
+    def mask_for(self, stage: str, default: dict | None = None) -> dict:
+        """某个阶段的 mask 口径。
+
+        优先级：`masks[stage]`（阶段契约）> 旧全局 `mask`（兼容）
+        > 该阶段 resolved 的 mask > `default`。
+        没有阶段专属记录时返回 `default`（没有则为空）。
+        """
+        spec = (self.payload.get("masks") or {}).get(str(stage))
+        if isinstance(spec, dict) and spec:
+            return dict(spec)
+        # 旧包的全局 mask 是契约；resolved 只作最后兜底，避免旧包被
+        # 历史上“训练用了模板 surface”的记录反向覆盖。
+        legacy = self.payload.get("mask")
+        if isinstance(legacy, dict) and legacy:
+            return dict(legacy)
+        entry = self.stage(stage) or {}
+        resolved = entry.get("resolved") or {}
+        spec = resolved.get("mask")
+        if isinstance(spec, dict) and spec:
+            return dict(spec)
+        return dict(default or {})
 
     @property
     def runtime(self) -> dict:
@@ -140,11 +169,31 @@ class Profile:
                  "structure 不能为空（形状在 init 阶段写进 profile）")
         _require(int(structure.get("tex_size", 0) or 0) > 0,
                  "structure.tex_size 必须为正")
-        mask = self.payload.get("mask")
-        _require(isinstance(mask, dict) and bool(mask), "mask 不能为空")
-        _require(str(mask.get("kind")) in ("surface", "full"),
-                 "mask.kind 只能是 surface/full，实际 %r" % (mask.get("kind"),))
-        _require(int(mask.get("dilate", -1)) >= 0, "mask.dilate 不能为负")
+        masks = self.payload.get("masks")
+        legacy_mask = self.payload.get("mask")
+        _require(isinstance(masks, dict) and bool(masks)
+                 or isinstance(legacy_mask, dict) and bool(legacy_mask),
+                 "mask 不能为空：需要 masks（fit/repair）或旧全局 mask")
+        if isinstance(masks, dict) and masks:
+            for stage in masks:
+                _require(str(stage) in ("fit", "repair"),
+                         f"masks 只允许 fit/repair，实际 {stage!r}")
+            _require(set(masks) == {"fit", "repair"},
+                     f"masks 必须同时给出 fit/repair，实际 {sorted(masks)}")
+            for stage, spec in masks.items():
+                _require(isinstance(spec, dict) and bool(spec),
+                         f"masks.{stage} 不能为空")
+                _require(str(spec.get("kind")) in ("surface", "full"),
+                         f"masks.{stage}.kind 只能是 surface/full，"
+                         f"实际 {spec.get('kind')!r}")
+                _require(int(spec.get("dilate", -1)) >= 0,
+                         f"masks.{stage}.dilate 不能为负")
+        if isinstance(legacy_mask, dict) and legacy_mask:
+            _require(str(legacy_mask.get("kind")) in ("surface", "full"),
+                     "mask.kind 只能是 surface/full，实际 %r"
+                     % (legacy_mask.get("kind"),))
+            _require(int(legacy_mask.get("dilate", -1)) >= 0,
+                     "mask.dilate 不能为负")
         runtime = self.payload.get("runtime")
         _require(isinstance(runtime, dict) and bool(runtime), "runtime 不能为空")
         models = self.payload.get("models")

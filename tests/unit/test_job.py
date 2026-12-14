@@ -73,3 +73,23 @@ def test_job_accepts_path_structure_without_rewriting(tmp_path) -> None:
                    structure=structure, cfg=object())
     assert job.structure_path() == structure
     assert structure.read_text(encoding="utf-8").startswith("model:")
+
+
+def test_job_forward_explicit_mask(tmp_path) -> None:
+    """mask 是 job 的显式输入，不依赖 profile/cfg 的隐式读取。"""
+    from live3dgsavatar.data.masks import MaskSpec
+    from live3dgsavatar.pipeline.job import job_context
+
+    job = TrainJob(
+        subject="u1", dataset_dir=tmp_path, out_dir=tmp_path / "out",
+        structure={"tex_size": 8}, cfg=object(),
+        mask=MaskSpec(kind="full", dilate=8))
+    ctx = job_context(job)
+    assert ctx.mask == "full" and ctx.mask_dilate == 8
+
+    job = TrainJob(
+        subject="u1", dataset_dir=tmp_path, out_dir=tmp_path / "out",
+        structure={"tex_size": 8}, cfg=object(), mask="surface",
+        mask_dilate=4)
+    ctx = job_context(job)
+    assert ctx.mask == "surface" and ctx.mask_dilate == 4

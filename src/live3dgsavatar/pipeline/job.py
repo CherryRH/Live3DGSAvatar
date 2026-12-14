@@ -34,6 +34,8 @@ class TrainJob:
         cfg: `load_config()` 的结果（**已合并阶段模板**）
         start_ply: 热启动模型；`None` = 从 UV 绑定初始化
         repairs_dir: 修复图标签目录（`repair` 阶段）
+        mask: 显式 mask 口径（`MaskSpec` / dict / kind 字符串）；`None` = 走阶段配置
+        mask_dilate: 仅当 `mask` 只给字符串时使用的外扩像素
         device: 训练设备
     """
 
@@ -45,6 +47,8 @@ class TrainJob:
     cfg: object = None
     start_ply: Path | None = None
     repairs_dir: Path | None = None
+    mask: object = None
+    mask_dilate: int | None = None
     device: str = "cuda"
     name: str = "head"
     freeze_xyz: bool = False
@@ -88,6 +92,19 @@ def job_context(job: TrainJob):
     )
     for key, value in (job.flags or {}).items():
         setattr(ctx, key, value)
+    if job.mask is not None:
+        mask = job.mask
+        if hasattr(mask, "kind"):
+            ctx.mask = str(mask.kind)
+            ctx.mask_dilate = int(mask.dilate)
+        elif isinstance(mask, dict):
+            ctx.mask = str(mask.get("kind", "surface"))
+            if mask.get("dilate") is not None:
+                ctx.mask_dilate = int(mask["dilate"])
+        else:
+            ctx.mask = str(mask)
+        if job.mask_dilate is not None:
+            ctx.mask_dilate = int(job.mask_dilate)
     overrides = job.overrides
     if overrides is None:
         overrides = TrainOverrides()

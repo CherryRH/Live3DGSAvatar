@@ -17,7 +17,7 @@
 from live3dgsavatar.avatar import Avatar
 avatar = Avatar.load("avatars/user1/avatar")            # profile.selected
 avatar = Avatar.load("avatars/user1/avatar", stage="fit")
-avatar.mask_spec                                        # profile.mask
+avatar.mask_spec                                        # profile.masks[stage]
 ```
 
 `Avatar.load` 只读 `profile.yaml` + `models/model_<stage>.ply`，不读 `configs/`。

@@ -78,6 +78,6 @@
 - **判断**：GUI 用「前景 alpha」当 mask，包含了模型不负责的躯干/衣服；
   衣服误差面积大，把读数压到个位数。模型训练与评测的口径是
   「前景 ∩ FLAME 支撑面（外扩 16px）」。
-- **结论**：`_compare_target` 固定用 `profile.mask` 的 surface mask
+- **结论**：`_compare_target` 固定用当前阶段 `profile.masks[stage]` 的 surface mask
   （`surface_masks.npz` + dilate）∩ 前景，且**不再回退全图**；
   实测 7.13 → 31.09 dB，与 eval 一致。

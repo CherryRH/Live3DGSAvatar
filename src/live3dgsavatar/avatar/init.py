@@ -66,7 +66,8 @@ def run_init(bundle, *, dataset_dir: Path, cfg, structure: dict,
 
 def create_bundle(avatars_root, *, dataset: str, name: str,
                   subject: str | None = None, config=None,
-                  mask: str = "surface", mask_dilate: int = 16,
+                  fit_mask: str = "surface", fit_mask_dilate: int = 16,
+                  repair_mask: str = "surface", repair_mask_dilate: int = 16,
                   cfg=None, device: str = "cuda"):
     """建 avatar 包 + 写 profile 表单 + 生成 init 起点模型。
 
@@ -99,7 +100,10 @@ def create_bundle(avatars_root, *, dataset: str, name: str,
     if not structure:
         raise SystemExit(f"[error] {structure_path} 里没有 model.tex_size 等形状字段")
     init_params = dict(load_stage("fit").get("init") or {})
-    mask_spec = {"kind": mask, "dilate": int(mask_dilate)}
+    masks = {
+        "fit": {"kind": str(fit_mask), "dilate": int(fit_mask_dilate)},
+        "repair": {"kind": str(repair_mask), "dilate": int(repair_mask_dilate)},
+    }
     runtime = _runtime_doc(structure)
     fingerprint = artifact_fingerprint(dataset_dir)
 
@@ -109,7 +113,7 @@ def create_bundle(avatars_root, *, dataset: str, name: str,
                      "requested": name},
         "dataset": {"name": dataset, "fingerprint": fingerprint},
         "structure": structure,
-        "mask": mask_spec,
+        "masks": masks,
         "runtime": runtime,
         "models": [],
         "selected": "",

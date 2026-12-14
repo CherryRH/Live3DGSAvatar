@@ -33,10 +33,10 @@ avatars/<subject>/<name>-<N>/
 
 | 文件 | 作用 | 生产者 | 消费者 | 可删 |
 |---|---|---|---|---|
-| `profile.yaml` | 唯一契约：**structure / mask / runtime** + models / selected / 数据集指纹 / 阶段参数 / 溯源（不含评测摘要） | init/train/copy/import | 全部命令、GUI | 否 |
+| `profile.yaml` | 唯一契约：**structure / masks / runtime** + models / selected / 数据集指纹 / 阶段参数 / 溯源（不含评测摘要） | init/train/copy/import | 全部命令、GUI | 否 |
 | `models/model_<stage>.ply` | 高斯参数（**只读**；PLY 自描述结构） | 该阶段训练 | `Avatar.load` | 否 |
 | `profile.structure` | 形状（tex/D/K/MLP/SH），init 时定死 | `init` | 训练、`Avatar.load` | 否 |
-| `profile.mask` | 该 avatar 所有模型的评测口径 | `init --mask` | `avatar eval` | 否 |
+| `profile.masks.fit/repair` | 每个训练阶段独立的 mask 口径（当前都是 surface） | `init --fit-mask/--repair-mask` | 训练 job、`avatar eval` | 否 |
 | `profile.runtime` | 驱动维度/切片、默认背景 | `init`/`import` | GUI、实时驱动 | 否 |
 | `stages/01-init/` | UV 绑定初始化（**不可渲染**，只是 fit 的起点） | `avatar init` | `fit` | 否（重训才用） |
 | `stages/<NN>-fit/` | 训练过程：checkpoints、`history.json`、日志 | `fit` | 人、复现 | 是（`gc --keep-checkpoints`） |
@@ -49,8 +49,8 @@ avatars/<subject>/<name>-<N>/
 
 ```bash
 # 建包 + init（UV 绑定；结构在这里确定）
-./avatar.sh init --dataset user1 --name avatar            # 形状取 stages/init.yaml；mask 默认 surface/16
-./avatar.sh init --dataset user1 --name avatar-full --mask full
+./avatar.sh init --dataset user1 --name avatar            # 形状取 stages/init.yaml；fit/repair mask 默认 surface/16
+./avatar.sh init --dataset user1 --name avatar-full --fit-mask full --repair-mask full
 
 # fit：训练稳定头层，产物进 models/model_fit.ply（训练完只读）
 # 不给 --config 就用 configs/stages/fit.yaml 的默认值
@@ -94,7 +94,9 @@ avatars/<subject>/<name>-<N>/
   （`configs/stages/fit.yaml` 的 `init:`），init 阶段按它生成起点模型。
 - 参数模板按阶段：`configs/stages/{init,fit,repair}.yaml` 是该阶段的**完整默认**
   （完整默认，不再叠加旧全局配置）；`--config` 只传**实例覆盖**，
-  例如 `configs/instances/rgb.yaml`（full mask、关 spill/alpha/几何）。
+  例如 `configs/instances/rgb.yaml`（关 spill/alpha/几何）。mask 以
+  `profile.masks[stage]` 为准（init 时用 `--fit-mask/--repair-mask` 定），
+  实例里的 mask 不再覆盖阶段契约。
   P2 会把实例换成表单 schema 生成，命令不变。
 - `fit` / `repair` 复用现有训练器（`pipeline/train_head.run`），但产物落在 bundle：
   checkpoints/history 进 `stages/<NN>-<stage>/`，可渲染模型进 `models/<stage>/`（只读）。
@@ -103,7 +105,7 @@ avatars/<subject>/<name>-<N>/
 - `repair` 的修复图落在 `<avatar>/data/repairs/`（`manifest.json` + `repairs/`），
   **不再写 `datasets/<对象>/repair/`**；失效判定复用 `data/repair_cache`，由
   `make_repairs --ensure` 决定是否重建。
-- 评测的 mask 口径取模型自己的 `mask.json`（训练时记录），
+- 评测的 mask 口径取 `profile.masks[<stage>]`（训练时显式传给 job），
   报告同时给 `psnr_masked` 与 `psnr_full`；`--stage` 可评任一阶段。
 - **一个阶段只训一次**：步数由早停决定，训练产物立即只读。改参数就是重新训练，
   没有"步数续训"——那会让"这个 avatar 到底是哪次训练的"变得含糊。
@@ -128,7 +130,7 @@ avatars/<subject>/<name>-<N>/
 | I10 | 每个阶段模型可独立评测 | `eval/<stage>/` 按阶段分目录 |
 | I14 | 阶段依赖同 avatar 的上一阶段 | `check_stage_ready`：fit→init、repair→fit |
 | I15 | 修复图只存 avatar 内一份 | `data/repairs/`；数据集目录不再写入 |
-| I16 | 形状/口径/驱动只在 profile 里 | `Avatar.load` 只读 `profile.structure/mask/runtime` + `model_<stage>.ply` |
+| I16 | 形状/口径/驱动只在 profile 里 | `Avatar.load` 只读 `profile.structure/masks[stage]/runtime` + `model_<stage>.ply` |
 | I11 | 一阶段一模型；训练完只读 | profile 校验 + 目录 `chmod 444` |
 | I12 | 一阶段只训一次；改参数必须显式重训 | `train` 拒绝已有阶段；`--force` 或 `copy --reset-from` 才继续 |
 | I13 | profile 只存参数，不存评测 | `validate()` 拒绝 `eval` 键 |
@@ -182,12 +184,12 @@ commands/avatar.py::_do_train
   1. 读实例覆盖 yaml（可选；默认用 configs/stages/<stage>.yaml）
   2. cfg = load_config()；apply_stage(cfg, stage, instance)  # 阶段模板 + 实例
   3. 依赖检查 check_stage_ready（fit→init、repair→fit、repair 需要修复图）
-  4. 构造 TrainJob（结构/起点/修复图/输出目录/TrainOverrides）
+  4. 构造 TrainJob（结构/起点/修复图/输出目录/mask/TrainOverrides）
   5. pipeline/job.py::run_job(job)
        ├─ job_args(job)：解析器默认值 + job 字段 + 覆盖（**不解析 argv**）
        └─ train_head.run_settings(settings, args, cfg)：与旧入口同一份编排本体
           （旧入口另走 run() → _prepare_settings() 的配方/门禁）
-  6. 搬运：.staging/.../model.ply|config.yaml|mask.json → models/<stage>/
+  6. 搬运：.staging/.../model.ply|config.yaml → models/<stage>/
             report.json → stages/<NN>-<stage>/history.json
   7. 写 profile.models / profile.stages（resolved 参数）+ 校验和 + 模型只读
 ```
@@ -213,15 +215,14 @@ commands/avatar.py::_do_train
 
 ```text
 commands/avatar.py::_do_eval
-  1. 取 models/<stage>/ 的 ply 与 mask.json
+  1. 取 models/<stage>/ 下的 ply，以及 profile.masks[<stage>]（或 --mask 显式覆盖）
   2. 合成 argv：--subject/--work-name/--ply/--output-dir/--mask/--mask-dilate …
   3. commands.render_test.main(argv)     # ★ in-process 复用旧评测入口
   4. 结果写 <bundle>/eval/<stage>/<run>/，再重写校验和（profile 不变）
 ```
 
-旧 `render_test.py` 会从 `models/<对象>/<版本>/mask.json` 找 mask；bundle 不在那个
-路径下，所以 `avatar eval` **显式传** `--mask/--mask-dilate`（值来自模型的 `mask.json`）。
-指标、showcase、`by_yaw` 分桶全部沿用 `evaluation/render_report.py`。
+bundle 不再有每模型 `mask.json`：`avatar eval` 显式把阶段 mask 传给
+`render_test.py`，指标、showcase、`by_yaw` 分桶全部沿用 `evaluation/render_report.py`。
 
 ### 7.3 `avatar repair` 为什么是子进程
 

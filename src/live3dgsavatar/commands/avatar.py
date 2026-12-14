@@ -64,9 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--subject", default=None, help="缺省与 dataset 同名")
     ini.add_argument("--config", type=Path, default=None,
                      help="结构 YAML（缺省用 stages/init.yaml 指向的模板）")
-    ini.add_argument("--mask", choices=("surface", "full"), default="surface",
-                     help="该 avatar 的评测 mask 口径（写进 profile，之后只读）")
-    ini.add_argument("--mask-dilate", type=int, default=16)
+    ini.add_argument("--fit-mask", choices=("surface", "full"), default="surface",
+                     help="fit 阶段的 mask 口径（写进 profile.masks.fit）")
+    ini.add_argument("--fit-mask-dilate", type=int, default=16)
+    ini.add_argument("--repair-mask", choices=("surface", "full"), default="surface",
+                     help="repair 阶段的 mask 口径（写进 profile.masks.repair）")
+    ini.add_argument("--repair-mask-dilate", type=int, default=16)
     ini.add_argument("--device", default="cuda")
     ini.add_argument("--avatars", type=Path, default=None)
 
@@ -110,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--frame-mode", default=None,
                     help="取帧方式（缺省用 render_test 的默认：stratified）")
     ev.add_argument("--frames", type=int, default=None)
+    ev.add_argument("--mask", choices=("surface", "full"), default=None,
+                    help="显式覆盖评测 mask（缺省用 profile.masks[该阶段]）")
+    ev.add_argument("--mask-dilate", type=int, default=None)
     ev.add_argument("--no-lpips", action="store_true")
     ev.add_argument("--lpips-frames", type=int, default=None)
     return parser
@@ -164,10 +170,15 @@ def _do_init(args, cfg) -> int:
 
     bundle, structure_path = create_bundle(
         _avatars_root(args, cfg), dataset=args.dataset, name=args.name,
-        subject=args.subject, config=args.config, mask=args.mask,
-        mask_dilate=args.mask_dilate, cfg=cfg, device=args.device)
-    mask = dict(bundle.profile.mask)
-    print(f"[init] {bundle.root}（{structure_path.name}，mask {mask['kind']}/{mask['dilate']}）")
+        subject=args.subject, config=args.config,
+        fit_mask=args.fit_mask, fit_mask_dilate=args.fit_mask_dilate,
+        repair_mask=args.repair_mask, repair_mask_dilate=args.repair_mask_dilate,
+        cfg=cfg, device=args.device)
+    fit_mask = bundle.profile.mask_for("fit")
+    repair_mask = bundle.profile.mask_for("repair")
+    print(f"[init] {bundle.root}（{structure_path.name}，"
+          f"fit {fit_mask['kind']}/{fit_mask['dilate']}，"
+          f"repair {repair_mask['kind']}/{repair_mask['dilate']}）")
     return 0
 
 
@@ -370,7 +381,8 @@ def _do_eval(args, cfg) -> int:
     result = evaluate_bundle(
         bundle, stage=args.stage, frame_mode=args.frame_mode,
         frames=args.frames, no_lpips=args.no_lpips,
-        lpips_frames=args.lpips_frames)
+        lpips_frames=args.lpips_frames, mask=args.mask,
+        mask_dilate=args.mask_dilate)
     return int(result.get("exit", 0))
 
 

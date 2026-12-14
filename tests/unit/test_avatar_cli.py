@@ -115,17 +115,36 @@ def test_train_rejects_bad_eval_frames(tmp_path) -> None:
             cli._do_train(args, _cfg(tmp_path))
 
 
-def test_profile_mask_overrides_stage_mask(tmp_path) -> None:
-    """`init --mask full` 必须传给训练；阶段模板只作兜底。"""
-    from types import SimpleNamespace
-    from live3dgsavatar.avatar.train import _apply_profile_mask
-    from live3dgsavatar.config import load_config
 
-    cfg = load_config()
-    cfg.set("train.pipeline.mask", {"kind": "surface", "dilate": 16,
-                                    "outside_alpha": 0.1})
+
+def test_init_has_per_stage_mask_flags() -> None:
+    args = cli.build_parser().parse_args([
+        "init", "--dataset", "u1", "--name", "a",
+        "--fit-mask", "full", "--fit-mask-dilate", "8",
+        "--repair-mask", "surface", "--repair-mask-dilate", "12"])
+    assert (args.fit_mask, args.fit_mask_dilate) == ("full", 8)
+    assert (args.repair_mask, args.repair_mask_dilate) == ("surface", 12)
+
+
+def test_eval_has_explicit_mask_flags() -> None:
+    args = cli.build_parser().parse_args(
+        ["eval", "av", "--mask", "full", "--mask-dilate", "4"])
+    assert (args.mask, args.mask_dilate) == ("full", 4)
+
+
+def test_stage_mask_comes_from_profile() -> None:
+    from live3dgsavatar.avatar.train import stage_mask
+    from live3dgsavatar.data.masks import MaskSpec
+
     bundle = SimpleNamespace(profile=SimpleNamespace(
-        payload={"mask": {"kind": "full", "dilate": 16}}))
-    _apply_profile_mask(bundle, cfg)
-    assert cfg.get("train.pipeline.mask") == {
-        "kind": "full", "dilate": 16, "outside_alpha": 0.1}
+        mask_for=lambda stage: {"fit": {"kind": "full", "dilate": 8},
+                                "repair": {"kind": "surface", "dilate": 4}}[stage]))
+    assert stage_mask(bundle, "fit") == MaskSpec(kind="full", dilate=8)
+    assert stage_mask(bundle, "repair") == MaskSpec(kind="surface", dilate=4)
+
+
+def test_stage_mask_absent_uses_stage_template() -> None:
+    from live3dgsavatar.avatar.train import stage_mask
+
+    bundle = SimpleNamespace(profile=SimpleNamespace(mask_for=lambda stage: {}))
+    assert stage_mask(bundle, "fit") is None

@@ -18,7 +18,7 @@
   用于发现**方向性不对称**（例如修复图一侧缺失时）。
 
 在 avatar 包里评测用 `./avatar.sh eval <dir> [--stage fit|repair]`：产物写
-`eval/<stage>/<run>/`，mask 口径取 `profile.yaml::mask`（不再有每模型 `mask.json`）。
+`eval/<stage>/<run>/`，mask 口径取 `profile.yaml::masks[<stage>]`（不再有每模型 `mask.json`）。
 
 **训练用全量帧**（`split.mode: all`），不再留 30% 做留出集；
 因此评测衡量的是"重建质量"，不是"对未见帧的泛化"。评测按角度做全面覆盖：
@@ -34,7 +34,7 @@
 正脸帧主导，判断"大角度是否变好"必须看这一栏。表情分层的评测集尚未实现。
 它用 `evaluation/protocol.py` 的官方指标出报告、对比视频和两张 showcase，
 并读取模型目录的 `mask.json`（avatar 包没有这个文件：口径在
-`profile.yaml::mask`，`avatar eval` 会显式传 `--mask/--mask-dilate`）。旧 `eval_work.py` 的快速指标能力已合并到
+`profile.yaml::masks[<stage>]`，`avatar eval` 会显式传 `--mask/--mask-dilate`）。旧 `eval_work.py` 的快速指标能力已合并到
 `render_test.py`（`--lpips-frames`、`--ply`、`--frame-mode heldout`），不再保留
 单独入口。
 

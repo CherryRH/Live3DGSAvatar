@@ -227,7 +227,7 @@ class Session:
         self._target_lock = threading.Lock()
         #: PSNR 缓存 `(key, value, at)` —— 同一帧短期内不重算
         self._psnr_cache = None
-        #: 该 avatar 的 mask 口径（来自 `profile.mask`）与 head-surface mask 读取器
+        #: 当前阶段 mask 口径（来自 `profile.masks`）与 head-surface mask 读取器
         self._profile_mask: dict = {}
         self._masker = None
         self._mask_lock = threading.Lock()
@@ -378,8 +378,8 @@ class Session:
         self._mesh_cache.clear()
         self._target_cache = None
         self._psnr_cache = None
-        # mask 口径来自 avatar 的 profile；换模型时重建读取器
-        self._profile_mask = dict(ref.mask or {})
+        # mask 口径来自当前阶段的 profile.masks；换模型时重建读取器
+        self._profile_mask = dict(ref.mask_spec or {})
         with self._mask_lock:
             self._masker = None
         with self._target_lock:
@@ -960,7 +960,7 @@ class Session:
         return torch.from_numpy(target), psnr
 
     def _surface_mask(self, index: int, w: int, h: int):
-        """当前帧的头表面 mask（`profile.mask` 口径）；不可用时 ``None``。"""
+        """当前帧的头表面 mask（当前阶段 `profile.masks` 口径）；不可用时 ``None``。"""
         import numpy as np
         from PIL import Image
 

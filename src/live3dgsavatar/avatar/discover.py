@@ -52,7 +52,12 @@ class AvatarRef:
 
     @property
     def mask(self) -> dict:
-        return dict(self.profile.get("mask") or {})
+        """所选阶段的 mask；旧包回退到全局 mask。"""
+        masks = self.profile.get("masks") or {}
+        spec = masks.get(self.selected)
+        if not spec:
+            spec = self.profile.get("mask")
+        return dict(spec or {})
 
     def entry(self, stage: str | None = None) -> dict:
         target = stage or self.selected

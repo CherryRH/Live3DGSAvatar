@@ -65,8 +65,10 @@ class Avatar:
 
     @property
     def mask_spec(self) -> dict:
-        """评测默认 mask 口径（avatar 级，init 时定死）。"""
-        return dict(self.profile.get("mask") or {"kind": "surface", "dilate": 16})
+        """该模型所属阶段的 mask 口径。"""
+        spec = (self.bundle.profile.mask_for(self.stage)
+                if self.bundle.profile is not None else {})
+        return dict(spec or {"kind": "surface", "dilate": 16})
 
     def render(self, weight: torch.Tensor, mesh: Mesh,
                camera: Camera, *, background: float = 0.0,

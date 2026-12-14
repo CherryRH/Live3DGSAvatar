@@ -147,6 +147,52 @@ def test_profile_validates_models_and_stages() -> None:
         selected="hotfix-1"))
 
 
+def test_profile_stage_masks_are_independent() -> None:
+    payload = _payload()
+    payload.pop("mask")
+    payload["masks"] = {
+        "fit": {"kind": "surface", "dilate": 4},
+        "repair": {"kind": "full", "dilate": 8},
+    }
+    profile = Profile.from_dict(payload)
+    assert profile.mask_for("fit") == {"kind": "surface", "dilate": 4}
+    assert profile.mask_for("repair") == {"kind": "full", "dilate": 8}
+    assert profile.mask == {}, "新包不再写全局 mask"
+
+
+def test_profile_stage_masks_fall_back_to_legacy_global() -> None:
+    profile = Profile.from_dict(_payload())
+    assert profile.mask_for("fit") == {"kind": "surface", "dilate": 16}
+    assert profile.mask_for("repair") == {"kind": "surface", "dilate": 16}
+
+
+def test_profile_legacy_global_wins_over_stale_resolved() -> None:
+    """旧包的全局 mask 是契约；不能被历史训练记录的 surface 反向覆盖。"""
+    payload = _payload()
+    payload["stages"] = [{"name": "fit", "resolved": {
+        "mask": {"kind": "surface", "dilate": 16}}}]
+    payload["mask"] = {"kind": "full", "dilate": 8}
+    profile = Profile.from_dict(payload)
+    assert profile.mask_for("fit") == {"kind": "full", "dilate": 8}
+
+
+def test_profile_requires_both_stage_masks() -> None:
+    payload = _payload()
+    payload.pop("mask")
+    payload["masks"] = {"fit": {"kind": "surface", "dilate": 8}}
+    with pytest.raises(ValueError, match="必须同时给出 fit/repair"):
+        Profile.from_dict(payload)
+
+
+def test_profile_rejects_bad_stage_mask() -> None:
+    payload = _payload()
+    payload.pop("mask")
+    payload["masks"] = {"fit": {"kind": "full", "dilate": 8},
+                        "torso": {"kind": "surface", "dilate": 8}}
+    with pytest.raises(ValueError, match="只允许 fit/repair"):
+        Profile.from_dict(payload)
+
+
 def test_profile_rejects_eval_summaries() -> None:
     """profile 只存参数：评测摘要留在 `eval/<stage>/<run>/`。"""
     with pytest.raises(ValueError, match="评测"):
