@@ -17,6 +17,9 @@ freeze_xyz: false
 freeze_rotation: false
 scale_cap_mm: 0.0
 scale_cap_normal_mm: 0.0
+# 局部偏移硬边界（毫米；0=不限制）；法向/切向分开。
+offset_cap_normal_mm: 0.0
+offset_cap_tangent_mm: 0.0
 merge_tex: null
 ssim_weight: 0.1
 lpips_weight: 0.0
@@ -32,6 +35,8 @@ geometry:
   color_sigma: 0.0
   start: 0
   offset_smooth: 0.0001
+  offset_smooth_normal: 0.0
+  offset_smooth_tangent: 0.0
   uv_diffuse: 1.0
   uv_diffuse_every: 500
   uv_diffuse_steps: 32

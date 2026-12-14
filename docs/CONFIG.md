@@ -35,6 +35,8 @@
 | `mask` | 阶段损失 mask（`kind=surface/head/full`；fit/repair 各一份，默认 `head`/`dilate=0`；`init` 时可用 `--fit-mask/--repair-mask` 写入 profile.masks） |
 | `freeze_xyz` / `freeze_rotation` | 冻结 `xyz/xyz_b`、`rotation/rotation_b`（几何消融；默认 false） |
 | `scale_cap_mm` / `scale_cap_normal_mm` | 高斯尺度硬上限（切向/法向毫米，0=不限；每步投影） |
+| `offset_cap_normal_mm` / `offset_cap_tangent_mm` | 局部偏移硬边界（法向/切向毫米，0=不限；每步投影 `xyz` 与 `xyz_b`） |
+| `geometry.offset_smooth_normal` / `geometry.offset_smooth_tangent` | 只平滑偏移的法向/切向分量的权重（0/未设为关闭） |
 | `split` | 训练/监控划分（默认 `all`） |
 | `novel_view` | 新视角 spill/hole 监督 |
 | `geometry` | 近表面 offset / UV 颜色扩散 |

@@ -661,11 +661,18 @@ def run_settings(settings, ctx, cfg) -> int:
     scale_cap = None
     cap_t = float(settings.scale_cap_mm or 0.0)
     cap_n = float(settings.scale_cap_normal_mm or 0.0)
-    from live3dgsavatar.training.param_mask import ScaleCap, chain
+    from live3dgsavatar.training.param_mask import OffsetBound, ScaleCap, chain
 
     if cap_t > 0 or cap_n > 0:
         scale_cap = ScaleCap(cap_t / 1000.0, cap_n / 1000.0, avatar=avatar)
         print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm（每步投影）")
+    cap_on = float(settings.offset_cap_normal_mm or 0.0)
+    cap_ot = float(settings.offset_cap_tangent_mm or 0.0)
+    if cap_on > 0 or cap_ot > 0:
+        offset_guard = OffsetBound(cap_on / 1000.0, cap_ot / 1000.0,
+                                   basis=True, avatar=avatar)
+        print(f"  偏移边界: 法向 {cap_on:g} mm / 切向 {cap_ot:g} mm"
+              f"（每步投影，含基）")
     post_step = chain(offset_guard, scale_cap, densify_hook)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造

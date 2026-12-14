@@ -8,7 +8,8 @@
 - `color_sigma`：邻域颜色差越大，平滑权重越低，保护发际线/五官边界；
 - `color_smooth` / `unseen_color`：旧的后脑颜色平滑/均值先验，保留作对照；
 - `uv_diffuse`：显式把已观测边界的颜色沿 UV 图扩散到未观测 texel；
-- `offset_smooth` / `normal_smooth` / `scale_smooth`：近表面软平滑；
+- `offset_smooth` / `offset_smooth_normal` / `offset_smooth_tangent`：
+  近表面软平滑；后两者分别只平滑世界偏移的法向/切向分量；
 - `basis_offset_smooth` / `basis_rotation_smooth`：pose 残差高频约束；
 - `normal_align` / `scale_soft` / `basis_l2`：保留的软几何项，base 不用。
 """
@@ -24,7 +25,19 @@ import torch.nn.functional as F
 from ..core.avatar import SH_C0, sh0_to_rgb
 from ..core.types import Mesh
 
-__all__ = ["GeometrySpec", "GeometryRegularizer"]
+__all__ = ["GeometrySpec", "GeometryRegularizer", "split_offset"]
+
+
+def split_offset(offset: torch.Tensor,
+                 normals: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """把世界空间偏移拆成面法向/切向分量。
+
+    Args:
+        offset: `[B, N, 3]`，高斯相对绑定面锚点的世界空间偏移。
+        normals: `[B, N, 3]`，每个高斯绑定面的单位法线。
+    """
+    normal = (offset * normals).sum(dim=-1, keepdim=True) * normals
+    return normal, offset - normal
 
 
 def face_normals(mesh: Mesh) -> torch.Tensor:
@@ -70,6 +83,8 @@ class GeometrySpec:
     # 可见性统计帧数；24 会误判部分可见 texel。
     visibility_frames: int = 96
     offset_smooth: float = 0.0
+    offset_smooth_normal: float = 0.0
+    offset_smooth_tangent: float = 0.0
     normal_smooth: float = 0.0
     scale_smooth: float = 0.0
     basis_offset_smooth: float = 0.0
@@ -84,7 +99,8 @@ class GeometrySpec:
     def active(self) -> bool:
         return bool(self.enabled) and any(v > 0 for v in (
             self.color_smooth, self.unseen_color, self.uv_diffuse,
-            self.offset_smooth, self.normal_smooth, self.scale_smooth,
+            self.offset_smooth, self.offset_smooth_normal,
+            self.offset_smooth_tangent, self.normal_smooth, self.scale_smooth,
             self.basis_offset_smooth, self.basis_rotation_smooth,
             self.normal_align, self.scale_soft, self.basis_l2))
 
@@ -99,6 +115,7 @@ class GeometrySpec:
             parts.append(f"uv_residual={int(self.uv_diffuse_residual)}")
             parts.append(f"vis={self.visibility_frames}")
         for name in ("color_smooth", "unseen_color", "offset_smooth",
+                     "offset_smooth_normal", "offset_smooth_tangent",
                      "normal_smooth", "scale_smooth", "basis_offset_smooth",
                      "basis_rotation_smooth", "normal_align", "scale_soft",
                      "basis_l2"):
@@ -125,6 +142,8 @@ class GeometrySpec:
             uv_diffuse_residual=bool(block.get("uv_diffuse_residual", True)),
             visibility_frames=int(block.get("visibility_frames", 96)),
             offset_smooth=float(block.get("offset_smooth", 0.0)),
+            offset_smooth_normal=float(block.get("offset_smooth_normal", 0.0)),
+            offset_smooth_tangent=float(block.get("offset_smooth_tangent", 0.0)),
             normal_smooth=float(block.get("normal_smooth", 0.0)),
             scale_smooth=float(block.get("scale_smooth", 0.0)),
             basis_offset_smooth=float(block.get("basis_offset_smooth", 0.0)),
@@ -140,6 +159,7 @@ class GeometrySpec:
         explicit = "enabled" in block
         if not explicit and any(values[n] > 0 for n in (
                 "color_smooth", "unseen_color", "uv_diffuse", "offset_smooth",
+                "offset_smooth_normal", "offset_smooth_tangent",
                 "normal_smooth", "scale_smooth", "basis_offset_smooth",
                 "basis_rotation_smooth", "normal_align", "scale_soft",
                 "basis_l2")):
@@ -392,6 +412,15 @@ class GeometryRegularizer:
         if self.spec.offset_smooth > 0:
             d = (offset[:, i] - offset[:, j]) * 1000.0        # mm
             parts["offset_smooth"] = _pair_mean(d.pow(2).sum(-1))
+        if (self.spec.offset_smooth_normal > 0
+                or self.spec.offset_smooth_tangent > 0):
+            nvec, tvec = split_offset(offset, fn)
+            if self.spec.offset_smooth_normal > 0:
+                d = (nvec[:, i] - nvec[:, j]) * 1000.0
+                parts["offset_smooth_normal"] = _pair_mean(d.pow(2).sum(-1))
+            if self.spec.offset_smooth_tangent > 0:
+                d = (tvec[:, i] - tvec[:, j]) * 1000.0
+                parts["offset_smooth_tangent"] = _pair_mean(d.pow(2).sum(-1))
         if self.spec.normal_smooth > 0:
             dots = (axis[:, i] * axis[:, j]).sum(-1).abs().clamp(max=1.0)
             parts["normal_smooth"] = _pair_mean(1.0 - dots)

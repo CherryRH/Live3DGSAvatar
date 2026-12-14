@@ -165,3 +165,61 @@ def test_offset_cap_disabled_is_noop() -> None:
         avatar.xyz.data.copy_(torch.tensor([[0.03, 0.0, 0.0]] * 3))
     OffsetCap(0.0)(avatar)
     assert float(avatar.xyz.data.norm(dim=-1)[0]) == pytest.approx(0.03)
+
+
+def test_offset_bound_clamps_normal_and_tangent() -> None:
+    from live3dgsavatar.training.param_mask import OffsetBound
+
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.copy_(torch.tensor([
+            [0.0, 0.0, 0.005],          # 法向超 2mm
+            [0.01, 0.0, 0.0],           # 切向超 3mm
+            [0.002, 0.001, 0.001],      # 不超
+        ]))
+    bound = OffsetBound(0.002, 0.003)
+    bound(avatar)
+    xyz = avatar.xyz.data
+    assert float(xyz[0, 2]) == pytest.approx(0.002)
+    assert float(xyz[1, :2].norm()) == pytest.approx(0.003)
+    assert torch.allclose(xyz[2], torch.tensor([0.002, 0.001, 0.001]))
+    assert bound.clipped >= 2
+
+
+def test_offset_bound_can_be_limited_to_some_rows_and_basis() -> None:
+    from live3dgsavatar.training.param_mask import OffsetBound
+
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.fill_(0.01)
+        avatar.xyz_b.data.fill_(0.01)
+    bound = OffsetBound(0.002, 0.003,
+                        mask=torch.tensor([True, False, False]))
+    bound(avatar)
+    assert float(avatar.xyz.data[0, 2]) == pytest.approx(0.002)
+    assert float(avatar.xyz.data[1, 2]) == pytest.approx(0.01)
+    assert float(avatar.xyz_b.data[:, 0, 2].abs().max()) == pytest.approx(0.002)
+    assert float(avatar.xyz_b.data[:, 1, 2].abs().max()) == pytest.approx(0.01)
+
+
+def test_offset_bound_disabled_is_noop() -> None:
+    from live3dgsavatar.training.param_mask import OffsetBound
+
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.fill_(0.03)
+    bound = OffsetBound(0.0, 0.0)
+    bound(avatar)
+    assert float(avatar.xyz.data.abs().max()) == pytest.approx(0.03)
+
+
+def test_offset_bound_works_inside_post_step_chain() -> None:
+    from live3dgsavatar.training.param_mask import OffsetBound, chain
+
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.xyz.data.fill_(0.01)
+    bound = OffsetBound(0.002, 0.003, avatar=avatar)
+    step = chain(bound)
+    step()
+    assert float(avatar.xyz.data[:, 2].abs().max()) == pytest.approx(0.002)

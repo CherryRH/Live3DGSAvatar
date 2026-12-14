@@ -116,3 +116,22 @@ def test_uv_diffusion_respects_row_scope():
     before = avatar.color.detach().clone()
     assert reg.maybe_diffuse(avatar, 1000) == 0
     assert torch.allclose(avatar.color.detach(), before)
+
+
+def test_offset_smooth_normal_and_tangent_split_are_independent() -> None:
+    from live3dgsavatar.training.geometry_reg import split_offset
+
+    offset = torch.tensor([[[1.0, 2.0, 3.0]]])
+    normals = torch.tensor([[[0.0, 0.0, 1.0]]])
+    normal, tangent = split_offset(offset, normals)
+    assert torch.allclose(normal, torch.tensor([[[0.0, 0.0, 3.0]]]))
+    assert torch.allclose(tangent, torch.tensor([[[1.0, 2.0, 0.0]]]))
+
+
+def test_offset_smooth_normal_tangent_spec_fields() -> None:
+    spec = GeometrySpec(enabled=True, offset_smooth_normal=0.001)
+    assert spec.active
+    assert "offset_smooth_normal=0.001" in spec.describe()
+    spec2 = GeometrySpec(enabled=True, offset_smooth_tangent=0.002)
+    assert spec2.active
+    assert "offset_smooth_tangent=0.002" in spec2.describe()

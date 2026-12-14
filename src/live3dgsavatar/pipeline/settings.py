@@ -179,6 +179,9 @@ class TrainSettings:
     #: 尺度硬上限（切向 / 法向，毫米）；0 = 不限制。
     scale_cap_mm: float
     scale_cap_normal_mm: float
+    #: 局部偏移硬边界（法向 / 切向，毫米）；0 = 不限制。
+    offset_cap_normal_mm: float
+    offset_cap_tangent_mm: float
 
     #: xyz 学习率覆盖；`None` = 沿用 `ParameterPlan` 的默认计划。
     xyz_lr: float | None = None
@@ -304,6 +307,8 @@ _RECIPE_TO_CFG = {
     "freeze_rotation": "train.pipeline.freeze_rotation",
     "scale_cap_mm": "train.pipeline.scale_cap_mm",
     "scale_cap_normal_mm": "train.pipeline.scale_cap_normal_mm",
+    "offset_cap_normal_mm": "train.pipeline.offset_cap_normal_mm",
+    "offset_cap_tangent_mm": "train.pipeline.offset_cap_tangent_mm",
     "eval_frames": "train.pipeline.eval_frames",
     "patience": "train.pipeline.patience",
     "min_delta": "train.pipeline.min_delta",
@@ -324,6 +329,7 @@ _REQUIRED = (
     "ssim_weight", "lpips_weight", "lpips_from", "alpha_weight",
     "novel_view", "geometry", "repair_schedule", "xyz_lr", "merge_tex",
     "freeze_xyz", "freeze_rotation", "scale_cap_mm", "scale_cap_normal_mm",
+    "offset_cap_normal_mm", "offset_cap_tangent_mm",
 )
 _CFG_PATH = {key: path for key, path in _RECIPE_TO_CFG.items() if key in _REQUIRED}
 _MISSING = object()
@@ -371,7 +377,8 @@ _BLOCK_KEYS = {
         "enabled", "neighbors", "skin_offset_mm", "color_sigma", "color_smooth",
         "unseen_color", "uv_diffuse", "uv_diffuse_every", "uv_diffuse_steps",
         "uv_diffuse_start", "uv_diffuse_residual", "visibility_frames",
-        "offset_smooth", "normal_smooth", "scale_smooth",
+        "offset_smooth", "offset_smooth_normal", "offset_smooth_tangent",
+        "normal_smooth", "scale_smooth",
         "basis_offset_smooth", "basis_rotation_smooth", "normal_align",
         "scale_soft", "scale_soft_mm", "basis_l2", "start"},
 }
@@ -655,6 +662,12 @@ def build_settings(args, cfg) -> TrainSettings:
                                "train.pipeline.scale_cap_mm", 0.0, float))
     scale_cap_normal_mm = float(_pick(args, "scale_cap_normal_mm", cfg,
                                       "train.pipeline.scale_cap_normal_mm", 0.0, float))
+    offset_cap_normal_mm = float(_pick(
+        args, "offset_cap_normal_mm", cfg,
+        "train.pipeline.offset_cap_normal_mm", 0.0, float))
+    offset_cap_tangent_mm = float(_pick(
+        args, "offset_cap_tangent_mm", cfg,
+        "train.pipeline.offset_cap_tangent_mm", 0.0, float))
 
     return TrainSettings(
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
@@ -676,6 +689,8 @@ def build_settings(args, cfg) -> TrainSettings:
         repair_final_weight=repair_final_weight,
         freeze_xyz=freeze_xyz, freeze_rotation=freeze_rotation,
         scale_cap_mm=scale_cap_mm, scale_cap_normal_mm=scale_cap_normal_mm,
+        offset_cap_normal_mm=offset_cap_normal_mm,
+        offset_cap_tangent_mm=offset_cap_tangent_mm,
         repair_per_batch=repair_per_batch,
         repair_alpha_weight=repair_alpha_weight,
         xyz_lr=_resolve_xyz_lr(args, cfg),

@@ -260,9 +260,12 @@ class OffsetCap:
     def enabled(self) -> bool:
         return self.cap > 0
 
-    def __call__(self, avatar) -> None:
+    def __call__(self, avatar=None) -> None:
         if not self.enabled:
             return
+        avatar = self.avatar if avatar is None else avatar
+        if avatar is None:
+            raise TypeError("OffsetBound 需要 avatar（构造时给，或调用时传）")
         with torch.no_grad():
             n = avatar.xyz.data.norm(dim=-1, keepdim=True)
             f = (self.cap / n.clamp_min(1e-8)).clamp(max=1.0)
@@ -273,3 +276,78 @@ class OffsetCap:
             else:
                 self.clipped = int((f < 1.0).sum())
             avatar.xyz.data.mul_(f)
+
+
+class OffsetBound:
+    """按局部切空间的法向/切向给偏移硬边界（每步投影一次）。
+
+    局部偏移 `xyz` 的 `(x, y)` 是面内切向、`z` 是面法向（见
+    `core/avatar` 的盘状初始化约定），所以这里不需要读 mesh 就能
+    区分法向和切向。`xyz_b` 若存在也按同一规则约束（逐基）。
+
+    Args:
+        normal: 法向绝对值上限（米）；`<= 0` 表示不限制。
+        tangent: 切向平面内的半径上限（米）；`<= 0` 表示不限制。
+        mask: 可选 `[N]` 布尔，只约束这批行。
+        basis: 是否同时约束 `xyz_b`（默认是）。
+
+    注意：这是参数空间的硬投影；最终渲染偏移还包含基混合，因此它约束的是
+    `xyz` / 每个 `xyz_b` 向量本身，不是某一帧混合后的总偏移。
+    """
+
+    def __init__(self, normal: float, tangent: float, *,
+                 mask: torch.Tensor | None = None, basis: bool = True,
+                 avatar: object | None = None) -> None:
+        self.normal = float(normal)
+        self.tangent = float(tangent)
+        self.mask = mask
+        self.basis = bool(basis)
+        self.avatar = avatar
+        self.clipped = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.normal > 0 or self.tangent > 0
+
+    def _clip(self, value: torch.Tensor) -> torch.Tensor:
+        clipped = torch.zeros(value.shape[:-1], dtype=torch.bool,
+                              device=value.device)
+        out = value.clone()
+        if self.normal > 0:
+            n = out[..., 2]
+            clipped |= n.abs() > self.normal
+            out[..., 2] = n.clamp(-self.normal, self.normal)
+        if self.tangent > 0:
+            t = out[..., :2]
+            length = t.norm(dim=-1)
+            clipped |= length > self.tangent
+            f = (self.tangent / length.clamp_min(1e-8)).clamp(max=1.0)
+            out[..., :2] = t * f[..., None]
+        return out, clipped
+
+    def _apply(self, value: torch.Tensor) -> int:
+        if self.mask is None:
+            new, clipped = self._clip(value)
+            value.copy_(new)
+            return int(clipped.sum())
+        if value.ndim == 2:
+            sel = value[self.mask]
+            new, clipped = self._clip(sel)
+            value[self.mask] = new
+            return int(clipped.sum())
+        sel = value[:, self.mask]
+        new, clipped = self._clip(sel)
+        value[:, self.mask] = new
+        return int(clipped.sum())
+
+    def __call__(self, avatar=None) -> None:
+        if not self.enabled:
+            return
+        avatar = self.avatar if avatar is None else avatar
+        if avatar is None:
+            raise TypeError("OffsetBound 需要 avatar（构造时给，或调用时传）")
+        with torch.no_grad():
+            self.clipped = self._apply(avatar.xyz.data)
+            basis = getattr(avatar, "xyz_b", None)
+            if self.basis and basis is not None and basis.numel() > 0:
+                self.clipped += self._apply(basis.data)
