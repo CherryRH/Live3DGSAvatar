@@ -80,3 +80,46 @@
 `tmp/inspect/orbit_ot-frozen-alpha-cap_60.png`、
 `tmp/inspect/orbit_ot-rf-xyzfree-smooth-tangent_60.png`、
 `tmp/inspect/orbit_ot-head-long_60.png`。
+
+## 6. 为什么“刷子”覆盖了很多角度，却不能同时多视角正确
+
+训练帧确实把头转到了 ±73°，从图像空间看每个帧都覆盖了一大片表面。但
+**覆盖角度 != 同一个表面点被多视角一致约束**：
+
+1. 每帧的像素颜色只约束最终合成结果；同一射线上的多个高斯没有独立颜色约束。
+2. camera 固定、pose 变化时，模型有 `color_b` + `weight_module` 这个
+   **pose-conditioned 颜色基**。每个 pose 有一组不同的 MLP 权重，模型可以把
+   “这个 pose 在这台相机下看起来是什么颜色”写进 pose 基，而不必把同一套
+   texture 写到 base color 上。因此各帧的“刷子”可以各自成立，并不自动合成
+   一个跨 pose/跨视角一致的 texture。
+3. 没有显式的多视角一致性 loss（也没有深度/新视角 RGB）。各帧只有共享
+   base color 这一条弱耦合；pose 基越强，这条耦合越弱。
+4. 遮挡/未观测的高斯没有颜色梯度；新视角把它们变成可见层。brush 覆盖的是
+   可见轮廓，不是每条视线上的所有 3D 高斯。
+
+因此覆盖大角度的数据对“静态纹理”是有用的，但前提是颜色不能在 pose 基里
+分叉；需要把颜色强制回同一个 canonical texture，并补上可见性/多视角约束。
+
+## 7. 如果颜色不随 blendshape 变化会怎样
+
+诊断（不重新训练，只把当前模型的 `color_b` 置零，5 个抽样帧的 head 域 PSNR）：
+
+| 模型 | 原模型 | `color_b=0` |
+|---|---:|---:|
+| frozen-alpha-cap | 31.55 | 16.55 |
+| head-long | 33.06 | 21.08 |
+
+这说明**当前解的颜色主要存在于 pose 基里，base 颜色本身很弱**；不能把这个
+16.55/21.08 当成“重新训练一个无 color_b 模型”的结果（base 没有为此训练过），
+但它证实现有优化把 pose-dependent color 当成了主要表达。
+
+把颜色强制为静态（`color_b` 置零/移出优化，必要时 `weight_module` 也冻结）后：
+
+- 所有 pose 被迫共享同一张 base texture；如果 `xyz/rotation` 冻结，则
+  `xyz_b/rotation_b` 也不参与，MLP 几乎失去作用，可以一起冻结/移除；
+- 多帧“刷子”的冲突不能再被 pose 基吸收，必须落到同一个 texel 的颜色上，
+  有望改善同一部位跨 camera/pose 的颜色一致性；
+- 代价：无法表达表情/姿态相关的颜色（嘴内部、皱纹阴影、光照变化）；训练
+  fit 可能变差；
+- **不能解决未观测/遮挡颜色**：遮挡层的高斯仍然可能任意着色；新视角仍可能
+  暴露未约束的颜色。静态颜色是必要约束，不是充分条件。
