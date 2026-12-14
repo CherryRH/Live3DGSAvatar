@@ -53,13 +53,8 @@ def check_stage_ready(bundle, stage: str) -> None:
                 f"[error] {stage} 依赖 {dep}，但 {bundle.root} 里没有 "
                 f"models/{dep}。同一 avatar 内按阶段顺序训练（填坑式），"
                 f"先把 {dep} 训完；要换参数请在该 stage 上重训或 copy 后重训")
-    if stage == "repair":
-        from .repair import repairs_ready
-
-        if not repairs_ready(bundle):
-            raise SystemExit(
-                f"[error] repair 需要修复图 {bundle.data_dir / 'repairs'}；"
-                f"先运行 repair 子命令生成（或直接训练，会自动生成）")
+    # 修复图不在这里检查：`run_stage` 会在训练前调用 `ensure_repairs`
+    # 按需生成；提前拒绝会让"直接训练会自动生成"变成假话。
 
 
 def _stage_dir(bundle, stage: str) -> Path:

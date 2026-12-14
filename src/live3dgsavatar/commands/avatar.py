@@ -174,7 +174,6 @@ def _do_init(args, cfg) -> int:
 def _do_repair(args, cfg) -> int:
     """只生成修复图（不训练），产物固定在 `<dir>/data/repairs/`。"""
     from ..avatar import Bundle, ensure_repairs
-    from ..avatar.train import check_stage_ready
     from ..data.datasets import resolve_dataset_dir
 
     bundle = Bundle.open(args.dir)

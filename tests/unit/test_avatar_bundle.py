@@ -363,17 +363,13 @@ def test_repair_requires_fit_in_the_same_avatar(tmp_path) -> None:
         check_stage_ready(bundle, "repair")
 
 
-def test_repair_requires_repair_labels(tmp_path) -> None:
-    """有 fit 但还没生成修复图时，训练前就会给出明确错误。"""
+def test_repair_readiness_does_not_require_labels(tmp_path) -> None:
+    """修复图由 run_stage 的 ensure_repairs 按需生成；依赖检查不提前挡。"""
     from live3dgsavatar.avatar import check_stage_ready
 
     bundle = _import(tmp_path)                      # 有 fit
-    with pytest.raises(SystemExit, match="修复图"):
-        check_stage_ready(bundle, "repair")
-    # 造一个标签文件后通过（不校验内容，训练时才会读）
-    (bundle.data_dir / "repairs" / "repairs").mkdir(parents=True)
-    (bundle.data_dir / "repairs" / "repairs" / "x.png").write_bytes(b"png")
-    check_stage_ready(bundle, "repair")
+    assert not (bundle.data_dir / "repairs" / "repairs").exists()
+    check_stage_ready(bundle, "repair")             # 不抛：只依赖 fit
 
 
 # ------------------------------------------------------------ 路径穿越 --
