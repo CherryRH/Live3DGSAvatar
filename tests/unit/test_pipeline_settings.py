@@ -26,7 +26,8 @@ def _args(**kw) -> argparse.Namespace:
         xyz_lr=None,
         alpha_weight=None, repair_dir=None, repair_schedule=None,
         repair_final_weight=None, repair_per_batch=None, angle_weight=0.0,
-        freeze_xyz=False, densify=False, densify_every=None, densify_count=None,
+        freeze_xyz=None, freeze_rotation=None, scale_cap_mm=None,
+        scale_cap_normal_mm=None, densify=False, densify_every=None, densify_count=None,
         densify_max=None, densify_prune_opacity=None, densify_split_mode=None,
         densify_split_jitter=None, init_ply=None, lr_scale=1.0, force=False,
         nv_every=None, nv_hole_weight=None, nv_spill_weight=None,
@@ -236,3 +237,20 @@ def test_geometry_explicit_false_is_respected(tmp_path) -> None:
     cfg_on = _cfg(tmp_path, train={"pipeline": {"geometry": {
         "enabled": True, "uv_diffuse": 1.0}}})
     assert GeometrySpec.from_config(cfg_on).active is True
+
+
+def test_freeze_and_scale_cap_are_stage_defaults(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.freeze_xyz is False and s.freeze_rotation is False
+    assert s.scale_cap_mm == pytest.approx(0.0)
+    assert s.scale_cap_normal_mm == pytest.approx(0.0)
+
+
+def test_freeze_and_scale_cap_can_be_overridden(tmp_path) -> None:
+    cfg = _cfg(tmp_path, train={"pipeline": {
+        "freeze_xyz": True, "freeze_rotation": True,
+        "scale_cap_mm": 2.0, "scale_cap_normal_mm": 1.0}})
+    s = build_settings(_args(), cfg)
+    assert s.freeze_xyz is True and s.freeze_rotation is True
+    assert s.scale_cap_mm == pytest.approx(2.0)
+    assert s.scale_cap_normal_mm == pytest.approx(1.0)

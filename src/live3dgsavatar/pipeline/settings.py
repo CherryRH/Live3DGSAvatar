@@ -171,6 +171,15 @@ class TrainSettings:
     repair_per_batch: int | None
     repair_alpha_weight: float
 
+    # ---- 几何冻结 / 尺度上限 ----
+    #: 冻结高斯位置参数（`xyz` / `xyz_b`）。
+    freeze_xyz: bool
+    #: 冻结高斯旋转参数（`rotation` / `rotation_b`）。
+    freeze_rotation: bool
+    #: 尺度硬上限（切向 / 法向，毫米）；0 = 不限制。
+    scale_cap_mm: float
+    scale_cap_normal_mm: float
+
     #: xyz 学习率覆盖；`None` = 沿用 `ParameterPlan` 的默认计划。
     xyz_lr: float | None = None
 
@@ -291,6 +300,10 @@ _RECIPE_TO_CFG = {
     "scene_extent": "train.pipeline.scene_extent",
     "test_ratio": "train.pipeline.test_ratio",
     "mask_weight": "train.pipeline.mask_weight",
+    "freeze_xyz": "train.pipeline.freeze_xyz",
+    "freeze_rotation": "train.pipeline.freeze_rotation",
+    "scale_cap_mm": "train.pipeline.scale_cap_mm",
+    "scale_cap_normal_mm": "train.pipeline.scale_cap_normal_mm",
     "eval_frames": "train.pipeline.eval_frames",
     "patience": "train.pipeline.patience",
     "min_delta": "train.pipeline.min_delta",
@@ -310,6 +323,7 @@ _REQUIRED = (
     "patience", "min_delta", "save_every", "prefetch_workers", "max_frames",
     "ssim_weight", "lpips_weight", "lpips_from", "alpha_weight",
     "novel_view", "geometry", "repair_schedule", "xyz_lr", "merge_tex",
+    "freeze_xyz", "freeze_rotation", "scale_cap_mm", "scale_cap_normal_mm",
 )
 _CFG_PATH = {key: path for key, path in _RECIPE_TO_CFG.items() if key in _REQUIRED}
 _MISSING = object()
@@ -633,6 +647,15 @@ def build_settings(args, cfg) -> TrainSettings:
     train_split = str(args.train_split if args.train_split is not None
                       else cfg.get("train.pipeline.train_split", "train"))
 
+    freeze_xyz = bool(_pick(args, "freeze_xyz", cfg,
+                            "train.pipeline.freeze_xyz", False, bool))
+    freeze_rotation = bool(_pick(args, "freeze_rotation", cfg,
+                                 "train.pipeline.freeze_rotation", False, bool))
+    scale_cap_mm = float(_pick(args, "scale_cap_mm", cfg,
+                               "train.pipeline.scale_cap_mm", 0.0, float))
+    scale_cap_normal_mm = float(_pick(args, "scale_cap_normal_mm", cfg,
+                                      "train.pipeline.scale_cap_normal_mm", 0.0, float))
+
     return TrainSettings(
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
         models_dir=models_dir, target_name=args.promote_name or work,
@@ -651,6 +674,8 @@ def build_settings(args, cfg) -> TrainSettings:
         lpips_weight=lpips_weight, lpips_from=lpips_from,
         alpha_weight=alpha_weight, repair_schedule=repair_schedule,
         repair_final_weight=repair_final_weight,
+        freeze_xyz=freeze_xyz, freeze_rotation=freeze_rotation,
+        scale_cap_mm=scale_cap_mm, scale_cap_normal_mm=scale_cap_normal_mm,
         repair_per_batch=repair_per_batch,
         repair_alpha_weight=repair_alpha_weight,
         xyz_lr=_resolve_xyz_lr(args, cfg),

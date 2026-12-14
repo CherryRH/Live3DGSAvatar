@@ -1,0 +1,13 @@
+# 对照 A：head mask；冻结 xyz/rotation（含基）；关闭透明度监督；不限制尺度。
+# 用法：./avatar.sh train <dir> --stage fit --config configs/instances/freeze_noalpha_nocap.yaml
+mask:
+  outside_alpha: 0.0
+alpha_weight: 0.0
+freeze_xyz: true
+freeze_rotation: true
+scale_cap_mm: 0.0
+scale_cap_normal_mm: 0.0
+novel_view:
+  spill_weight: 0.0
+  hole_weight: 0.0
+iterations: 3000

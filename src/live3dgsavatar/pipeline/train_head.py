@@ -336,12 +336,17 @@ def run_settings(settings, ctx, cfg) -> int:
     w2c_data[:3, 3] = scene.T.detach().cpu()
     plan = ParameterPlan.rgba_avatar_defaults(
         scene_extent=float(settings.scene_extent))
-    if ctx.freeze_xyz:
+    frozen_groups = []
+    if settings.freeze_xyz:
+        frozen_groups += ["xyz", "xyz_b"]
+    if settings.freeze_rotation:
+        frozen_groups += ["rotation", "rotation_b"]
+    if frozen_groups:
         plan = ParameterPlan(
             groups={k: v for k, v in plan.groups.items()
-                    if k not in ("xyz", "xyz_b")},
+                    if k not in frozen_groups},
             scene_extent=plan.scene_extent)
-        print("  位移   : 冻结几何初始化 xyz / xyz_b")
+        print(f"  几何冻结: {', '.join(frozen_groups)}")
     # 优先级已在 settings 里合并（显式覆盖 > 配方 xyz_lr）。
     xyz_lr = settings.xyz_lr
     if xyz_lr is not None:
@@ -654,8 +659,8 @@ def run_settings(settings, ctx, cfg) -> int:
     # 复合拓扑上的"静态段只学颜色"属于统一模型路线，走 scripts/train_unified.py；
     # 这里（纯头层 / 独立躯干层）只有一个可选的后处理钩子。
     scale_cap = None
-    cap_t = float(getattr(ctx, "scale_cap_mm", None) or 0.0)
-    cap_n = float(getattr(ctx, "scale_cap_normal_mm", None) or 0.0)
+    cap_t = float(settings.scale_cap_mm or 0.0)
+    cap_n = float(settings.scale_cap_normal_mm or 0.0)
     from live3dgsavatar.training.param_mask import ScaleCap, chain
 
     if cap_t > 0 or cap_n > 0:

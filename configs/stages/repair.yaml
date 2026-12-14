@@ -9,6 +9,11 @@ batch_size: 8
 # （user-01/02 实测 repair 比 fit 低约 1 dB）。0.2 让 repair 只做局部补全。
 lr_scale: 0.2
 xyz_lr: 0.0002
+# 几何冻结 / 尺度上限（实验开关；默认都不冻结、不限制）。
+freeze_xyz: false
+freeze_rotation: false
+scale_cap_mm: 0.0
+scale_cap_normal_mm: 0.0
 merge_tex: null
 ssim_weight: 0.1
 lpips_weight: 0.01

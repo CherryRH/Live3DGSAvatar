@@ -33,6 +33,8 @@
 | `init.init_scaling` / `init.init_opacity` | 球状初始化；盘状改用 `init_scale_tangent/normal` |
 | `iterations` / `batch_size` / `xyz_lr` | 步数、批、位置学习率（`null`=默认） |
 | `mask` | 阶段损失 mask（`kind=surface/head/full`；fit/repair 各一份，默认 `head`/`dilate=0`；`init` 时可用 `--fit-mask/--repair-mask` 写入 profile.masks） |
+| `freeze_xyz` / `freeze_rotation` | 冻结 `xyz/xyz_b`、`rotation/rotation_b`（几何消融；默认 false） |
+| `scale_cap_mm` / `scale_cap_normal_mm` | 高斯尺度硬上限（切向/法向毫米，0=不限；每步投影） |
 | `split` | 训练/监控划分（默认 `all`） |
 | `novel_view` | 新视角 spill/hole 监督 |
 | `geometry` | 近表面 offset / UV 颜色扩散 |

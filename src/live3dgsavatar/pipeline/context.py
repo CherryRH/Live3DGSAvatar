@@ -49,7 +49,9 @@ class TrainContext:
     scale_cap_mm: object = None
     scale_cap_normal_mm: object = None
     angle_weight: float = 0.0
-    freeze_xyz: bool = False
+    #: None = 未指定（走 YAML）；不要写 bool 默认，否则会覆盖配置。
+    freeze_xyz: object = None
+    freeze_rotation: object = None
     densify: bool = False
     densify_every: object = None
     densify_count: object = None

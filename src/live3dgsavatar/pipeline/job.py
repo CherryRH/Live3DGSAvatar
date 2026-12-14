@@ -51,7 +51,8 @@ class TrainJob:
     mask_dilate: int | None = None
     device: str = "cuda"
     name: str = "head"
-    freeze_xyz: bool = False
+    freeze_xyz: bool | None = None
+    freeze_rotation: bool | None = None
     angle_weight: float = 0.0
     flags: dict = field(default_factory=dict)
 
@@ -87,7 +88,9 @@ def job_context(job: TrainJob):
         model_config=job.structure_path(),
         init_ply=job.start_ply,
         repair_dir=job.repairs_dir,
-        freeze_xyz=bool(job.freeze_xyz),
+        freeze_xyz=None if job.freeze_xyz is None else bool(job.freeze_xyz),
+        freeze_rotation=(None if job.freeze_rotation is None
+                         else bool(job.freeze_rotation)),
         angle_weight=float(job.angle_weight),
     )
     for key, value in (job.flags or {}).items():
