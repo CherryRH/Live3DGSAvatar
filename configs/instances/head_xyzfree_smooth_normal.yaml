@@ -1,0 +1,27 @@
+# 严格 smooth：只惩罚法向偏移的邻域差异
+# 3000 步对照见 report；head 精确 mask、alpha on、rotation 冻结、xyz 放开、scale cap 2/1。
+# 用法：./avatar.sh train <dir> --stage fit --config configs/instances/head_xyzfree_smooth_normal.yaml
+mask:
+  outside_alpha: 0.1
+alpha_weight: 0.2
+freeze_xyz: false
+freeze_rotation: true
+scale_cap_mm: 2.0
+scale_cap_normal_mm: 1.0
+offset_cap_normal_mm: 0.0
+offset_cap_tangent_mm: 0.0
+geometry:
+  enabled: true
+  skin_offset_mm: 0.0
+  offset_smooth: 0.0
+  offset_smooth_normal: 0.0003
+  offset_smooth_tangent: 0.0
+  normal_smooth: 0.0
+  normal_align: 0.0
+  scale_smooth: 0.0
+  scale_soft: 0.0
+  basis_offset_smooth: 0.0
+  basis_rotation_smooth: 0.0
+  basis_l2: 0.0
+  uv_diffuse: 1.0
+iterations: 3000
