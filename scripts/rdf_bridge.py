@@ -38,9 +38,9 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_RDF_ROOT = Path.home() / "Projects" / "RealDenseFace"
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_RDF_ROOT = REPO_ROOT / "submodules" / "RealDenseFace"
+
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 

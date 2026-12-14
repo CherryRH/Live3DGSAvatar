@@ -81,6 +81,12 @@ command -v conda >/dev/null 2>&1 || die "未找到 conda。请先安装 minicond
 # shellcheck disable=SC1091
 source "$(conda info --base)/etc/profile.d/conda.sh"
 
+# submodule 标准入口：首次检出/换机器时把 submodules/ 补齐（已初始化则 no-op）
+if [[ -f "$REPO_ROOT/.gitmodules" ]] && command -v git >/dev/null 2>&1; then
+    git -C "$REPO_ROOT" submodule update --init --recursive \
+        || warn "submodule 初始化失败（离线？）；请先 git submodule update --init --recursive"
+fi
+
 for pkg in diff-gaussian-rasterization nvdiffrast fused-ssim; do
     [[ -d "$SUBMODULES/$pkg" ]] || die "缺少 submodules/$pkg（请确认仓库完整）"
 done

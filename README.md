@@ -38,6 +38,20 @@
 
 ## 快速开始
 
+外部源码用 git submodule 固定（首次检出/换机器先补齐）：
+
+```bash
+git clone --recurse-submodules <repo>
+# 或者已有 checkout：
+git submodule update --init --recursive
+```
+
+`submodules/` 里：`SyncFix/`（修复图）、`RealDenseFace/`（RDF 追踪）、
+`nersemble-data/`（NeRSemble v2 下载器）、`nvdiffrast/`（v0.4.0）、
+`fused-ssim/`（1.0.0）。`diff-gaussian-rasterization/` 仍是 vendored：
+RGBAvatar 的改版没有独立上游仓库，无法用标准 submodule 固定（原因见
+[`submodules/ATTRIBUTION.md`](submodules/ATTRIBUTION.md)）。
+
 ```bash
 bash setup_env.sh
 conda activate live3dgs

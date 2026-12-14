@@ -17,7 +17,7 @@
 | `avatar/` | **新（B3）** | `init/fit/repair` 已接通；profile 持形状/mask/runtime，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（subject→name→stage），网格视图保留；见 `docs/APP.md` |
 | `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`；其余入口已进 `src/` 或 `experiments/` |
-| `submodules/SyncFix/` | **git submodule** | SyncFix fork（代码进 git；`models/` 权重不入库，需本机放置） |
+| `submodules/` | **git submodules** | `SyncFix`、`RealDenseFace`（RDF）、`nersemble-data`、`nvdiffrast`、`fused-ssim`；`diff-gaussian-rasterization` 仍是 vendored（RGBAvatar 改版无独立上游）。权重/数据不入库，见 `submodules/ATTRIBUTION.md` |
 | `report/` | 入库 | 只入库 `*.md`；图/视频/幻灯片不入库 |
 
 参数**目标**是唯一来源：`configs/stages/<stage>.yaml` + 实例覆盖 →

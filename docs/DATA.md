@@ -181,3 +181,31 @@ K / w2c       [B,...] 可选，逐样本相机
 - `to_frames(dump, flame_dir)`：转成 `mesh + blend_weight`；
 - `frames_schema` / `load_frames_dir`：按目录批量读取；
 - 数据集构建和实时驱动共用同一套参数解释。
+
+RDF 仓库（RealDenseFace）现在是 `submodules/RealDenseFace`（git submodule）；
+`scripts/rdf_dump.py` / `scripts/rdf_bridge.py` 的默认 `--rdf-root` 指向它。
+它需要独立的 `realdenseface` 环境与自己的 CUDA 扩展，**不装进 `live3dgs`**。
+
+## 10. NeRSemble v2（外部测试数据集）
+
+官方下载器在 `submodules/nersemble-data`（只含代码，不含数据）：
+
+```bash
+pip install -e submodules/nersemble-data   # 或 pip install submodules/nersemble-data
+# 访问申请通过后，把 URL 写入 ~/.config/nersemble_data/.env
+nersemble-data list
+nersemble-data download /path/to/nersemble --participant 393 --camera 222200037
+```
+
+数据布局：`<pid>/sequences/<seq>/images/cam_<serial>.mp4`，
+`<pid>/calibration/camera_params.json`（`world_2_cam`，OpenCV 约定），
+以及 color calibration / metadata / 背景图。**主数据集不带 FLAME tracking**；
+只有 Mono FLAME Avatar benchmark 为 5 个人提供 `flame2023_tracking_v2`。
+因此 NeRSemble 测试需要先做"tracking + 视频 → 本仓库数据集"的转换
+（计划放在 `experiments/nersemble/`，不在内核里硬编码 NeRSemble 格式）。
+`submodules/RealDenseFace/preprocess_nersemble_v2.py` 已经能把 raw v2 的
+16 路视频做成共享 FLAME tracking（`flame_tracking/<seq>/tracking_results.npz`），
+可以直接作为转换器的输入。
+
+数据许可：申请制、教育/研究用途、禁止转发；数据放 `datasets/`（gitignore），
+不要入库。
