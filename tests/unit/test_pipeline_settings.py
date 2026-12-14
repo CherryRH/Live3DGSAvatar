@@ -9,7 +9,7 @@ import pytest
 
 from live3dgsavatar.config import Config
 from live3dgsavatar.pipeline import build_settings
-from live3dgsavatar.pipeline.settings import apply_recipe, load_recipe
+from live3dgsavatar.pipeline.settings import apply_recipe
 from live3dgsavatar.training.geometry_reg import GeometrySpec
 from live3dgsavatar.pipeline.settings import REPO_ROOT
 
@@ -22,18 +22,13 @@ def _args(**kw) -> argparse.Namespace:
         lpips_from=None, random_bg=False, train_split=None, test_ratio=None,
         eval_every=None, save_every=None, patience=None, min_delta=None,
         prefetch_workers=None, early_metric=None, eval_frames=None,
-        early_stop_after=None, seed=0, model_config=None, stage=None,
-        surface_spill_weight=None, surface_margin=None, surface_every=None,
-        surface_point_weight=None, surface_normal_weight=None,
-        surface_scale_weight=None, surface_size_weight=None,
-        surface_iso_weight=None, surface_max_scale=None,
-        surface_outside_weight=None, surface_bg_weight=None,
+        early_stop_after=None, seed=0, model_config=None,
+        xyz_lr=None,
         alpha_weight=None, repair_dir=None, repair_schedule=None,
         repair_final_weight=None, repair_per_batch=None, angle_weight=0.0,
         freeze_xyz=False, densify=False, densify_every=None, densify_count=None,
         densify_max=None, densify_prune_opacity=None, densify_split_mode=None,
-        densify_split_jitter=None, hard_xyz_lr=None, hard_offset_cap=None,
-        resume_hard=False, init_ply=None, lr_scale=1.0, force=False,
+        densify_split_jitter=None, init_ply=None, lr_scale=1.0, force=False,
         nv_every=None, nv_hole_weight=None, nv_spill_weight=None,
         nv_spill_margin=None, nv_alpha_min=None, nv_alpha_max=None,
         nv_min_px=None, nv_frames=None, nv_yaws=None, regions=None,
@@ -45,17 +40,30 @@ def _args(**kw) -> argparse.Namespace:
 
 
 def _cfg(tmp_path: Path, **overrides) -> Config:
-    data = {
+    """最小配置 + fit 阶段模板（`build_settings` 现在要求键有来源）。"""
+    from live3dgsavatar.pipeline.stages import apply_stage
+
+    cfg = Config({
         "paths": {"data_root": str(tmp_path), "models_dir": str(tmp_path / "models"),
                   "output_dir": str(tmp_path / "output")},
-        "train": {"pipeline": {"iterations": 20000, "batch_size": 8,
-                               "blend_start": 0, "test_ratio": 0.3}},
         "regions": {"enabled": False, "band_px": 20.0,
                     "loss": {"head": 1.0, "collar": 0.8, "torso": 0.6,
                              "ssim": "head"}},
-    }
-    data.update(overrides)
-    return Config(data)
+    })
+    apply_stage(cfg, "fit")
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            merged = dict(cfg.get(key) or {})
+            for sub, sub_value in value.items():
+                if isinstance(sub_value, dict) and isinstance(merged.get(sub), dict):
+                    inner = dict(merged[sub]); inner.update(sub_value)
+                    merged[sub] = inner
+                else:
+                    merged[sub] = sub_value
+            cfg.set(key, merged)
+        else:
+            cfg.set(key, value)
+    return cfg
 
 
 def test_cli_wins_over_config(tmp_path) -> None:
@@ -69,27 +77,13 @@ def test_config_wins_over_fallback(tmp_path) -> None:
     assert s.iterations == 20000 and s.batch_size == 8
 
 
-def test_stage_defaults_to_base_and_checks_value(tmp_path) -> None:
-    assert build_settings(_args(), _cfg(tmp_path)).stage == "base"
-    with pytest.raises(SystemExit):
-        build_settings(_args(stage="nope"), _cfg(tmp_path))
-
-
-def test_hard_surface_zeroes_other_stage_losses(tmp_path) -> None:
-    s = build_settings(_args(stage="hard_surface", surface_spill_weight=0.3,
-                             nv_spill_weight=0.5, nv_every=4),
-                       _cfg(tmp_path))
-    assert s.surface_spill == pytest.approx(0.3)
-    # 新视角项在几何初始化阶段必须清零
-    assert s.nv_spill == 0.0 and s.nv_hole == 0.0
-    assert not s.nv_enabled
-
-
-def test_base_zeroes_surface_terms(tmp_path) -> None:
-    s = build_settings(_args(surface_spill_weight=0.3, nv_every=4,
-                             nv_spill_weight=0.2), _cfg(tmp_path))
-    assert s.surface_spill == 0.0 and s.surface_point == 0.0
-    assert s.nv_enabled  # base 阶段新视角照常
+def test_xyz_lr_comes_from_stage_template(tmp_path) -> None:
+    """`repair` 模板的 `xyz_lr` 要能落到 `TrainSettings.xyz_lr`。"""
+    s = build_settings(_args(), _cfg(tmp_path, **{"train.pipeline.xyz_lr": 2e-4}))
+    assert s.xyz_lr == pytest.approx(2e-4)
+    s = build_settings(_args(xyz_lr=1e-3),
+                       _cfg(tmp_path, **{"train.pipeline.xyz_lr": 2e-4}))
+    assert s.xyz_lr == pytest.approx(1e-3)
 
 
 def test_no_spill_flag_zeroes_nv_spill(tmp_path) -> None:
@@ -268,8 +262,11 @@ def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
     assert not hasattr(s, "torso_asset")
 
 
-def test_base_recipe_is_single_source_for_uv_geometry(tmp_path) -> None:
-    recipe = load_recipe("base")
+def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
+    """旧 `base` 配方已被 `configs/stages/fit.yaml` 取代（默认 = 旧 base 效果）。"""
+    from live3dgsavatar.pipeline.stages import load_stage
+
+    recipe = load_stage("fit")
     cfg = _cfg(tmp_path)
     apply_recipe(cfg, recipe)
     s = build_settings(_args(), cfg)
@@ -283,3 +280,30 @@ def test_base_recipe_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert spec.uv_diffuse == pytest.approx(1.0)
     assert spec.uv_diffuse_residual is True
     assert spec.visibility_frames == 96
+
+
+def test_context_regions_defaults_to_unset() -> None:
+    """`regions` 不能有 bool 默认，否则每个 job 都成"显式覆盖"（评审 2.2）。"""
+    from live3dgsavatar.pipeline.context import TrainContext
+
+    assert TrainContext().regions is None
+
+
+def test_densify_can_be_enabled_from_yaml(tmp_path) -> None:
+    """阶段模板里的 `densify.enabled` 必须生效（CLI 已删除）。"""
+    cfg = _cfg(tmp_path, train={"pipeline": {"densify": {"enabled": True}}})
+    s = build_settings(_args(), cfg)
+    assert s.densify.enabled is True
+
+
+def test_geometry_explicit_false_is_respected(tmp_path) -> None:
+    """`geometry.enabled: false` 不能被残留权重反推成 true。"""
+    from live3dgsavatar.training.geometry_reg import GeometrySpec
+
+    cfg = _cfg(tmp_path, train={"pipeline": {"geometry": {
+        "enabled": False, "skin_offset_mm": 12.0, "uv_diffuse": 1.0}}})
+    assert GeometrySpec.from_config(cfg).active is False
+
+    cfg_on = _cfg(tmp_path, train={"pipeline": {"geometry": {
+        "enabled": True, "uv_diffuse": 1.0}}})
+    assert GeometrySpec.from_config(cfg_on).active is True

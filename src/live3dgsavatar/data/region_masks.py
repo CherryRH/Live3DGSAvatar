@@ -370,6 +370,14 @@ class RegionMasks:
             payload["support"] = self.support.astype(bool)
         if self.weight is not None:
             payload["weight"] = self.weight.astype(np.uint8)
+        from .artifact import (ARTIFACT_FINGERPRINT_KEY,
+                               fingerprint_if_dataset_dir)
+
+        fingerprint = fingerprint_if_dataset_dir(
+            path.parent, params={"kind": "region_masks"})
+        if fingerprint is not None:
+            payload[ARTIFACT_FINGERPRINT_KEY] = np.asarray(
+                json.dumps(fingerprint, sort_keys=True))
         np.savez_compressed(path, **payload)
         return path
 
@@ -380,6 +388,10 @@ class RegionMasks:
             raise FileNotFoundError(
                 f"找不到区域掩码：{path}\n"
                 "重新运行 python scripts/build_dataset.py 生成")
+        from .artifact import validate_next_to_dataset
+
+        validate_next_to_dataset(path, params={"kind": "region_masks"},
+                                 what="区域掩码")
         with np.load(path, allow_pickle=False) as d:
             missing = [k for k in ("rows", "valid") if k not in d.files]
             if missing:

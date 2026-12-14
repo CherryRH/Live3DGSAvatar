@@ -34,12 +34,54 @@ def clean_previous_outputs(out_root: Path, share_dir: Path | None) -> int:
             path.unlink()
             removed += 1
     for pattern in ("report.json", "compare.mp4", "compare.webp",
-                    "showcase.mp4", "showcase.webp", "showcase.png"):
+                    "showcase.mp4", "showcase.webp", "showcase.png",
+                    "showcase_head_turn.png"):
         path = Path(out_root) / pattern
         if path.is_file():
             path.unlink()
             removed += 1
+    for path in Path(out_root).glob("showcase_head_turn_*.png"):
+        path.unlink()
+        removed += 1
     return removed
+
+
+class _ImageSaver:
+    """后台线程写 `--save-images` 的 PNG。
+
+    默认压缩等级 6 在 512² 上约 35–38 ms/帧，比渲染本身（约 2 ms）贵一个
+    数量级。这里用 `compress_level=1`（实测 9–12 ms，体积只大 ~15%），并在
+    后台线程里写：4 线程实测约 2 ms/帧，能跟渲染重叠。队列有上限
+    （`workers*2`），避免渲染比写盘快时把整段图堆在内存里。
+    """
+
+    def __init__(self, directory: Path, workers: int = 4) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self._executor = ThreadPoolExecutor(max_workers=workers)
+        self._pending: list = []
+        self._limit = max(1, int(workers)) * 2
+
+    @staticmethod
+    def _write(path: Path, image: np.ndarray) -> None:
+        from PIL import Image
+
+        Image.fromarray(np.ascontiguousarray(image)).save(path,
+                                                          compress_level=1)
+
+    def submit(self, index: int, image: np.ndarray) -> None:
+        self._pending.append(self._executor.submit(
+            self._write, self.directory / f"{int(index):05d}.png", image))
+        while len(self._pending) > self._limit:
+            self._pending.pop(0).result()
+
+    def close(self) -> None:
+        for future in self._pending:
+            future.result()
+        self._pending.clear()
+        self._executor.shutdown()
 
 
 def _images_have_alpha(directory: Path) -> bool:
@@ -115,6 +157,8 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "sharpness": "mask 内平均梯度幅值（0–255，core.metrics.sharpness）",
         "ssim": "mask 外置 0 后的局部 SSIM（背景无关）",
         "lpips_scope": "full-image（两侧都合成到同一 metrics 背景）",
+        "by_yaw": "按 |yaw| 分桶（边界 15/30/45/60°）；n_pos/n_neg 为桶内"
+                  "左右转头帧数，用来暴露方向性不对称",
         "metric_background": list(background),
         "large_angle_views": "render_test --large-angle-yaws（默认 ±45°）",
         "lpips": {"backbone": "alex", "version": lpips_version},
@@ -123,12 +167,11 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
 
 # 聚合与报告结构来自 `evaluation.protocol`。
 
-from live3dgsavatar.core.metrics import psnr, psnr_masked  # noqa: E402
+from live3dgsavatar.core.metrics import psnr  # noqa: E402
 from live3dgsavatar.evaluation import (  # noqa: E402
-    EvaluationReport, summarize_no_reference, summarize_quality,
-    summarize_regions)
+    EvaluationReport, summarize_no_reference, summarize_regions)
 from live3dgsavatar.evaluation.protocol import (  # noqa: E402
-    frame_metrics, lpips_score)
+    DEFAULT_YAW_EDGES, evaluate_sequence)
 
 
 # ------------------------------------------------------------- 渲染 --
@@ -163,7 +206,11 @@ def _frontal_frame(scene, frames: list[int]) -> int:
     return int(cand[frontal_index(w)])
 
 
-def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
+#: 传参哨兵：``_AUTO`` = 函数自己构造；``None`` = 已经确认不可用。
+_AUTO = object()
+
+
+def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     """相机绕转的**无参考**指标：固定 pose，只动相机。
 
     和 `_large_angle_metrics` 的头转不是一回事：
@@ -178,13 +225,16 @@ def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
         from live3dgsavatar.core.render import render_frame
         from live3dgsavatar.core.render.faceid import face_id_map
         from live3dgsavatar.core.types import Camera
-        from live3dgsavatar.tracking.pose_drive import PoseDriver
         from live3dgsavatar.tracking import view_turn
         from live3dgsavatar.core.render import make_glctx
 
         if view_turn.is_body_rotation(scene):
             return None
-        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
+        if driver is _AUTO:
+            from live3dgsavatar.tracking.pose_drive import PoseDriver
+            driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
+        elif driver is None:
+            return None
         glctx = make_glctx()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -237,7 +287,7 @@ def _camera_orbit_metrics(avatar, scene, args) -> dict | None:
     return out
 
 
-def _large_angle_metrics(avatar, scene, args) -> dict | None:
+def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     """大角度质量：±45° 视角变化，在**没有 GT** 的情况下量化几何/锐度/薄雾。
 
     这些量与留出集 PSNR 互补：留出集几乎全是正脸，看不出大角度退化。
@@ -249,10 +299,13 @@ def _large_angle_metrics(avatar, scene, args) -> dict | None:
         from live3dgsavatar.core.render import render_frame
         from live3dgsavatar.core.render.faceid import face_id_map
         from live3dgsavatar.core.types import Camera, Mesh
-        from live3dgsavatar.tracking.pose_drive import PoseDriver
         from live3dgsavatar.core.render import make_glctx
 
-        driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
+        if driver is _AUTO:
+            from live3dgsavatar.tracking.pose_drive import PoseDriver
+            driver = PoseDriver(Path(args.data), device="cpu", neck_skin=False)
+        elif driver is None:
+            return None
         glctx = make_glctx()
         camera = Camera.from_intrinsics_extrinsics(
             K=scene.K, R=scene.R, T=scene.T,
@@ -321,13 +374,16 @@ avatar_rasterizer: list = [None]
 
 def render_core(args, scene, frames: list[int], out_dir: Path,
                 share_dir: Path | None = None, *, ply: Path | None = None,
-                draw_angle: bool = True):
+                draw_angle: bool = True, consumer=None):
     """用本项目 `core/` 渲染一个模型。
 
     Args:
         ply: 要加载的 PLY；``None`` 时用 ``args.ply``（单模型兼容路径）。
         share_dir: 非 ``None`` 时额外落盘 PNG。图像总是留在内存里（拼视频用）。
         draw_angle: 单模型 showcase 时把角度写在图上；多模型由拼图标签统一写。
+        consumer: 非 ``None`` 时每渲染完一批就调用
+            `consumer(chunk, arr)`（`arr` 是 `[B,H,W,3] uint8`），并且**不保留**
+            整段渲染图 —— 流式评估用（指标/视频在回调里做完就丢）。
     """
     import torch
 
@@ -387,11 +443,19 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         if args.frontface:
             from live3dgsavatar.core.render.frontface import frontface_gaussians
             from live3dgsavatar.core.render import render_gaussians
+            _t0 = time.perf_counter()
             with torch.no_grad():
                 gs = avatar.deform(mesh, weight)
+            _t1 = time.perf_counter()
+            with torch.no_grad():
                 gs = frontface_gaussians(gs, camera, mesh,
                                          avatar.binding_face_id)
                 out = render_gaussians(gs, rasterizer, camera, bg)
+            if args.profile:
+                # 这条分支不经过 render_frame，timings 要自己填（评审四的
+                # `--profile --frontface` KeyError）。
+                timings["deform"] = _t1 - _t0
+                timings["rasterize"] = time.perf_counter() - _t1
         else:
             out = render_frame(avatar, rasterizer, mesh, weight, camera, bg,
                                timings=timings if args.profile else None,
@@ -422,31 +486,54 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     # 进度：不打印的话，几百帧的渲染在终端里看起来就是"卡住"。
     # 每 10% 打一次，且随总帧数自适应（少帧时每帧都打太吵）。
     step = max(1, total_frames // 10)
-    for start in range(0, len(frames), args.batch_size):
-        if start % step == 0:
-            print(f"  [render] {start}/{total_frames}", flush=True)
-        chunk = frames[start:start + args.batch_size]
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        out = run_batch(chunk)
-        torch.cuda.synchronize()
-        dt = (time.perf_counter() - t0) * 1000.0
-        per_frame_ms.extend([dt / len(chunk)] * len(chunk))
+    saver = _ImageSaver(share_dir) if share_dir is not None else None
+    try:
+        for start in range(0, len(frames), args.batch_size):
+            if start % step == 0:
+                print(f"  [render] {start}/{total_frames}", flush=True)
+            chunk = frames[start:start + args.batch_size]
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            out = run_batch(chunk)
+            torch.cuda.synchronize()
+            dt = (time.perf_counter() - t0) * 1000.0
+            per_frame_ms.extend([dt / len(chunk)] * len(chunk))
 
-        from PIL import Image
-
-        arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte().cpu().numpy()
-        for j, i in enumerate(chunk):
-            images[i] = arr[j]
-            if share_dir is not None:
-                Image.fromarray(arr[j]).save(share_dir / f"{i:05d}.png")
+            arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1)
+                   * 255).byte().cpu().numpy()
+            for j, i in enumerate(chunk):
+                if saver is not None:
+                    saver.submit(i, arr[j])
+                if consumer is None:
+                    images[i] = arr[j]
+            if consumer is not None:
+                consumer(chunk, arr)
+    finally:
+        if saver is not None:
+            saver.close()
 
     print(f"  [render] {total_frames}/{total_frames} 完成", flush=True)
     _fps = 1000.0 / np.asarray(per_frame_ms, dtype=np.float64).clip(min=1e-6)
+
+    # PoseDriver 每次构造要 np.load 整个 196 MiB 跟踪文件（实测 0.93 s）。
+    # 大角度/相机绕转/两套 showcase 共用同一个实例，失败只尝试一次。
+    _driver: list = []
+
+    def pose_driver():
+        if not _driver:
+            try:
+                from live3dgsavatar.tracking.pose_drive import PoseDriver
+                _driver.append(PoseDriver(Path(args.data), device="cpu",
+                                          neck_skin=False))
+            except Exception:
+                _driver.append(None)
+        return _driver[0]
+
     if args.large_angle:
         avatar_rasterizer[0] = rasterizer
         try:
-            perf_large = _large_angle_metrics(avatar, scene, args)
+            perf_large = _large_angle_metrics(avatar, scene, args,
+                                              driver=pose_driver())
         except Exception as exc:                       # noqa: BLE001
             print(f"      [warn] 大角度指标跳过：{type(exc).__name__}: {exc}")
             perf_large = None
@@ -454,7 +541,8 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         perf_large = None
     if args.camera_orbit:
         try:
-            perf_cam = _camera_orbit_metrics(avatar, scene, args)
+            perf_cam = _camera_orbit_metrics(avatar, scene, args,
+                                             driver=pose_driver())
         except Exception as exc:                       # noqa: BLE001
             print(f"      [warn] 相机绕转指标跳过：{type(exc).__name__}: {exc}")
             perf_cam = None
@@ -486,13 +574,32 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     if args.profile:
         perf["stages_ms"] = {k: float(np.mean(v)) for k, v in stages.items() if v}
     showcase = None
+    showcase_head = None
     if args.showcase:
         base = (int(args.showcase_frame) if args.showcase_frame is not None
                 else _frontal_frame(scene, frames))
         args._showcase_frame_used = base
-        showcase = render_showcase(args, scene, avatar, rasterizer, bg, base,
-                                   draw_angle=draw_angle)
-    return images, perf, showcase
+        from live3dgsavatar.tracking import view_turn
+
+        if view_turn.is_body_rotation(scene):
+            # 复合拓扑：相机绕模型转 与 头相对躯干转 是两张不同的图。
+            showcase = render_showcase(
+                args, scene, avatar, rasterizer, bg, base,
+                draw_angle=draw_angle, turn_mode="camera",
+                driver=pose_driver())
+            showcase_head = render_showcase(
+                args, scene, avatar, rasterizer, bg, base,
+                draw_angle=draw_angle, turn_mode="head",
+                driver=pose_driver())
+        else:
+            # 纯头：两个 turn_mode 都走 `driver.turn`，渲染结果逐像素相同，
+            # 只有标签条不同 —— 只渲一次（head yaw），不再产出重复的拼图。
+            showcase = render_showcase(
+                args, scene, avatar, rasterizer, bg, base,
+                draw_angle=draw_angle, turn_mode="head",
+                driver=pose_driver())
+            showcase_head = None
+    return images, perf, showcase, showcase_head
 
 
 def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
@@ -523,15 +630,18 @@ def showcase_poses(n: int = 30) -> list[tuple[float, float]]:
 
 def render_showcase(args, scene, avatar, rasterizer, bg,
                     frame_idx: int, *, draw_angle: bool = True,
-                    ) -> np.ndarray:
+                    turn_mode: str = "camera",
+                    driver=_AUTO) -> np.ndarray:
     """固定 10 个视角的 2x5 展示拼图（GT + 9 个 yaw）。
 
     第一排：GT、-15、-30、-45、-60
     第二排：0、+15、+30、+45、+60（上下按绝对值对齐）
     只渲染 9 张，不生成视频。
 
-    旧版参数用于
-    GT 头区 mask，必须与模型的 sidecar 一致。
+    `turn_mode="camera"` 是相机角度；`"head"` 是同一组 yaw 的**转头**，
+    使用 `PoseDriver.turn(neck_skin=False)` 修改 blend 的 `[100:106]` rot6d，
+    与 GT 驱动语义一致，不使用颈部 LBS。
+    旧版参数用于 GT 头区 mask，必须与模型的 sidecar 一致。
     """
     import torch
     from PIL import Image, ImageDraw
@@ -560,31 +670,30 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
     # 用 --head-turn：骨骼 neck LBS，躯干保持不动。
     from live3dgsavatar.tracking import view_turn
 
-    head_turn = bool(getattr(args, "head_turn", False))
+    head_turn = (turn_mode == "head")
     body = view_turn.is_body_rotation(scene) and not head_turn
-    driver = None
-    data_dir = getattr(args, "data", None)
-    if data_dir is not None and (head_turn or not body):
-        from live3dgsavatar.tracking.pose_drive import PoseDriver
-        try:
-            driver = PoseDriver(Path(data_dir), neck_skin=head_turn)
-        except Exception:
-            driver = None
+    if driver is _AUTO:
+        driver = None
+        data_dir = getattr(args, "data", None)
+        if data_dir is not None and (head_turn or not body):
+            from live3dgsavatar.tracking.pose_drive import PoseDriver
+            try:
+                # head showcase 必须用 blend 的 rot6d/整头转；不用 neck LBS。
+                driver = PoseDriver(Path(data_dir), neck_skin=False)
+            except Exception:
+                driver = None
 
-    # 相机绕转：第一排 GT/15/30/45/60，第二排 0/-15/-30/-45/-60。
-    # 头转（--head-turn）：0/30/60/90，躯干静止。
-    yaws = ((0.0, 30.0, 60.0, 90.0) if head_turn
-            else (15.0, 30.0, 45.0, 60.0, 0.0, -15.0, -30.0, -45.0, -60.0))
+    # 相机/转头两张图使用**同一组 yaw 值**，只改运动来源。
+    yaws = (15.0, 30.0, 45.0, 60.0, 0.0, -15.0, -30.0, -45.0, -60.0)
     images = []
     for yaw in yaws:
         draw_gs = gs
         mesh_use = mesh
         if driver is not None:
             turned = driver.turn(frame_idx, yaw)
-            # 头转只返回 FLAME 顶点；复合拓扑要把（蒙皮后的）躯干接回去。
-            mesh_full = scene.append_static(
-                turned.mesh.unsqueeze(0).cuda(), index=frame_idx)
-            mesh_t = _mesh_from_head(scene, mesh_full, index=frame_idx)
+            # 头转只返回 FLAME 顶点；_mesh_from_head 内部补一次静态躯干。
+            mesh_t = _mesh_from_head(
+                scene, turned.mesh.unsqueeze(0).cuda(), index=frame_idx)
             mesh_use = mesh_t
             with torch.no_grad():
                 draw_gs = avatar.deform(mesh_t, turned.weight.unsqueeze(0).cuda())
@@ -603,7 +712,7 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
                          width=scene.width, height=scene.height).to("cuda")
         if getattr(args, "frontface", False):
             from live3dgsavatar.core.render.frontface import frontface_gaussians
-            draw_gs = frontface_gaussians(draw_gs, cam, mesh,
+            draw_gs = frontface_gaussians(draw_gs, cam, mesh_use,
                                           avatar.binding_face_id)
         out = render_gaussians(draw_gs, rasterizer, cam, bg)
         arr = (out.color.clamp(0, 1).permute(0, 2, 3, 1) * 255).byte()
@@ -616,8 +725,9 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
         gt_img = gt_rgb.astype(np.uint8)
     else:
         gt_img = np.zeros((scene.height, scene.width, 3), np.uint8)
+    prefix = "head yaw" if head_turn else "camera yaw"
     tiles = [(f"GT {frame_idx:05d}", gt_img)] + [
-        (f"yaw {yaw:+.0f}", img) for yaw, img in zip(yaws, images)]
+        (f"{prefix} {yaw:+.0f}", img) for yaw, img in zip(yaws, images)]
 
     # 相机绕转：5x2 拼图；头转（--head-turn）：GT + 0/30/60/90 一行。
     cols = 5 if len(tiles) == 10 else len(tiles)
@@ -644,23 +754,103 @@ def render_showcase(args, scene, avatar, rasterizer, bg,
 
 
 
+def stratified_indices(yaws, budget: int | None, *,
+                       edges: tuple[float, ...] = DEFAULT_YAW_EDGES
+                       ) -> list[int]:
+    """按 `(|yaw| 分桶 × 正负)` 分层取帧，返回**升序全局帧号**。
+
+    训练用全量帧之后，评测要回答的不再是"留出集上好不好"，而是"各个角度
+    分别好不好"。均匀抽样会让样本多的小角度主导结果，所以这里按格均衡：
+
+    - 每个非空格先给 `budget / 格数` 个名额（不超过该格帧数）；
+    - 预算有余时按格顺序补满；
+    - 预算 < 格数时在格序列上等距挑，保证覆盖大角度而不是只取正脸。
+
+    整格全取时返回该格全部帧，因此 `budget >= 总帧数` 等价于全量。
+    """
+    import numpy as np
+
+    y = np.asarray(yaws, dtype=np.float64).reshape(-1)
+    total = int(y.size)
+    if total == 0:
+        return []
+    budget = total if budget is None or int(budget) < 0 else min(int(budget), total)
+    if budget >= total:
+        return list(range(total))
+    bounds = [float(e) for e in edges]
+    cells: dict[tuple[int, int], list[int]] = {}
+    signed = y >= 0
+    for i in range(total):
+        key = (int(np.searchsorted(bounds, abs(float(y[i])), side="right")),
+               0 if signed[i] else 1)          # 0 = 正侧，1 = 负侧
+        cells.setdefault(key, []).append(i)
+    keys = sorted(cells)
+    if not keys:
+        return []
+    if budget < len(keys):
+        # 预算比格数还少：在格序列上等距挑，避免只覆盖小角度。
+        pick = np.linspace(0, len(keys) - 1, budget).round().astype(int)
+        return sorted(int(cells[keys[j]][0]) for j in sorted(set(pick.tolist())))
+
+    quota = max(1, budget // len(keys))
+    chosen: list[int] = []
+    taken: set[int] = set()
+    for key in keys:
+        idx = cells[key]
+        take = min(len(idx), quota)
+        if take >= len(idx):
+            picked = idx
+        else:
+            pos = np.linspace(0, len(idx) - 1, take).round().astype(int)
+            picked = [idx[p] for p in sorted(set(pos.tolist()))]
+        for i in picked:
+            if i not in taken:
+                taken.add(i)
+                chosen.append(i)
+    # 预算没用满（小角度格塞不下）：按格顺序补，格内仍等距。
+    for key in keys:
+        if len(chosen) >= budget:
+            break
+        idx = [i for i in cells[key] if i not in taken]
+        need = min(budget - len(chosen), len(idx))
+        if need <= 0:
+            continue
+        pos = np.linspace(0, len(idx) - 1, need).round().astype(int)
+        for p in sorted(set(pos.tolist())):
+            taken.add(idx[p])
+            chosen.append(idx[p])
+    return sorted(chosen)
+
+
 def select_indices(total: int, frames: int | None, mode: str, *,
                    seed: int = 0, offset: int = 0,
-                   test_ratio: float = 0.3) -> list[int]:
+                   test_ratio: float = 0.3,
+                   yaws=None) -> list[int]:
     """按取帧方式返回**全局帧号**列表。
 
+    - `all`（默认）：全部帧；`frames` 限定时沿时间轴等距取（覆盖整段）
+    - `stratified`：按 `(|yaw| 桶 × 正负)` 分层（见 `stratified_indices`），
+      需要 `yaws`；缺 `yaws` 时退回 `all`
     - `head`   ：从 `offset` 开始连续取（`--frame-offset` 只在这里生效）
     - `tail`   ：取最后 n 帧
     - `random` ：全片随机取 n 帧（`seed` 固定则可复现）
-    - `heldout`：取末尾 `test_ratio` 的留出集；`frames` 限定时取该段前 n 帧
+    - `heldout`：旧口径，取末尾 `test_ratio`（全量训练后不再代表泛化）
 
-    `frames` 为 ``None`` 或 `-1` 时表示全部。留出集比例与训练切分共用
-    `train.pipeline.test_ratio`，避免评测和训练对"留出"的定义分叉。
+    `frames` 为 ``None`` 或 `-1` 时表示全部。
     """
     import numpy as np
 
     total = int(total)
     n = total if frames is None or int(frames) < 0 else min(int(frames), total)
+    if mode == "stratified" and yaws is not None:
+        return stratified_indices(yaws, n)
+    if mode in ("all", "stratified"):
+        # `stratified` 但拿不到头姿：退回按时间轴等距（不是"返回全部帧"，
+        # 否则 `--frames` 会静默失效；也不是退回 head，那会只评开头一段）。
+        if n >= total:
+            return list(range(total))
+        pos = np.linspace(0, total - 1, n).round().astype(int)
+        return sorted({int(i) for i in pos})
     if mode == "heldout":
         ratio = float(test_ratio)
         if not 0.0 <= ratio < 1.0:
@@ -680,7 +870,7 @@ def select_indices(total: int, frames: int | None, mode: str, *,
     return list(range(start, min(total, start + n)))
 
 
-def load_gt(args, frames: list[int], offset: int = 0):
+def load_gt(args, frames: list[int], offset: int = 0, *, files=None):
     """读取数据集原图（RGBA）。返回 `{i: (rgb HxWx3, mask HxW bool)}`。
 
     `frames` 是**场景内的下标**（0..n-1），`offset` 是它们在数据集里的起始
@@ -693,7 +883,8 @@ def load_gt(args, frames: list[int], offset: int = 0):
 
     if not args.gt_dir.is_dir():
         return None
-    files = sorted(args.gt_dir.iterdir())
+    if files is None:
+        files = sorted(args.gt_dir.iterdir())
     out = {}
     for i in frames:
         gid = int(offset) + int(i)
@@ -738,72 +929,144 @@ def _metric_mask_spec(args, models, cfg):
     return MaskSpec()
 
 
-def _apply_metric_mask(gt, args, models, indices, cfg):
-    """把指标 mask（训练同源）∩ 到 GT 前景上；返回 `(gt, 说明)`。"""
+def _metric_masker(args, models, cfg):
+    """指标 mask 的逐帧读取器；返回 `(masker 或 None, 说明)`。
+
+    `masker=None` 表示退回全图前景（未启用或数据缺 mask）。流式 eval 在
+    渲染前建一次，逐批 `_mask_gt`；非流式路径直接用它。
+    """
     from live3dgsavatar.data.masks import FrameMasks, SURFACE_MASKS_FILE
 
     spec = _metric_mask_spec(args, models, cfg)
     if not spec.enabled:
-        return gt, "全图前景"
+        return None, "全图前景"
     data_dir = Path(getattr(args, "data", "") or "")
     masker = FrameMasks.open(data_dir, spec)
     if masker is None:
         print(f"      [warn] 缺 {data_dir / SURFACE_MASKS_FILE}，指标退回全图前景；"
               f"先跑 python scripts/build_dataset.py --from {data_dir}", flush=True)
-        return gt, "全图前景"
+        return None, "全图前景"
+    return masker, spec.describe()
+
+
+def _mask_gt(gt, masker):
+    """把指标 mask（训练同源）∩ 到 GT 前景上；`masker=None` 原样返回。"""
+    if masker is None or gt is None:
+        return gt
     out = {}
     for index, (rgb, mask) in gt.items():
         if 0 <= int(index) < len(masker):
             mask = mask & masker.mask(int(index))[0, 0].numpy()
         out[int(index)] = (rgb, mask)
-    return out, spec.describe()
+    return out
+
+
+def _frame_yaws(scene) -> np.ndarray | None:
+    """`[N]` 逐帧 yaw（度，带符号）；缺驱动参数时返回 `None`（只跳过按角度分桶）。
+
+    与 `data.pose.head_yaw` 同一份定义（训练/修复图/评测共用），这里不重推。
+    失败**不报错**：分桶是附加指标，不该让整次评测失败。
+    """
+    try:
+        from live3dgsavatar.data.pose import head_yaw
+
+        total = int(scene.total_frames)
+        loaded = len(getattr(scene, "frames", ()) or ())
+        if loaded < total:
+            # 帧下标按全局帧号索引，只载入前几帧时无法对齐 → 宁可降级。
+            print(f"      [warn] 场景只载入 {loaded}/{total} 帧，"
+                  f"跳过按角度分桶与分层取帧", flush=True)
+            return None
+        weights = scene.weights_tensor(list(range(total)), device="cpu")
+        return head_yaw(weights.numpy())
+    except Exception as exc:                          # noqa: BLE001
+        print(f"      [warn] 算不出帧头姿，跳过按角度分桶："
+              f"{type(exc).__name__}: {exc}", flush=True)
+        return None
 
 
 def _evaluate_images(images: dict[int, np.ndarray], gt, args,
-                     region_masks=None):
+                     region_masks=None, yaws=None):
     """单个模型：汇总质量 + 逐帧指标（视频标签用）。
 
     `region_masks` 非空时额外算分区域 PSNR/SSIM（头/颈带/躯干）——全图
     指标被衣服面积主导，判断"带肩数据是否把头部带坏"必须看分区。
+    `yaws` 给出时额外按 |yaw| 分桶（修复图/大角度补全只看得到这一栏）。
     """
     if gt is None:
         return None, None
-    quality = summarize_quality(images, gt)
+    quality, per_frame = evaluate_sequence(
+        images, gt, yaws=yaws,
+        no_lpips=bool(getattr(args, "no_lpips", False)),
+        lpips_frames=getattr(args, "lpips_frames", None))
     if region_masks is not None:
         try:
             quality["regions"] = summarize_regions(images, gt, region_masks)
         except Exception as exc:                      # noqa: BLE001
             print(f"      [warn] 分区域指标跳过：{type(exc).__name__}: {exc}",
                   flush=True)
-    per_frame: dict[int, dict] = {}
-    lpips_acc: list[float] = []
-    for i in sorted(gt):
-        ref_rgb, ref_mask = gt[i]
-        img = images.get(i)
-        if img is None or img.shape != ref_rgb.shape:
-            continue
-        m = frame_metrics(img, ref_rgb, ref_mask,
-                          with_lpips=not args.no_lpips)
-        if m.get("lpips") is not None:
-            lpips_acc.append(float(m["lpips"]))
-        per_frame[i] = {"frame": int(i), **m}
     if per_frame:
         quality["per_frame"] = [per_frame[i] for i in sorted(per_frame)]
-    if lpips_acc:
-        arr = np.asarray(lpips_acc, dtype=np.float64)
-        quality["lpips"] = {
-            "median": round(float(np.median(arr)), 4),
-            "min": round(float(arr.min()), 4),
-            "max": round(float(arr.max()), 4),
-            "mean": round(float(arr.mean()), 4),
-            "n": int(arr.size)}
-    elif not args.no_lpips:
+    if not args.no_lpips and "lpips" not in quality:
         print("      [warn] LPIPS 不可用（缺 lpips 或权重），已跳过",
               flush=True)
     return quality, per_frame
 
 
 # ----------------------------------------------------------------- 主流程 --
+
+
+class _VideoSink:
+    """流式对比视频：渲染/评估逐批推进，不在内存里攒整段帧。
+
+    imageio 可用时逐帧 append（mp4/H.264）；不可用时退回内存缓冲 + WebP
+    （旧行为，帧数很大时这里仍会占内存，但没有更好的无损降级）。
+    """
+
+    def __init__(self, path: Path, fps: float) -> None:
+        self.path = Path(path)
+        self.fps = max(1.0, float(fps))
+        try:
+            import imageio.v2 as iio
+        except Exception:                               # noqa: BLE001
+            iio = None
+        self._iio = iio
+        self._writer = None
+        self._frames: list[np.ndarray] = []
+        self.count = 0
+
+    def append(self, frame) -> None:
+        if self._iio is not None and self._writer is None:
+            real = self.path.with_suffix(".mp4")
+            real.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self._writer = self._iio.get_writer(
+                    str(real), fps=self.fps, codec="libx264", quality=8,
+                    macro_block_size=1)
+            except Exception:                           # noqa: BLE001
+                self._iio = None
+        if self._writer is not None:
+            self._writer.append_data(frame)
+        else:
+            self._frames.append(frame)
+        self.count += 1
+
+    def close(self) -> Path | None:
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
+            return self.path.with_suffix(".mp4") if self.count else None
+        if not self._frames:
+            return None
+        from PIL import Image
+
+        real = self.path.with_suffix(".webp")
+        real.parent.mkdir(parents=True, exist_ok=True)
+        images = [Image.fromarray(np.ascontiguousarray(f)) for f in self._frames]
+        images[0].save(real, save_all=True, append_images=images[1:],
+                       duration=int(1000 / self.fps), loop=0, quality=90)
+        self._frames.clear()
+        return real
 
 
 def run(args, cfg) -> int:
@@ -813,7 +1076,7 @@ def run(args, cfg) -> int:
     print(f"  数据集: {args.dataset}")
     frames_text = "全部" if args.frames < 0 else f"{args.frames} 帧"
     offset_note = (f"起始 {args.frame_offset}" if args.frame_mode == "head"
-                   else f"frame-mode={args.frame_mode}（frame-offset 仅 head 生效）")
+                   else f"{args.frame_mode}，frame-offset 仅 head 生效")
     print(f"  配置  : {frames_text}（{offset_note}）, "
           f"batch={args.batch_size}, {args.tex_size} tex, "
           f"D={args.num_basis_in}, K={args.num_basis_blend}")
@@ -827,9 +1090,13 @@ def run(args, cfg) -> int:
     if not torch.cuda.is_available():
         print("[error] 渲染需要 GPU。可用 --dry-run 做无 GPU 自检。", file=sys.stderr)
         return 1
+    t_start = time.perf_counter()
 
     from live3dgsavatar.data.scene import load_scene
-    from live3dgsavatar.data.static_layer import resolve_static_mesh
+
+    # 静态躯干（复合拓扑）已隔离到 experiments/torso；纯头 avatar 没有这一段。
+    def resolve_static_mesh(_path):
+        return None
 
     # ⚠️ 必须显式传 `data_dir`：`--dataset` 选的数据集与模型所属对象的
     # subject 不一定同名，而 `load_scene(cfg)` 只按 cfg 的 subject 找数据集 ——
@@ -843,9 +1110,12 @@ def run(args, cfg) -> int:
         print(f"[error] --showcase-frame 越界：{args.showcase_frame}"
               f"（数据集共 {total} 帧）", file=sys.stderr)
         return 1
+    # 逐帧头姿：既是分层取帧的输入，也用于分桶指标。与训练/修复图同一份定义，
+    # 取不到时只降级（stratified→all、by_yaw 跳过），不中断评测。
+    frame_yaws = _frame_yaws(scene)
     indices = select_indices(total, args.frames, args.frame_mode,
                              seed=args.seed, offset=args.frame_offset,
-                             test_ratio=args.test_ratio)
+                             test_ratio=args.test_ratio, yaws=frame_yaws)
     n = len(indices)
     rng = (f"，范围 {indices[0]}–{indices[-1]}" if indices else "")
     print(f"  数据集: 共 {total} 帧，取 {n} 帧（{args.frame_mode}{rng}）",
@@ -864,6 +1134,67 @@ def run(args, cfg) -> int:
     stale = clean_previous_outputs(out_root, share_dir)
     if stale:
         print(f"  清理旧产物：{stale} 张", flush=True)
+
+    # `--regions` 必须在加载 region mask 之前解析；否则命令行会被静默忽略。
+    if getattr(args, "regions", None) is None:
+        args._regions = bool((cfg.get("regions", {}) or {}).get("enabled", False))
+    else:
+        args._regions = bool(args.regions)
+
+    # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）。
+    # 提前建一次：流式与非流式共用，`mask_note` 写进报告。
+    model_stubs = [{"work_name": w} for w in args.work_names]
+    metric_masker, mask_note = _metric_masker(args, model_stubs, cfg)
+
+    # 流式评估（单模型 + 有 GT + 不分区域）：渲染一批 → 解码同批 GT →
+    # 算指标/拼视频 → 丢弃，内存不随帧数增长。多模型要同帧对比、分区指标
+    # 要全量图像，暂时走原来的整段路径。
+    streaming = (not args._multi and args.gt_dir.is_dir()
+                 and not bool(getattr(args, "_regions", False)))
+    stream_acc = None
+    video_sink = None
+    gt_files = None
+    consume = None
+    if streaming:
+        from live3dgsavatar.evaluation import SequenceAccumulator
+
+        gt_files = sorted(args.gt_dir.iterdir())
+        usable = [int(i) for i in indices if 0 <= int(i) < len(gt_files)]
+        lpips_set = None
+        lpips_n = getattr(args, "lpips_frames", None)
+        if not args.no_lpips and lpips_n is not None:
+            m = int(lpips_n)
+            lpips_set = (set() if m == 0
+                         else set(usable[::max(1, len(usable) // m)][:m]))
+        stream_acc = SequenceAccumulator(yaws=frame_yaws,
+                                         no_lpips=bool(args.no_lpips),
+                                         lpips_indices=lpips_set)
+        if args.save_video:
+            video_sink = _VideoSink(out_root / "compare", args.video_fps)
+
+        def consume(chunk, arr):
+            gt_batch = load_gt(args, list(chunk), files=gt_files)
+            gt_batch = _mask_gt(gt_batch, metric_masker)
+            if not gt_batch:
+                return
+            for j, i in enumerate(chunk):
+                item = gt_batch.get(int(i))
+                if item is None:
+                    continue
+                stream_acc.add(int(i), arr[j], *item)
+                if video_sink is None:
+                    continue
+                stats = stream_acc.per_frame.get(int(i), {})
+                parts = []
+                if stats.get("psnr") is not None:
+                    parts.append(f"PSNR {stats['psnr']:.2f}")
+                if stats.get("ssim") is not None:
+                    parts.append(f"SSIM {stats['ssim']:.4f}")
+                if stats.get("lpips") is not None:
+                    parts.append(f"LPIPS {stats['lpips']:.4f}")
+                video_sink.append(compose_pair(
+                    item[0], arr[j], f"target {int(i):05d}",
+                    f"render {int(i):05d} | " + " | ".join(parts)))
 
     # 逐个模型渲染。一次只把一套模型放上 GPU，渲染完释放显存；
     # 图像留在内存里，后面统一做指标、拼视频。
@@ -884,16 +1215,17 @@ def run(args, cfg) -> int:
         cur_faces = 0 if cur_static is None else int(cur_static.num_faces)
         want_faces = 0
         if static_path is not None:
-            from live3dgsavatar.data.static_layer import StaticLayer
-
-            want_faces = int(StaticLayer.load(static_path).num_faces)
+            raise SystemExit(
+                "[error] 复合拓扑（static_mesh）已隔离到 experiments/torso；"
+                "纯头 avatar 不支持该模型")
         if (static_path is None) != (cur_static is None) or cur_faces != want_faces:
             cfg.set("work_name", name)
             scene_model = load_scene(cfg, frames=-1, data_dir=args.data,
                                      static_mesh=static_path)
-        model_images, model_perf, model_showcase = render_core(
+        model_images, model_perf, model_showcase, model_showcase_head = render_core(
             args, scene_model, indices, out_root, model_share,
-            ply=args.plies[k], draw_angle=draw_angle)
+            ply=args.plies[k], draw_angle=draw_angle,
+            consumer=(consume if (streaming and k == 0) else None))
         if scene_model is not scene:
             del scene_model
         models.append({
@@ -904,6 +1236,7 @@ def run(args, cfg) -> int:
             "images": model_images,
             "perf": model_perf,
             "showcase": model_showcase,
+            "showcase_head": model_showcase_head,
         })
         gc.collect()
         if torch.cuda.is_available():
@@ -936,9 +1269,6 @@ def run(args, cfg) -> int:
         except Exception as exc:                      # noqa: BLE001
             print(f"      [warn] 区域掩码不可用，跳过分区指标："
                   f"{type(exc).__name__}: {exc}", flush=True)
-    # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）
-    _metric_spec = _metric_mask_spec(args, models, cfg)
-    mask_note = _metric_spec.describe() if _metric_spec.enabled else None
     params = {
         "command": args._command,
         "model_path": primary["model_path"],
@@ -961,9 +1291,11 @@ def run(args, cfg) -> int:
             "selection_split": (f"last {args.test_ratio:.0%} (same frames; "
                                 "early-stop / model_best)"),
             "selection_metric": "score = PSNR + 50*SSIM + 50*(1-LPIPS)"
-                                "（240 帧验证集；与三个训练入口一致）",
-            "note": "选模型与报数共用同一留出集：绝对值偏乐观，"
-                    "配置间比较请用同一选择规则与同一指标版本",
+                                "（训练期监控集：全量帧里的等间隔抽样，"
+                                "不代表泛化；三个训练入口一致）",
+            "note": "训练用全量帧，评测按 --frame-mode 取帧；整体指标只覆盖"
+                    "本次评测的 frames.count 帧，逐角度看 quality.by_yaw。"
+                    "配置间比较请用同一取帧方式、同一选择规则与同一指标版本",
         },
         "dataset_dir": str(args.data),
         "gt_dir": str(args.gt_dir),
@@ -980,10 +1312,13 @@ def run(args, cfg) -> int:
             "background": args.background,
             "batch_size": args.batch_size,
             "video_fps": args.video_fps,
-            "lpips": not args.no_lpips,
+            "lpips": bool(not args.no_lpips and (
+                args.lpips_frames is None or int(args.lpips_frames) > 0)),
+            "lpips_frames": args.lpips_frames,
             "multi_model": bool(args._multi),
             "frontface": bool(args.frontface),
-            "showcase": bool(args.showcase),
+            "showcase": primary["showcase"] is not None,
+            "showcase_head": primary["showcase_head"] is not None,
             "showcase_frame": getattr(args, "_showcase_frame_used", None),
             "showcase_frames": args.showcase_frames,
             "showcase_fps": args.showcase_fps,
@@ -1004,29 +1339,47 @@ def run(args, cfg) -> int:
                                if indices else []),
                "test_ratio": args.test_ratio,
                "showcase_frames": 8 if primary["showcase"] is not None else 0})
-    args._regions = (bool((cfg.get("regions", {}) or {}).get("enabled", False))
-                     if getattr(args, "regions", None) is None
-                     else bool(args.regions))
     report: dict = result.to_dict()
 
-    print(f"  读取原图：{n} 张（解码 512² PNG，约 {n * 14 / 1000:.0f} s）…",
-          flush=True)
-    gt = load_gt(args, indices)
-    mask_note = None
-    if gt is not None:
-        gt, mask_note = _apply_metric_mask(gt, args, models, indices, cfg)
-        print(f"  原图就绪：{len(gt)} 张  mask: {mask_note or '全图前景'}",
+    video_path = None
+    if streaming:
+        quality, per_frame = stream_acc.finish()
+        if quality:
+            quality["haze"] = {"median": models[0]["perf"].get("haze")}
+            if per_frame:
+                quality["per_frame"] = [per_frame[i] for i in sorted(per_frame)]
+        models[0]["quality"] = quality
+        models[0]["per_frame"] = per_frame
+        if not args.no_lpips and (not quality or "lpips" not in quality):
+            print("      [warn] LPIPS 不可用（缺 lpips 或权重），已跳过",
+                  flush=True)
+        if video_sink is not None:
+            video_path = video_sink.close()
+            if video_path is not None:
+                print(f"\n  对比视频：{video_path}（{video_sink.count} 帧，"
+                      f"{args.video_fps:.0f} FPS；主模型均值 "
+                      f"{models[0]['perf']['fps']:.0f} FPS）")
+        print(f"  指标：逐批流式计算（{n} 帧，渲染图/GT 不驻留内存）",
               flush=True)
+    else:
+        print(f"  读取原图：{n} 张（解码 512² PNG，"
+              f"约 {n * 14 / 1000:.0f} s）…", flush=True)
+        gt = load_gt(args, indices)
+        if gt is not None:
+            gt = _mask_gt(gt, metric_masker)
+            print(f"  原图就绪：{len(gt)} 张  mask: {mask_note or '全图前景'}",
+                  flush=True)
 
-    for m in models:
-        quality, per_frame = _evaluate_images(m["images"], gt, args,
-                                              region_masks=region_masks)
-        if quality is not None:
-            quality["haze"] = {"median": m["perf"].get("haze")}
-        m["quality"] = quality
-        m["per_frame"] = per_frame
-        if gt is None:
-            m["no_reference"] = summarize_no_reference(m["images"])
+        for m in models:
+            quality, per_frame = _evaluate_images(m["images"], gt, args,
+                                                  region_masks=region_masks,
+                                                  yaws=frame_yaws)
+            if quality is not None:
+                quality["haze"] = {"median": m["perf"].get("haze")}
+            m["quality"] = quality
+            m["per_frame"] = per_frame
+            if gt is None:
+                m["no_reference"] = summarize_no_reference(m["images"])
     report["models"] = [{
         "work_name": m["work_name"],
         "model_path": m["model_path"],
@@ -1039,53 +1392,62 @@ def run(args, cfg) -> int:
     else:
         report["no_reference"] = models[0].get("no_reference")
 
-    video_path = None
-    if gt is not None and args.save_video:
+    if not streaming and gt is not None and args.save_video:
         # 对比视频：原图 | 模型1 | 模型2 | …；单模型保持原来的两格布局。
-        frames_out = []
-        for i in sorted(gt):
-            ref_rgb, _ = gt[i]
-            if args._multi:
-                panels = [(f"target {i:05d}", ref_rgb)]
-                for m in models:
-                    item = (m.get("per_frame") or {}).get(i)
-                    if item is None:
+        # 逐帧拼、逐帧写（`write_video` 流式消费），不在内存里攒一整段视频。
+        produced = 0
+
+        def compare_frames():
+            nonlocal produced
+            for i in sorted(gt):
+                ref_rgb, _ = gt[i]
+                if args._multi:
+                    panels = [(f"target {i:05d}", ref_rgb)]
+                    for m in models:
+                        item = (m.get("per_frame") or {}).get(i)
+                        if item is None:
+                            continue
+                        parts = []
+                        if item.get("psnr") is not None:
+                            parts.append(f"PSNR {item['psnr']:.2f}")
+                        if item.get("ssim") is not None:
+                            parts.append(f"SSIM {item['ssim']:.4f}")
+                        if item.get("lpips") is not None:
+                            parts.append(f"LPIPS {item['lpips']:.4f}")
+                        panels.append((f"{m['work_name']} | "
+                                       + " | ".join(parts), m["images"][i]))
+                    if len(panels) > 1:
+                        produced += 1
+                        yield compose_panels(panels)
+                else:
+                    item = (models[0].get("per_frame") or {}).get(i)
+                    img = models[0]["images"].get(i)
+                    if item is None or img is None:
                         continue
-                    parts = []
-                    if item.get("psnr") is not None:
-                        parts.append(f"PSNR {item['psnr']:.2f}")
-                    if item.get("ssim") is not None:
+                    parts = [f"PSNR {item['psnr']:.2f}"]
+                    if item["ssim"] is not None:
                         parts.append(f"SSIM {item['ssim']:.4f}")
-                    if item.get("lpips") is not None:
+                    if item["lpips"] is not None:
                         parts.append(f"LPIPS {item['lpips']:.4f}")
-                    panels.append((f"{m['work_name']} | " + " | ".join(parts),
-                                   m["images"][i]))
-                if len(panels) > 1:
-                    frames_out.append(compose_panels(panels))
-            else:
-                item = (models[0].get("per_frame") or {}).get(i)
-                img = models[0]["images"].get(i)
-                if item is None or img is None:
-                    continue
-                parts = [f"PSNR {item['psnr']:.2f}"]
-                if item["ssim"] is not None:
-                    parts.append(f"SSIM {item['ssim']:.4f}")
-                if item["lpips"] is not None:
-                    parts.append(f"LPIPS {item['lpips']:.4f}")
-                frames_out.append(compose_pair(
-                    ref_rgb, img, f"target {i:05d}",
-                    f"render {i:05d} | " + " | ".join(parts)))
-        if frames_out:
-            video_path = write_video(out_root / "compare", frames_out,
-                                     args.video_fps)
-            print(f"\n  对比视频：{video_path}（{len(frames_out)} 帧，"
+                    produced += 1
+                    yield compose_pair(
+                        ref_rgb, img, f"target {i:05d}",
+                        f"render {i:05d} | " + " | ".join(parts))
+
+        video_path = write_video(out_root / "compare", compare_frames,
+                                 args.video_fps)
+        if produced:
+            print(f"\n  对比视频：{video_path}（{produced} 帧，"
                   f"{args.video_fps:.0f} FPS；主模型均值 {perf['fps']:.0f} FPS）")
 
+    from PIL import Image
     showcase_path = None
+    showcase_head_path = None
     showcase_grids = [(m["work_name"], m["showcase"]) for m in models
                       if m.get("showcase") is not None]
+    head_grids = [(m["work_name"], m["showcase_head"]) for m in models
+                  if m.get("showcase_head") is not None]
     if showcase_grids:
-        from PIL import Image
         paths = []
         if args._multi:
             for name, grid in showcase_grids:
@@ -1096,9 +1458,25 @@ def run(args, cfg) -> int:
         else:
             showcase_path = out_root / "showcase.png"
             Image.fromarray(showcase_grids[0][1]).save(showcase_path)
-        print(f"  展示拼图：{showcase_path}（2x5；GT/-15/-30/-45/-60 + 0/+15/+30/+45/+60）")
+        print(f"  展示拼图：{showcase_path}")
+    if head_grids:
+        paths = []
+        if args._multi:
+            for name, grid in head_grids:
+                path = out_root / f"showcase_head_turn_{name}.png"
+                Image.fromarray(grid).save(path)
+                paths.append(path)
+            showcase_head_path = paths[0]
+        else:
+            showcase_head_path = out_root / "showcase_head_turn.png"
+            Image.fromarray(head_grids[0][1]).save(showcase_head_path)
+        print(f"  展示拼图（转头角度）：{showcase_head_path}")
 
     report_path = out_root / "report.json"
+    wall_s = time.perf_counter() - t_start
+    perf["wall_s"] = float(wall_s)
+    perf["end_to_end_fps"] = float(
+        int(report["num_frames"]) * max(1, len(models)) / max(wall_s, 1e-6))
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False),
                            encoding="utf-8")
     _print_summary(report)
@@ -1108,7 +1486,9 @@ def run(args, cfg) -> int:
     if video_path is not None:
         print(f"    {video_path.name}  对比视频（原图 | 渲染，带逐帧指标）")
     if showcase_path is not None:
-        print(f"    {showcase_path.name}  大角度展示拼图")
+        print(f"    {showcase_path.name}  展示拼图")
+    if showcase_head_path is not None:
+        print(f"    {showcase_head_path.name}  转头角度展示拼图")
     if share_dir is not None:
         count = n * len(models)
         extra = "，按版本分子目录" if args._multi else ""
@@ -1120,8 +1500,14 @@ def _print_summary(report: dict) -> None:
     sep = "=" * 78
     print(f"\n{sep}")
     head = f"{report['subject']}/{report['work_name']}"
+    frames_info = (report.get("params") or {}).get("frames") or {}
     print(f"渲染测试报告 —— {head}，"
           f"{report['num_frames']} 帧，{report['width']}x{report['height']}")
+    if frames_info:
+        print(f"  取帧：{frames_info.get('mode')}，本次评测 "
+              f"{frames_info.get('count')} 帧（数据集共 "
+              f"{report.get('dataset_frames', '?')} 帧）"
+              f"——整体指标只覆盖这 {frames_info.get('count')} 帧")
     print(sep)
 
     q = report.get("quality")
@@ -1159,6 +1545,17 @@ def _print_summary(report: dict) -> None:
             r, g = sharp["render"], sharp["gt"]
             print(f"  {'锐度（梯度, 掩码内）':24s} 渲染 {r['median']:.2f} / "
                   f"原图 {g['median']:.2f}（比值 {sharp['ratio']:.2f}）")
+        yaw_bins = q.get("by_yaw")
+        if yaw_bins:
+            print(f"  [按 |yaw| 分桶] 边界 {yaw_bins['edges']}°；"
+                  f"括号内 +/− 为左右转头帧数")
+            for label, item in yaw_bins["bins"].items():
+                ps, ss = item.get("psnr_masked"), item.get("ssim")
+                if not ps or not ss:
+                    continue
+                print(f"    {label:>7s}°  PSNR {ps['median']:.2f} dB  "
+                      f"SSIM {ss['median']:.4f}  n={item['n']}"
+                      f"  (+{item['n_pos']}/-{item['n_neg']})")
     else:
         nr = report.get("no_reference") or {}
         print("\n[无真值统计]  缺少数据集原图，只给出图像自身指标")
@@ -1174,7 +1571,11 @@ def _print_summary(report: dict) -> None:
     print("\n[性能]")
     print(f"  {'平均耗时 (ms/帧)':28s} {p['mean_ms_per_frame']:.2f}")
     print(f"  {'中位耗时 (ms/帧)':28s} {p['median_ms_per_frame']:.2f}")
-    print(f"  {'吞吐 (FPS)':28s} {p['fps']:.1f}")
+    print(f"  {'渲染吞吐 (FPS)':28s} {p['fps']:.1f}   "
+          f"（只计 run_batch）")
+    if p.get("end_to_end_fps") is not None:
+        print(f"  {'端到端 (帧/s)':28s} {p['end_to_end_fps']:.2f}   "
+              f"（含载入/解码/指标/视频，wall {p['wall_s']:.1f}s）")
     print(f"  {'峰值显存 (MiB)':28s} {p['peak_memory_mib']:.0f}")
     print(f"  {'批大小':28s} {p['batch_size']}")
     print(f"  {'高斯数':28s} {p['num_gaussian']}")
@@ -1255,37 +1656,58 @@ def compose_pair(left: np.ndarray, right: np.ndarray,
     return np.asarray(canvas)
 
 
-def write_video(path: Path, frames: list[np.ndarray], fps: float) -> Path:
-    """把已拼好的帧写成视频。
+def write_video(path: Path, frames, fps: float) -> Path:
+    """把拼好的帧写成视频。
 
-    优先用 `imageio`（mp4/H.264）；没装时退化为**动图 WebP**（PIL 直接写，
-    浏览器可播放）。两条路都能用，缺依赖不会让整个测试失败。
+    `frames` 可以是列表，也可以是**返回可迭代对象的函数**（流式：一次只
+    持一帧，失败时能重新取一遍）。优先 `imageio`（mp4/H.264）；没装或编码
+    失败时退化为**动图 WebP**（PIL 直接写，浏览器可播放）。
     """
-    if not frames:
+    def source():
+        return frames() if callable(frames) else frames
+
+    if not callable(frames) and not frames:
         return path
     fps = max(1.0, float(fps))
     try:
         import imageio.v2 as iio
-
+    except Exception:                                   # noqa: BLE001
+        iio = None
+    if iio is not None:
         real = path.with_suffix(".mp4")
         real.parent.mkdir(parents=True, exist_ok=True)
-        writer = iio.get_writer(str(real), fps=fps, codec="libx264",
-                                quality=8, macro_block_size=1)
+        writer = None
+        wrote = 0
         try:
-            for frame in frames:
+            writer = iio.get_writer(str(real), fps=fps, codec="libx264",
+                                    quality=8, macro_block_size=1)
+            for frame in source():
                 writer.append_data(frame)
-        finally:
+                wrote += 1
             writer.close()
-        return real
-    except Exception:                                   # noqa: BLE001
-        from PIL import Image
+            writer = None
+            if wrote:
+                return real
+            real.unlink(missing_ok=True)                # 空视频不留文件
+            return path
+        except Exception:                               # noqa: BLE001
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+            real.unlink(missing_ok=True)
 
-        real = path.with_suffix(".webp")
-        real.parent.mkdir(parents=True, exist_ok=True)
-        images = [Image.fromarray(np.ascontiguousarray(f)) for f in frames]
-        images[0].save(real, save_all=True, append_images=images[1:],
-                       duration=int(1000 / fps), loop=0, quality=90)
-        return real
+    from PIL import Image
+
+    real = path.with_suffix(".webp")
+    real.parent.mkdir(parents=True, exist_ok=True)
+    images = [Image.fromarray(np.ascontiguousarray(f)) for f in source()]
+    if not images:
+        return path
+    images[0].save(real, save_all=True, append_images=images[1:],
+                   duration=int(1000 / fps), loop=0, quality=90)
+    return real
 
 
 def write_comparison(path: Path, panels) -> None:

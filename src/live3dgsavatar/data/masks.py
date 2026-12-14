@@ -3,7 +3,7 @@
 为什么要有这一层
 ----------------
 "只在 FLAME 网格内算损失"这件事一旦开起来，它会同时出现在四个地方：训练损失、
-训练期验证、`eval_work.py`、`render_test.py`。任何一处忘了同步，就会出现
+训练期验证、`render_test.py`。任何一处忘了同步，就会出现
 "训练按 mask、指标按全图"——PSNR 掉到 11 dB、早停选错模型，而模型本身没问题。
 所以 mask 必须是一个**可序列化、可复现、随模型一起存**的对象：
 
@@ -163,10 +163,34 @@ class FrameMasks:
         self._cache_max = int(cache)
         # 常驻一个 NpzFile：每次重新 np.load 都会扫一遍 3000+ 个成员的目录，
         # 单帧要 10 ms 量级（1000 帧验证就是 10 s）。
+        from .artifact import (ARTIFACT_FINGERPRINT_KEY, artifact_fingerprint,
+                               describe_mismatch, load_artifact_fingerprint)
+
         self._zip = np.load(self.path)
-        self.keys = tuple(sorted(self._zip.files))
+        # 指纹键不是帧：读取时必须跳过，否则帧数会多 1、按键取帧会错位。
+        self.keys = tuple(sorted(
+            k for k in self._zip.files if k != ARTIFACT_FINGERPRINT_KEY))
+        if not self.keys:
+            raise ValueError(f"{self.path} 里没有帧（只有指纹）")
         first = np.asarray(self._zip[self.keys[0]])
         self.height, self.width = int(first.shape[0]), int(first.shape[1])
+        stored = load_artifact_fingerprint(self.path)
+        if stored is None:
+            print(f"      [hint] {self.path.name} 没有指纹（旧文件）；"
+                  f"重建数据集可自动带上", flush=True)
+        else:
+            # 读写两侧共用同一套 params：写侧把 {"kind","size"} 存进指纹，
+            # 读侧原来传 None 会让 describe_mismatch 报 params 不一致
+            # （新建数据集第一次训练就 SystemExit，评审 2.5）。
+            expected = artifact_fingerprint(
+                self.path.parent, params=(stored.get("params") or None))
+            diff = describe_mismatch(stored, expected)
+            if diff:
+                raise SystemExit(
+                    f"[error] {self.path.name} 与当前数据集不一致：{diff}\n"
+                    f"        这是重建数据集后的旧缓存。删除后重跑：\n"
+                    f"        rm {self.path} && python scripts/build_dataset.py "
+                    f"--from {self.path.parent} --name {self.path.parent.name}")
 
     def __len__(self) -> int:
         return len(self.keys)
@@ -257,6 +281,8 @@ def build_surface_masks(data_dir: Path, *, size: int = 256,
     from ..core.render.rasterizer import make_glctx
     glctx = make_glctx()
 
+    from .artifact import artifact_fingerprint, save_npz
+
     masks: dict[str, np.ndarray] = {}
     n = int(scene.num_frames)
     for i in range(n):
@@ -269,7 +295,9 @@ def build_surface_masks(data_dir: Path, *, size: int = 256,
         masks[f"{i:05d}"] = (s[0, 0] > 0.5).cpu().numpy()
         if (i + 1) % 500 == 0 or i + 1 == n:
             print(f"  surface_mask {i + 1}/{n}", flush=True)
-    np.savez_compressed(out, **masks)
+    # 指纹含生成参数（size）：改了半分辨率就不能复用旧 mask。
+    save_npz(out, masks, fingerprint=artifact_fingerprint(
+        data_dir, params={"kind": "surface", "size": int(size)}))
     return out
 
 

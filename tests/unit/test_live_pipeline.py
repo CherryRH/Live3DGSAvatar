@@ -416,7 +416,7 @@ def _cfg(**over):
 
 def test_live_source_produces_full_topology() -> None:
     """5023 顶点必须补成 5083，129 维参数必须组装正确。"""
-    if not (repo_root() / "data" / "FLAME2020").is_dir():
+    if not (repo_root() / "data" / "FLAME2023").is_dir():
         pytest.skip("缺少 FLAME 资产")
 
     src = LS.LiveSource(_cfg(), "cpu", client=_FakeClient())
@@ -431,7 +431,7 @@ def test_live_source_produces_full_topology() -> None:
 
 def test_live_source_caches_by_sequence() -> None:
     """同一 seq 只转换一次（渲染比追踪快时不能每帧重算）。"""
-    if not (repo_root() / "data" / "FLAME2020").is_dir():
+    if not (repo_root() / "data" / "FLAME2023").is_dir():
         pytest.skip("缺少 FLAME 资产")
 
     # 放宽过期时间：默认 1 s，机器繁忙时这个用例会"观测过期"而偶发失败
@@ -445,7 +445,7 @@ def test_live_source_caches_by_sequence() -> None:
 
 def test_live_source_stale_observation_is_unavailable() -> None:
     """过期判定：服务卡住后超过 max_age 的观测不可用。"""
-    if not (repo_root() / "data" / "FLAME2020").is_dir():
+    if not (repo_root() / "data" / "FLAME2023").is_dir():
         pytest.skip("缺少 FLAME 资产")
 
     src = LS.LiveSource(_cfg(**{"tracking.max_age_s": 0.5}), "cpu",
@@ -502,7 +502,7 @@ def test_live_source_survives_client_errors() -> None:
 
 def test_session_live_branch_uses_observation() -> None:
     """`_frame_inputs` 在 live 模式下应直接用观测，而不是读数据集。"""
-    if not (repo_root() / "data" / "FLAME2020").is_dir():
+    if not (repo_root() / "data" / "FLAME2023").is_dir():
         pytest.skip("缺少 FLAME 资产")
 
     from live3dgsavatar.app.session import Session

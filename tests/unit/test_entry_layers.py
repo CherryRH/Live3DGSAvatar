@@ -9,7 +9,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: 已完成迁移的数据流/评测入口（新增入口应加入此表）
 THIN_ENTRIES = (
     "render_test.py",
-    "train.py",
     "build_dataset.py",
 )
 
@@ -28,7 +27,7 @@ def test_commands_expose_main() -> None:
     import importlib
 
     modules = (
-        "render_test", "train", "build_dataset", "prepare_video", "matte",
+        "render_test", "build_dataset", "prepare_video", "matte",
         "build_regions",
     )
     for name in modules:

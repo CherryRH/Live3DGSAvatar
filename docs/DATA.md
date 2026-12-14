@@ -49,8 +49,9 @@ bash build_dataset.sh --video videos/crh_1 --name crh_new --limit 300
    （`live3dgsavatar.data.rgba.clean_edge_rgb`）。只改 RGB，不改 alpha；
    否则软边里会保留采集背景色，黑底 GT 上就是白边。
    这一步由 `build_dataset` 内部的 BiRefNet 抠图完成；边缘 RGB 用空间+颜色联合取色（`clean_edge_rgb`），避免发丝被染成肤色。
-6. 再用 SegFormer 衣服解析去掉 Upper-clothes/Dress，保留脸、头发、脖子和
-   露出的胸口；肩部衣服变透明，不额外增加训练 mask。
+6. **可选**：用 `--remove-clothes` 让 SegFormer 去掉 Upper-clothes/Dress，
+   保留脸、头发、脖子和露出的胸口；肩部衣服变透明，不额外增加训练 mask。
+   去衣效果不稳定，默认**保留上衣**；只有纯头/实验需要才显式开启。
    模型目录：`data/matting/birefnet_portrait/`、`data/matting/clothes_seg/`。
    下载：
    ```
@@ -98,7 +99,8 @@ Scene.dataset_frames 数据集总帧数
 `ManifestSource`：
 
 - `split="train" | "test" | "all"`；
-- `test_ratio` 默认 0.3，末尾 30% 作为留出集；
+- `split.mode` 默认 `all`（全部帧参与训练）；`tail` 才用 `test_ratio`（默认 0.3）
+  把末尾 30% 排除出训练；
 - 图像按需读取，带 LRU 缓存；`images.npy` 可选；
 - 读取时把 mask 外填成背景色，训练侧只处理 RGB。
 
@@ -150,18 +152,32 @@ K / w2c       [B,...] 可选，逐样本相机
 
 这些函数用于选角、统计与角度加权采样，不参与模型前向。
 
-## 6. 模型目录
+## 6. 数据集构建的抠图
 
-`models.py`：
+`build_dataset` 对视频默认跑 BiRefNet 生成 RGBA；如果输入帧**已经带 alpha**，
+会自动识别并跳过（不再对已抠好的图二次 matte），也可用 `--no-matte` 强制。
+已抠图的输入缺少 alpha 时会补不透明 alpha，由调用方保证背景已去除。
 
-- `models_root(cfg)`；
-- `list_models(cfg)`：扫描 `models/<对象>/<版本>/model.ply`；
-- `promote_model(source_ply, structure_config, report, target)`：把训练产物
-  复制成正式模型目录，附带 `config.yaml` 和报告。
+## 7. 模型目录（旧）
 
-模型目录只认 `model.ply`；结构按 PLY 内嵌注释 → `config.yaml` → `configs/render.yaml` 的顺序读取。
+`models.py` 仍保留旧目录工具（`models_root` / `list_models` / `promote_model`），
+服务 `render_test.py` 等"直接给 PLY"的路径；新流程的模型在 avatar 包里
+（`avatars/<subject>/<name>/models/model_<stage>.ply`），见 [`AVATAR.md`](AVATAR.md)。
 
-## 7. RDF 导出
+加载结构时按"PLY 内嵌 → avatar `profile.structure` → 旧目录 `config.yaml`"的顺序；
+新流程只用前两者。
+
+## 8. 修复图背景
+
+修复图渲染在灰底（`view_bg`），而 **SyncFix 本身只输出 RGB**（`inference.py`
+把输入/输出都转 RGB，模型没有 alpha 头），透明背景只能由后处理做。
+
+`repair.mask: auto`（默认）先跑 BiRefNet matte 取头/发轮廓，再与背景色键
+（`key_threshold`）取并集：matte 负责发丝软边，色键保住靠近浅灰底的白衣领。
+输出是**真 RGBA**（alpha=0 处 RGB=0），训练侧按 alpha 合成，不会再学到灰白边。
+旧值 `mask: render` 用 base 渲染 alpha 反解，SyncFix 把灰底画回来时会留下轮廓灰边。
+
+## 9. RDF 导出
 
 `tracking/tracked.py`：
 
@@ -169,3 +185,31 @@ K / w2c       [B,...] 可选，逐样本相机
 - `to_frames(dump, flame_dir)`：转成 `mesh + blend_weight`；
 - `frames_schema` / `load_frames_dir`：按目录批量读取；
 - 数据集构建和实时驱动共用同一套参数解释。
+
+RDF 仓库（RealDenseFace）现在是 `submodules/RealDenseFace`（git submodule）；
+`scripts/rdf_dump.py` / `scripts/rdf_bridge.py` 的默认 `--rdf-root` 指向它。
+它需要独立的 `realdenseface` 环境与自己的 CUDA 扩展，**不装进 `live3dgs`**。
+
+## 10. NeRSemble v2（外部测试数据集）
+
+官方下载器在 `submodules/nersemble-data`（只含代码，不含数据）：
+
+```bash
+pip install -e submodules/nersemble-data   # 或 pip install submodules/nersemble-data
+# 访问申请通过后，把 URL 写入 ~/.config/nersemble_data/.env
+nersemble-data list
+nersemble-data download /path/to/nersemble --participant 393 --camera 222200037
+```
+
+数据布局：`<pid>/sequences/<seq>/images/cam_<serial>.mp4`，
+`<pid>/calibration/camera_params.json`（`world_2_cam`，OpenCV 约定），
+以及 color calibration / metadata / 背景图。**主数据集不带 FLAME tracking**；
+只有 Mono FLAME Avatar benchmark 为 5 个人提供 `flame2023_tracking_v2`。
+因此 NeRSemble 测试需要先做"tracking + 视频 → 本仓库数据集"的转换
+（计划放在 `experiments/nersemble/`，不在内核里硬编码 NeRSemble 格式）。
+`submodules/RealDenseFace/preprocess_nersemble_v2.py` 已经能把 raw v2 的
+16 路视频做成共享 FLAME tracking（`flame_tracking/<seq>/tracking_results.npz`），
+可以直接作为转换器的输入。
+
+数据许可：申请制、教育/研究用途、禁止转发；数据放 `datasets/`（gitignore），
+不要入库。

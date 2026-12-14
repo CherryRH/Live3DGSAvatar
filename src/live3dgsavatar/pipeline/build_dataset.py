@@ -246,6 +246,24 @@ def _run_rdf(images: Path, out: Path, *, rdf_env: str,
     return subprocess.call(cmd)
 
 
+def _input_has_alpha(paths: list[Path], *, sample: int = 20) -> bool:
+    """抽样判断输入帧是否已经抠好（存在透明像素）。"""
+    import numpy as np
+    from PIL import Image
+
+    for path in paths[:sample]:
+        try:
+            with Image.open(path) as im:
+                if "A" not in im.getbands():
+                    continue
+                alpha = np.asarray(im.getchannel("A"))
+                if (alpha < 250).mean() > 0.01:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def _run_video(args, cfg) -> int:
     import shutil
     import sys
@@ -277,20 +295,41 @@ def _run_video(args, cfg) -> int:
     if _run_module("live3dgsavatar.commands.prepare_video", argv) != 0:
         return 1
 
-    keep_clothes = bool(_cfg(args, cfg, "keep_clothes", "keep_clothes", False))
-    print(f"[build_dataset] BiRefNet 抠图{'（保留衣服）' if keep_clothes else ' + 去衣服'}",
-          flush=True)
-    matte_argv = ["--input", str(stage / "input"),
-                  "--out", str(stage / "images_birefnet"),
-                  "--model", str(repo_root() / "data" / "matting" / "birefnet_portrait"),
-                  "--clothes-model", str(repo_root() / "data" / "matting" / "clothes_seg"),
-                  "--force"]
-    if keep_clothes:
-        matte_argv.append("--keep-clothes")
-    if _run_module("live3dgsavatar.commands.matte", matte_argv) != 0:
-        return 1
-    shutil.rmtree(stage / "images", ignore_errors=True)
-    (stage / "images_birefnet").rename(stage / "images")
+    # 输入帧已经带 alpha（调用方先抠过）时不再跑 BiRefNet：
+    # 对"已经抠好的图"再 matte 一次既慢，又会把衣领/发丝啃掉。
+    input_pngs = sorted((stage / "input").glob("*.png"))
+    pre_matted = _input_has_alpha(input_pngs) if input_pngs else False
+    if getattr(args, "no_matte", False) or pre_matted:
+        print(f"[build_dataset] 跳过 BiRefNet：输入已带 alpha"
+              f"{'（--no-matte）' if getattr(args, 'no_matte', False) else '（自动检测）'}",
+              flush=True)
+        if (stage / "images").is_dir():
+            shutil.rmtree(stage / "images")
+        (stage / "images").mkdir(parents=True, exist_ok=True)
+        for p in input_pngs:
+            # 输入可能是 RGB（--no-matte 强制但没 alpha）：补不透明 alpha，
+            # 由调用方自己保证背景已去掉；否则后续 GT mask 会全 0。
+            im = Image.open(p).convert("RGBA")
+            im.save(stage / "images" / p.name)
+        keep_clothes = True
+    else:
+        if getattr(args, "remove_clothes", False):
+            keep_clothes = False
+        else:
+            keep_clothes = bool(_cfg(args, cfg, "keep_clothes", "keep_clothes", True))
+        print(f"[build_dataset] BiRefNet 抠图"
+              f"{'（保留衣服）' if keep_clothes else ' + 去衣服'}", flush=True)
+        matte_argv = ["--input", str(stage / "input"),
+                      "--out", str(stage / "images_birefnet"),
+                      "--model", str(repo_root() / "data" / "matting" / "birefnet_portrait"),
+                      "--clothes-model", str(repo_root() / "data" / "matting" / "clothes_seg"),
+                      "--force"]
+        if keep_clothes:
+            matte_argv.append("--keep-clothes")
+        if _run_module("live3dgsavatar.commands.matte", matte_argv) != 0:
+            return 1
+        shutil.rmtree(stage / "images", ignore_errors=True)
+        (stage / "images_birefnet").rename(stage / "images")
 
     rdf_env = str(_cfg(args, cfg, "rdf_env", "rdf_env", "realdenseface"))
     print(f"[build_dataset] RDF 跟踪（{rdf_env}）", flush=True)
@@ -318,9 +357,34 @@ def _run_video(args, cfg) -> int:
     if not bool(_cfg(args, cfg, "keep_stage", "keep_stage", False)):
         shutil.rmtree(stage, ignore_errors=True)
 
+    if bool(_cfg(args, cfg, "force", "force", False)):
+        dropped = _drop_derived(out_dir)
+        if dropped:
+            print("[build_dataset] --force：丢弃旧派生缓存 "
+                  + ", ".join(dropped), flush=True)
     _ensure(args, cfg, out_dir)
     print(f"[build_dataset] 完成：{out_dir}")
     return 0
+
+
+#: `--force` 重建时必须一起丢掉的派生缓存（都依赖帧数/分辨率/裁切）。
+DERIVED_ASSETS = ("surface_masks.npz", "region_masks.npz", "images.npy",
+                  "images.npy.json", "masks.json", "torso_asset.npz")
+
+
+def _drop_derived(out_dir: Path) -> list[str]:
+    """删除上一版数据集的派生缓存；返回实际删掉的文件名。
+
+    不删的话，重建后训练会静默复用旧 mask / 旧图像缓存：帧数变少时
+    `masks[i]` 直接 IndexError，帧数不变时更糟——用错 mask 训练，指标正常。
+    """
+    dropped: list[str] = []
+    for name in DERIVED_ASSETS:
+        path = Path(out_dir) / name
+        if path.is_file():
+            path.unlink()
+            dropped.append(name)
+    return dropped
 
 
 def _ensure(args, cfg, out_dir: Path) -> None:
@@ -332,8 +396,11 @@ def _ensure(args, cfg, out_dir: Path) -> None:
     from live3dgsavatar.data.build.ensure import ensure_dataset_assets
 
     print("[build_dataset] 补全轻资产（surface/region）", flush=True)
+    # `force` 必须透传：否则 `--force` 重建了数据、派生缓存却照旧复用
+    # （帧数变少会让训练在取 mask 时 IndexError）。
     produced = ensure_dataset_assets(
-        out_dir, cache=bool(cfg.get("dataset.build.image_cache", False)))
+        out_dir, force=bool(_cfg(args, cfg, "force", "force", False)),
+        cache=bool(cfg.get("dataset.build.image_cache", False)))
     for name, file in produced.items():
         print(f"  {name:8s} {file}")
 
@@ -386,5 +453,5 @@ def run(args) -> int:
         return 1
 
     _ensure(args, cfg, out_dir)
-    print(f"提示：python scripts/train_base.py --subject {out_dir.name} --work-name <版本>")
+    print(f"提示：用 avatar 的 init + train --stage fit 训练 {out_dir.name}，再渲染/评测")
     return 0

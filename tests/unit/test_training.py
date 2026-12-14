@@ -153,15 +153,6 @@ def test_objective_mask_weight_includes_background() -> None:
     assert p1["l1"] == pytest.approx(0.5, rel=1e-5)
 
 
-def test_objective_surface_terms() -> None:
-    """硬表面阶段按 extras 计入真实视角的 surface_spill。"""
-    total, parts = Objective(l1=0.0, surface_spill=3.0)(
-        pred=torch.zeros(1, 3, 4, 4), target=torch.zeros(1, 3, 4, 4),
-        extras={"surface_spill": torch.tensor(0.2)})
-    assert float(total) == pytest.approx(0.6, abs=1e-6)
-    assert parts["surface_spill"] == pytest.approx(0.2)
-
-
 def test_objective_alpha_term() -> None:
     pred = torch.zeros(1, 3, 4, 4)
     target = torch.zeros(1, 3, 4, 4)
@@ -605,16 +596,12 @@ def test_trainer_closes_prefetch_source_on_exit() -> None:
 # --------------------------------------------------------- 比例切分/混训 --
 
 
-def test_split_by_ratio_matches_expected_counts(tmp_path) -> None:
-    """`test_ratio=0.1` 表示末尾 10% 作验证（不再用固定帧数）。"""
+def _write_dataset(root, n: int, v: int = 8) -> None:
+    """写一个最小可加载的数据集（只有帧号、没有真实像素）。"""
     import numpy as np
+    from PIL import Image
 
-    from live3dgsavatar.data.sources import ManifestSource
-
-    n, v = 100, 8
-    root = tmp_path / "ds"
-    (root / "images").mkdir(parents=True)
-    (root / "render_inputs.npz").parent.mkdir(parents=True, exist_ok=True)
+    (root / "images").mkdir(parents=True, exist_ok=True)
     np.savez(root / "render_inputs.npz",
              mesh=np.zeros((n, v, 3), np.float32),
              blend_weight=np.zeros((n, 129), np.float32),
@@ -622,28 +609,57 @@ def test_split_by_ratio_matches_expected_counts(tmp_path) -> None:
              w2v=np.eye(4, dtype=np.float64),
              width=np.int64(512), height=np.int64(512),
              names=np.array([f"{i:05d}" for i in range(n)]))
-    from PIL import Image
-
     for i in range(n):
         Image.fromarray(np.zeros((512, 512, 4), np.uint8)).save(
             root / "images" / f"{i:05d}.png")
 
-    tr = ManifestSource(root, split="train", test_ratio=0.1)
-    te = ManifestSource(root, split="test", test_ratio=0.1)
+
+def test_split_by_ratio_matches_expected_counts(tmp_path) -> None:
+    """旧口径 `test_ratio=0.1` 表示末尾 10% 不作训练（`split_mode="tail"`）。"""
+    from live3dgsavatar.data.sources import ManifestSource
+
+    root = tmp_path / "ds"
+    _write_dataset(root, n=100)
+
+    # 旧口径（tail）：显式要求才把末尾 10% 排除在训练之外
+    tr = ManifestSource(root, split="train", test_ratio=0.1, split_mode="tail")
+    te = ManifestSource(root, split="test", test_ratio=0.1, split_mode="tail")
     assert len(tr) == 90 and len(te) == 10
     # 验证集是**末尾** 10%：从第 90 帧起
     assert te._index[0] == 90 and tr._index[-1] == 89
 
 
-def test_split_ratio_rejects_out_of_range() -> None:
+def test_default_split_trains_on_all_frames(tmp_path) -> None:
+    """默认 `split.mode=all`：全部帧参与训练，监控集只是抽样。
+
+    这是 2026-12-12 的口径变更：不再留 30% 做留出集，评测改成角度分层
+    （见 docs/EVALUATION.md）。监控集必须在训练集内部 —— 它只用于选
+    checkpoint，不能当成泛化指标。
+    """
     import numpy as np
 
-    from live3dgsavatar.data.sources import ManifestSource
+    from live3dgsavatar.data.sources import ManifestSource, supervised_end
 
-    src = ManifestSource.__new__(ManifestSource)
-    src._n_all = 10
+    assert supervised_end(100) == 100                      # all
+    assert supervised_end(100, split_mode="tail") == 70     # 旧口径
+    assert supervised_end(3, split_mode="tail") == 2        # 至少留 1 帧
+    assert supervised_end(1, split_mode="tail") == 1        # 单帧不切
+
+    root = tmp_path / "ds"
+    _write_dataset(root, n=50)
+    tr = ManifestSource(root, split="train")
+    mo = ManifestSource(root, split="monitor", monitor_frames=8)
+    assert len(tr) == 50
+    assert len(mo) == 8
+    assert set(mo._index) <= set(tr._index), "监控集必须来自训练用到的帧"
+    assert mo._index == sorted(mo._index)
+
+
+def test_split_ratio_rejects_out_of_range() -> None:
+    from live3dgsavatar.data.sources import supervised_end
+
     with pytest.raises(ValueError, match="test_ratio"):
-        ManifestSource._select_split(src, "train", 1.5)
+        supervised_end(10, split_mode="tail", test_ratio=1.5)
 
 
 def test_objective_applies_sample_weight() -> None:
@@ -756,7 +772,7 @@ def test_manifest_source_excludes_frames() -> None:
     from live3dgsavatar.data.sources import ManifestSource
 
     root = Path(__file__).resolve().parent.parent.parent
-    data = root / "datasets" / "crh_1"
+    data = root / "datasets" / "crh"
     if not (data / "render_inputs.npz").is_file():
         pytest.skip("缺少仓库内数据集")
 
@@ -810,57 +826,6 @@ def test_angle_weights_favours_large_yaw() -> None:
     assert w[2] > w[1] > w[0]
 
 
-def test_train_cli_exposes_warm_start_and_novel_view() -> None:
-    from live3dgsavatar.commands import train as m
-    a = m.parse_args(["--subject", "a", "--work-name", "b"])
-    assert a.init_ply is None
-    assert a.lr_scale == 1.0
-    assert a.force is False
-    assert a.nv_every is None and a.nv_spill_weight is None
-    assert a.ssim_weight is None and a.lpips_weight is None
-    b = m.parse_args(["--subject", "a", "--work-name", "b",
-                      "--init-ply", "x.ply", "--lr-scale", "0.2",
-                      "--force", "--nv-every", "4",
-                      "--nv-spill-weight", "0.05", "--nv-spill-margin", "12",
-                      "--nv-yaws", "-40", "40"])
-    assert str(b.init_ply) == "x.ply"
-    assert b.lr_scale == 0.2
-    assert b.force is True
-    assert b.nv_every == 4
-    assert b.nv_spill_weight == 0.05
-    assert b.nv_spill_margin == 12
-    assert b.nv_yaws == [-40.0, 40.0]
-    c = m.parse_args(["--subject", "a", "--work-name", "b",
-                      "--ssim-weight", "0.02", "--lpips-weight", "0.01",
-                      "--lpips-from", "20000"])
-    assert c.ssim_weight == 0.02
-    assert c.lpips_weight == 0.01
-    assert c.lpips_from == 20000
-
-def test_hard_surface_terms_align_short_axis() -> None:
-    """贴面/法线/法向尺度三项在理想高斯上应接近 0。"""
-    from live3dgsavatar.core.types import GaussianSet, Mesh
-    from live3dgsavatar.training.geometry import hard_surface_terms
-
-    mesh = Mesh(
-        verts=torch.tensor([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
-                             [0.0, 1.0, 0.0]]]),
-        faces=torch.tensor([[0, 1, 2]]), uvs=torch.zeros(3, 2),
-        uv_faces=torch.tensor([[0, 1, 2]]))
-    g = GaussianSet(
-        xyz=torch.tensor([[[1 / 3, 1 / 3, 0.0]]]),
-        rotation=torch.tensor([[[1.0, 0, 0, 0]]]),
-        scaling=torch.tensor([[[0.1, 0.1, 0.01]]]),
-        opacity=torch.ones(1, 1, 1), color=torch.zeros(1, 1, 1, 3),
-        space="world")
-    bary = torch.tensor([[1 / 3, 1 / 3, 1 / 3]])
-    terms = hard_surface_terms(g, mesh, torch.tensor([0]), bary)
-    assert float(terms["surface_point"]) < 1e-8
-    assert float(terms["surface_normal"]) < 1e-6
-    assert float(terms["surface_scale"]) == 0.0
-
-
-
 # ------------------------------------------------ 分裂后的优化器参数刷新 --
 
 
@@ -903,8 +868,8 @@ def test_target_image_rgb_is_padded_to_rgba() -> None:
     """内核固定按 RGBA 读第 4 通道；只给 RGB 会越界读一整张平面。
 
     这不是"少一个通道的小问题"：越界读是否触发 CUDA illegal memory
-    access 取决于显存分配位置，表现为随机崩溃（hard_surface 训练起手
-    就炸、验证/存档阶段炸，重启后又可能正常）。
+    access 取决于显存分配位置，表现为随机崩溃（旧训练器起手就炸、
+    验证/存档阶段炸，重启后又可能正常）。
     """
     from live3dgsavatar.core.render.rasterizer import _normalize_target_image
     from live3dgsavatar.core.types import Camera

@@ -18,25 +18,16 @@ from live3dgsavatar.training.schedule import EarlyStopping
 from live3dgsavatar.training.trainer import (CheckpointHook, LogHook, Trainer,
                                              ValidationHook)
 
-#: 早停判据指标在各阶段的默认值
-DEFAULT_METRIC = {"hard_surface": "psnr_surface"}
 #: `psnr` 系指标的打印标签
-METRIC_LABELS = {"psnr": "PSNR（mask 内）", "psnr_surface": "表面 PSNR",
-                 "score": "score"}
+METRIC_LABELS = {"psnr": "PSNR（mask 内）", "score": "score"}
 
 
-def resolve_metric(stage: str, early_metric: str | None) -> str:
-    """早停指标：显式值优先，否则按阶段取默认；顺带挡掉不成立的选择。
-
-    指标必须真的会被算出来，否则 `ValidationHook` 永远不 update，跑满预算
-    却没有 best 模型。
-    """
-    metric = early_metric or DEFAULT_METRIC.get(stage, "score")
-    if metric == "psnr_surface" and stage != "hard_surface":
+def resolve_metric(early_metric: str | None) -> str:
+    """早停指标：显式值优先，默认 score。"""
+    metric = early_metric or "score"
+    if metric == "psnr_surface":
         raise SystemExit(
-            "[error] --early-metric psnr_surface 只适用于 --stage hard_surface")
-    if metric == "score" and stage == "hard_surface":
-        raise SystemExit("[error] --early-metric score 只适用于 base 阶段")
+            "[error] --early-metric psnr_surface 属于已删除的几何初始化阶段")
     return metric
 
 
@@ -56,7 +47,7 @@ class CheckpointManager:
         log_every: 日志行间隔
     """
 
-    def __init__(self, *, avatar, out_dir: Path, stage: str, val_source,
+    def __init__(self, *, avatar, out_dir: Path, val_source,
                  evaluate: Callable, eval_every: int, patience: int,
                  min_delta: float, early_stop_after: int, save_every: int,
                  early_metric: str | None = None,
@@ -64,8 +55,7 @@ class CheckpointManager:
                  log_every: int = 100) -> None:
         self.avatar = avatar
         self.out_dir = Path(out_dir)
-        self.stage = stage
-        self.metric_name = resolve_metric(stage, early_metric)
+        self.metric_name = resolve_metric(early_metric)
         self.last_eval = last_eval if last_eval is not None else {}
         #: 墙钟：`t0` 在 `start()` 里置位，不把数据加载/预处理算进训练时间
         self.timing: dict = {"t0": None, "best": None, "saves": []}

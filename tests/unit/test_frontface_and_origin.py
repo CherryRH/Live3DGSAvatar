@@ -1,0 +1,93 @@
+"""回环监听/Origin/截图名 与 `frontface` 的未绑定行处理。
+
+前三条是安全边界（"本地单用户工具"的假设必须由代码守住），
+最后一条是"负索引静默取到最后一个三角面"的回归。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import live3dgsavatar  # noqa: E402, F401
+
+
+# ------------------------------------------------------------ 安全边界 --
+
+def test_capture_stem_only_accepts_a_plain_filename() -> None:
+    from live3dgsavatar.app.server import capture_stem
+
+    assert capture_stem("shot-01") == "shot-01"
+    assert capture_stem("../../etc/passwd") == "passwd"   # 取 basename
+    assert capture_stem("/tmp/x") == "x"
+    assert capture_stem("a b") is None                    # 空格/非法字符
+    assert capture_stem(".") is None and capture_stem("..") is None
+    assert capture_stem("x" * 65) is None                 # 长度上限
+
+
+class _FakeWS:
+    def __init__(self, origin: str | None) -> None:
+        self.headers = {} if origin is None else {"origin": origin}
+
+
+class _FakeCfg:
+    def __init__(self, host: str = "localhost") -> None:
+        self._host = host
+
+    def get(self, key, default=None):
+        return {"app.host": self._host}.get(key, default)
+
+
+def test_origin_allowed_only_for_loopback() -> None:
+    from live3dgsavatar.app.server import _origin_allowed
+
+    cfg = _FakeCfg()
+    assert _origin_allowed(_FakeWS(None), cfg), "非浏览器客户端不带 Origin"
+    assert _origin_allowed(_FakeWS("http://localhost:8000"), cfg)
+    assert _origin_allowed(_FakeWS("http://127.0.0.1:8000"), cfg)
+    # 跨站页面：必须拒绝（否则任何网页都能驱动头像/写截图）
+    assert not _origin_allowed(_FakeWS("http://evil.example.com"), cfg)
+    # 显式配置成局域网地址时才放行同名 origin
+    assert _origin_allowed(_FakeWS("http://192.168.1.9:8000"),
+                           _FakeCfg("192.168.1.9"))
+
+
+# ------------------------------------------------- frontface 的哨兵值 --
+
+def test_frontface_does_not_use_last_face_for_unbound_rows() -> None:
+    """`face_id = -1` 的未绑定行不能借用"最后一个三角面"的法线。"""
+    from live3dgsavatar.core.render.frontface import frontface_gaussians
+    from live3dgsavatar.core.types import Camera, GaussianSet, Mesh
+
+    # 两个三角面：0 号法线 +z，1 号法线 -z（朝向相反）
+    verts = torch.tensor([[
+        [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0],      # tri 0 → +z
+        [-1.0, -1.0, 1.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0],      # tri 1 → -z
+    ]])
+    faces = torch.tensor([[0, 1, 2], [3, 4, 5]])
+    uvs = torch.zeros(6, 2)
+    mesh = Mesh(verts=verts, faces=faces, uvs=uvs, uv_faces=faces)
+
+    n = 2
+    # 薄轴 = z 的圆片，朝 +z；放在相机前方（w2c=I 时相机朝 -z 看）
+    gaussians = GaussianSet(
+        xyz=torch.tensor([[[0.0, 0.0, -2.0], [0.0, 0.0, -2.0]]]),
+        rotation=torch.tensor([[[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]),
+        scaling=torch.tensor([[[0.01, 0.01, 0.0001], [0.01, 0.01, 0.0001]]]),
+        opacity=torch.ones(1, n, 1),
+        color=torch.zeros(1, n, 1, 3),
+        space="world")
+    K = torch.tensor([[[50.0, 0.0, 4.0], [0.0, 50.0, 4.0], [0.0, 0.0, 1.0]]])
+    camera = Camera(K=K, w2c=torch.eye(4)[None], width=8, height=8)
+
+    out = frontface_gaussians(gaussians, camera, mesh,
+                              face_id=torch.tensor([-1, -1]))
+    # 两行都应保留（fallback 用旋转最扁轴 = +z，正对相机）
+    assert torch.allclose(out.opacity, gaussians.opacity), (
+        "未绑定行被 -1 索引到了最后一个面（法线 -z），整组被剔除")

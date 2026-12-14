@@ -18,8 +18,10 @@ def build_cache(data_dir: Path, out: Path) -> Path:
             raise ValueError(f"{manifest} 缺少 names 字段（无法对齐图像顺序）")
         names = [str(n) for n in d["names"]]
 
-    arrays = []
-    for name in names:
+    # 预分配后逐张填：以前先 list 再 np.stack，峰值是数据集的 2 倍
+    # （3.3 GiB 数据集要 6.6 GiB）。现在只多出当前这一张图。
+    stack = None
+    for index, name in enumerate(names):
         path = data_dir / "images" / f"{name}.png"
         if not path.is_file():
             path = data_dir / "images" / name
@@ -28,14 +30,19 @@ def build_cache(data_dir: Path, out: Path) -> Path:
         arr = np.array(Image.open(path))
         if arr.ndim == 2:
             arr = np.stack([arr] * 3, axis=-1)
-        arrays.append(arr)
+        if stack is None:
+            stack = np.empty((len(names),) + arr.shape, dtype=np.uint8)
+        elif arr.shape != stack.shape[1:]:
+            raise ValueError(
+                f"图像尺寸不一致，无法打包：{(stack.shape[1:], arr.shape)}")
+        stack[index] = arr
+    if stack is None:
+        raise ValueError("没有可打包的图像")
+    # 指纹（含帧数/尺寸/manifest mtime）写在同名 sidecar，读取侧可判过期。
+    from ..artifact import artifact_fingerprint, save_npy
 
-    shapes = {a.shape for a in arrays}
-    if len(shapes) != 1:
-        raise ValueError(f"图像尺寸不一致，无法打包：{sorted(shapes)}")
-    stack = np.stack(arrays).astype(np.uint8)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    np.save(out, stack)
+    save_npy(out, stack, fingerprint=artifact_fingerprint(
+        data_dir, params={"kind": "images_cache"}))
     return out
 
 

@@ -10,7 +10,8 @@ dataset:
     size: 512
     head_factor: 2.75
     top_margin: 0.08
-    # 保留上衣：训练/评测需要肩部或全图目标时打开。
+    # 默认保留上衣（SegFormer 去衣效果不稳定，作为显式可选项）。
+    # 需要去衣时加 `--remove-clothes`；需要肩部/全图目标时保留本值 true。
     keep_clothes: true
     keep_images: false
     keep_stage: false

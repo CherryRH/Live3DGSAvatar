@@ -36,6 +36,7 @@ export class Controls {
       // 模型
       subject: root.querySelector("#f-subject"),
       workName: root.querySelector("#f-work-name"),
+      stage: root.querySelector("#f-model-stage"),
       loadModel: root.querySelector("#btn-load"),
       modelInfo: root.querySelector("#model-info"),
       // 播放条
@@ -86,7 +87,13 @@ export class Controls {
    */
   applyModels(payload) {
     if (!payload) return;
-    this._models = payload.models ?? [];
+    // 新后端返回 `avatars`（对象/名字/阶段）；旧后端返回 `models`，做一次兼容
+    this._models = (payload.avatars ?? payload.models ?? []).map((m) => ({
+      subject: m.subject,
+      name: m.name ?? m.work_name ?? "",
+      stages: m.stages ?? [],
+      selected: m.selected ?? "",
+    }));
     const subjects = [...new Set(this._models.map((m) => m.subject))];
     const el = this.el.subject;
     if (typeof el?.replaceChildren === "function") {
@@ -94,20 +101,36 @@ export class Controls {
     }
     const want = payload.current?.subject;
     if (want && subjects.includes(want)) el.value = want;
-    this._fillWorkNames(payload.current?.work_name);
+    this._fillWorkNames(payload.current?.name ?? payload.current?.work_name);
+    this._fillStages(payload.current?.stage);
   }
 
   _fillWorkNames(want) {
     const el = this.el.subject;
     const names = this._models
       .filter((m) => m.subject === el?.value)
-      .map((m) => m.work_name);
+      .map((m) => m.name);
     const target = this.el.workName;
     if (typeof target?.replaceChildren === "function") {
       target.replaceChildren(...names.map((n) => new Option(n, n)));
     }
     if (want && names.includes(want)) target.value = want;
     else if (names.length) target.value = names[0];
+    this._fillStages();
+  }
+
+  _fillStages(want) {
+    const target = this.el.stage;
+    if (!target) return;
+    const item = this._models.find((m) => m.subject === this.el.subject?.value
+      && m.name === this.el.workName?.value);
+    const stages = item?.stages ?? [];
+    if (typeof target.replaceChildren === "function") {
+      target.replaceChildren(...stages.map((s) => new Option(s, s)));
+    }
+    const prefer = want || item?.selected;
+    if (prefer && stages.includes(prefer)) target.value = prefer;
+    else if (stages.length) target.value = stages[stages.length - 1];
   }
 
   /**
@@ -183,12 +206,15 @@ export class Controls {
     //    若照写会把已经自动选好的第一项清空（曾经因此"对象选了、版本空着"）。
     const subjectOk = Boolean(state.subject)
       && [...(el.subject.options ?? [])].some((o) => o.value === state.subject);
+    const wantName = state.name ?? state.work_name;
     if (subjectOk) {
       el.subject.value = state.subject;
-      this._fillWorkNames(state.work_name);
-    } else if (Boolean(state.work_name)
-        && [...(el.workName.options ?? [])].some((o) => o.value === state.work_name)) {
-      el.workName.value = state.work_name;
+      this._fillWorkNames(wantName);
+      if (state.stage) this._fillStages(state.stage);
+    } else if (Boolean(wantName)
+        && [...(el.workName.options ?? [])].some((o) => o.value === wantName)) {
+      el.workName.value = wantName;
+      if (state.stage) this._fillStages(state.stage);
     }
 
     const model = state.model;
@@ -271,14 +297,16 @@ export class Controls {
     // ---- 模型 ----
     // 换对象要重填"版本"下拉框（同一对象可能有多个 work_name）
     el.subject?.addEventListener("change", () => this._fillWorkNames());
+    el.workName?.addEventListener("change", () => this._fillStages());
     el.loadModel.addEventListener("click", () => {
       const subject = el.subject.value.trim();
-      const workName = el.workName.value.trim();
-      if (!subject || !workName) {
-        this.showModelError("subject 与 work_name 都不能为空");
+      const name = el.workName.value.trim();
+      const stage = el.stage?.value?.trim() ?? "";
+      if (!subject || !name) {
+        this.showModelError("subject 与 name 都不能为空");
         return;
       }
-      this.handlers.onLoadModel({ subject, work_name: workName });
+      this.handlers.onLoadModel({ subject, name, stage });
     });
 
     // ---- 播放条 ----

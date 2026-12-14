@@ -1,21 +1,56 @@
 # Live3DGSAvatar
 
-面向视频通话/实时驱动的 3DGS 头部与上半身重建。输入单目视频或 RDF 跟踪结果，
-训练可驱动高斯模型，支持留出集评测、大角度检查、浏览器预览与实时驱动。
+面向视频通话/实时驱动的 3DGS 头部重建。输入单目视频或 RDF 跟踪结果，
+训练可驱动高斯模型，支持按角度分层的全量评测、大角度检查、浏览器预览与实时驱动。
 
-## 模型家族
+## 训练分阶段
 
-| 家族 | 拓扑 | mask | 初始权重 | 入口 |
-|---|---|---|---|---|
-| `rgb` | 纯 FLAME 头 | full | UV 从零 | `train_rgb.sh` |
-| `base` | 纯 FLAME 头 | surface | UV 从零 | `train_base.sh` |
-| `avatar` | 纯 FLAME 头 | surface | UV 从零 + 修复图 | `train_avatar.sh` |
-| `unified` | FLAME 头 + 静态躯干 | full | `avatar` 头 + 躯干资产 | `train_unified.sh` |
-| `growth` | FLAME 头 + 自由肩壳 | full | 纯头模型 + 颈根环出生 | `train_growth.sh` |
+头层按 `init → fit → repair` 三个阶段训练，产物是一个 **avatar 包**：
 
-家族定义在 `configs/models.yaml`；拓扑、mask、扩展能力不在入口重复。
+| 阶段 | 做什么 | 产物 |
+|---|---|---|
+| `init` | 建 UV 绑定 + 按阶段参数初始化 | `stages/01-init/` |
+| `fit` | 稳定头层（surface mask + 新视角监督） | `models/model_fit.ply` |
+| `repair` | 在 fit 上补大角度（修复图混采） | `models/model_repair.ply` |
+
+形状（tex/D/K/MLP）在 `init` 时写进 `profile.yaml`，之后所有模型自动按这个形状；
+初始化方式（球/盘）属于 fit 的阶段参数（`configs/stages/fit.yaml`）。
+
+两条扩展路线（`unified` 静态躯干、`growth` 自由肩壳）已隔离到 `experiments/`，
+不参与内核重构；需要时再整合。
+
+## 产物：avatar 包
+
+一个目录 = 一个训练产物的完整个体：`avatars/<对象>/<名字>/` 里放
+`profile.yaml`（唯一契约：形状/mask/runtime/阶段参数）、`models/model_<stage>.ply`
+（可渲染模型）、`stages/`（训练过程）、`data/`（缓存）、`eval/`（评测证据）。
+详见 [`docs/AVATAR.md`](docs/AVATAR.md)。
+
+```bash
+./avatar.sh init  --dataset user1 --name avatar            # 建包 + UV 初始化
+./avatar.sh train avatars/user1/avatar --stage fit         # fit（默认参数）
+./avatar.sh train avatars/user1/avatar --stage repair       # repair（依赖 fit）
+./avatar.sh eval  avatars/user1/avatar --stage repair --frames 200
+./avatar.sh ls                                             # 一行一个模型清单
+./avatar.sh verify avatars/user1/avatar                    # 契约/校验和检查
+./avatar.sh import models/user1/avatar                     # 历史模型迁入（不重训）
+```
 
 ## 快速开始
+
+外部源码用 git submodule 固定（首次检出/换机器先补齐）：
+
+```bash
+git clone --recurse-submodules <repo>
+# 或者已有 checkout：
+git submodule update --init --recursive
+```
+
+`submodules/` 里：`SyncFix/`（修复图）、`RealDenseFace/`（RDF 追踪）、
+`nersemble-data/`（NeRSemble v2 下载器）、`nvdiffrast/`（v0.4.0）、
+`fused-ssim/`（1.0.0）。`diff-gaussian-rasterization/` 仍是 vendored：
+RGBAvatar 的改版没有独立上游仓库，无法用标准 submodule 固定（原因见
+[`submodules/ATTRIBUTION.md`](submodules/ATTRIBUTION.md)）。
 
 ```bash
 bash setup_env.sh
@@ -24,36 +59,33 @@ conda activate live3dgs
 # 数据：视频 → input/ + images/ + render_inputs.npz，并自动生成
 # surface mask、region mask、images.npy 缓存
 bash build_dataset.sh --video videos/<对象> --name <对象>
-# 需要肩部/躯干监督（growth、unified、全图评测）时保留上衣
-bash build_dataset.sh --video videos/<对象> --name <对象> --keep-clothes
+# 默认保留上衣；去衣是显式可选项（SegFormer 效果不稳定）
+bash build_dataset.sh --video videos/<对象> --name <对象>
+bash build_dataset.sh --video videos/<对象> --name <对象> --remove-clothes
 
-# 纯头
-bash train_base.sh --subject <对象>
-bash train_avatar.sh --subject <对象>
-bash train_rgb.sh --subject <对象>
+# 头层三阶段（产物进 avatars/<对象>/<名字>/）
+./avatar.sh init  --dataset <对象> --name <名字>
+./avatar.sh train avatars/<对象>/<名字> --stage fit
+./avatar.sh train avatars/<对象>/<名字> --stage repair
 
-# 带躯干
-bash train_growth.sh --subject <对象> --init-work avatar
-bash train_unified.sh --subject <对象>
-
-# 评测
-python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mode heldout --frames -1
-python scripts/eval_work.py --subject <对象> --work <版本>
+# 评测：默认按 |yaw| 分层抽样 200 帧，报告里同时给整体指标与分桶指标
+./avatar.sh eval avatars/<对象>/<名字> --stage repair --frames 200
+# 出最终报告时评全部帧（量大）
+python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mode all
+# 产物：output/render_test/<对象>/<版本>/{report.json, showcase.png, showcase_head_turn.png}
 ```
 
-修复图由纯头模型渲染（默认 `base`），只决定修复图来源，不是初始化权重；
-`unified` 的头层用 `--head-work`。数据集的 surface/region mask 与图像缓存由
+修复图由 `repair` 阶段用 fit 模型渲染生成，存在 avatar 内（`data/repairs/`），
+不再写 `datasets/<对象>/repair/`。数据集的 surface/region mask 与图像缓存由
 `build_dataset.py` 自动生成；缺失时训练/评测会自动补全。
 
-## 训练入口
+## 入口
 
-| 脚本 | 家族 | 实现 |
-|---|---|---|
-| `train_rgb.sh` | rgb | 各向同性、黑底、无 spill/alpha/修复图 |
-| `train_base.sh` | base | spill/alpha + 近表面 offset / UV 颜色扩散 |
-| `train_avatar.sh` | avatar | 盘状初始化、低 lr、surface mask、修复图、可选加密 |
-| `train_unified.sh` | unified | 合并头 + 静态躯干，复合拓扑续训 |
-| `train_growth.sh` | growth | 从纯头模型出生自由肩壳（2.5D） |
+| 命令 | 作用 |
+|---|---|
+| `./avatar.sh` | 唯一训练/评测入口（init/fit/repair、eval、import、copy、verify、gc） |
+| `python scripts/render_test.py` | 直接评测某个 PLY（旧模型对照/临时实验） |
+| `python scripts/build_dataset.py` | 构建数据集（视频 → 帧/mask/缓存） |
 
 ## 配置
 
@@ -61,15 +93,15 @@ python scripts/eval_work.py --subject <对象> --work <版本>
 
 | 文件 | 内容 |
 |---|---|
-| `configs/models.yaml` | 家族、拓扑、默认 mask、扩展能力 |
-| `configs/train.yaml` | 所有家族共用的训练参数 |
-| `configs/train_<family>.yaml` | 家族特有参数 |
-| `configs/system.yaml` / `render.yaml` | 路径、设备、渲染、模型结构 |
+| `configs/stages/{init,fit,repair}.yaml` | 三个阶段的**完整默认参数** |
+| `configs/instances/*.yaml` | 实例覆盖（变体实验，如 rgb 效果） |
+| `configs/system.yaml` / `render.yaml` / `model*.yaml` | 路径、设备、渲染、形状模板 |
 
 完整字段说明见 [`docs/CONFIG.md`](docs/CONFIG.md)。
 
 ## 文档
 
+- [`docs/AVATAR.md`](docs/AVATAR.md)：avatar 包（目录、契约、命令、不变量）
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：分层、模块、数据流
 - [`docs/CORE.md`](docs/CORE.md)：高斯、形变、渲染、PLY
 - [`docs/DATA.md`](docs/DATA.md)：数据集、场景、样本源、FLAME
@@ -77,8 +109,8 @@ python scripts/eval_work.py --subject <对象> --work <版本>
 - [`docs/MODELS.md`](docs/MODELS.md)：模型家族、头/头发/躯干语义
 - [`docs/CONFIG.md`](docs/CONFIG.md)：全部配置项
 - [`docs/EVALUATION.md`](docs/EVALUATION.md)：指标口径与报告
-- [`docs/GROWTH.md`](docs/GROWTH.md)：自由高斯生长实现
-- [`docs/UNIFIED.md`](docs/UNIFIED.md)：复合拓扑实现
+- [`experiments/docs/GROWTH.md`](experiments/docs/GROWTH.md)：自由高斯生长（已隔离）
+- [`experiments/docs/UNIFIED.md`](experiments/docs/UNIFIED.md)：复合拓扑（已隔离）
 - [`docs/APP.md`](docs/APP.md) / [`docs/TRACKING.md`](docs/TRACKING.md)：GUI 与实时驱动
 - [`docs/ISSUES.md`](docs/ISSUES.md)：决策、历史、已知问题
 
@@ -92,8 +124,8 @@ src/live3dgsavatar/
   training/    训练循环、损失、参数计划、几何正则
   pipeline/    设置、模型家族、数据源组合、render_fn、评测、存档
   commands/    命令行入口（解析参数并调用 src）
-  unified/     复合拓扑策略与编排
-  growth/      自由高斯生长
+  experiments/unified/  复合拓扑策略与编排（已隔离）
+  experiments/growth/   自由高斯生长（已隔离）
   evaluation/  缺陷、视角、指标
   app/         GUI 后端
   tracking/    RDF 实时驱动桥
@@ -113,5 +145,5 @@ python tests/run_tests.py
 
 ## 贡献
 
-自动化 agent 与协作者先读 [`AGENT.md`](AGENT.md)：参数来源、scripts 边界、
+自动化 agent 与协作者先读 [`AGENTS.md`](AGENTS.md)：参数来源、scripts 边界、
 文档口径与验证要求都在其中。

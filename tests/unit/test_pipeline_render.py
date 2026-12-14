@@ -113,35 +113,12 @@ def test_base_stage_renders_with_base_train_options() -> None:
         return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
 
     with patched(R, forward_avatar=fake_forward):
-        setup = RenderSetup(stage="base")
+        setup = RenderSetup()
         out = _render_fn(setup)(torch.zeros(1, 4, 3), torch.zeros(1, 129),
                                 _batch(), 0)
     assert out.color.shape == (1, 3, 8, 8)
     assert calls["options"] is not None          # 走 base_train 选项
     assert calls["target"] is not None           # 训练态要传 target_image
-
-
-def test_hard_surface_sets_mask_and_term_losses() -> None:
-    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
-                     target_image=None):
-        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=object())
-
-    def fake_terms(*a, **kw):
-        return {"surface_point": torch.tensor(1.0),
-                "surface_normal": torch.tensor(2.0),
-                "surface_scale": torch.tensor(3.0),
-                "surface_size": torch.tensor(4.0),
-                "surface_iso": torch.tensor(5.0)}
-
-    with patched(R, forward_avatar=fake_forward, hard_surface_terms=fake_terms):
-        setup = RenderSetup(stage="hard_surface", surface_point=1.0,
-                            surface_normal=1.0, surface_scale=1.0,
-                            surface_size=1.0, surface_iso=1.0)
-        out = _render_fn(setup, surfaces=_AllTrueSurfaces())(
-            torch.zeros(1, 4, 3), None, _batch(), 0)
-    assert out.loss_mask is not None and out.loss_mask.dtype == torch.bool
-    assert float(out.surface_point_loss) == 1.0
-    assert float(out.surface_iso_loss) == 5.0
 
 
 def test_novel_view_loss_attached_only_on_interval() -> None:
@@ -153,7 +130,7 @@ def test_novel_view_loss_attached_only_on_interval() -> None:
         return torch.zeros(8, 8, dtype=torch.long)   # face_id_map 返回 [H,W]
 
     with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
-        setup = RenderSetup(stage="base", nv_enabled=True, nv_every=2,
+        setup = RenderSetup(nv_enabled=True, nv_every=2,
                             nv_spill=0.5, nv_yaws=(10.0,))
         fn = _render_fn(setup, surfaces=_AllTrueSurfaces())
         # iteration+1 能被 nv_every 整除才触发
@@ -175,7 +152,7 @@ def test_novel_view_is_camera_orbit() -> None:
         calls["cam"] = cam
         return torch.zeros(8, 8, dtype=torch.long)
 
-    setup = RenderSetup(stage="base", nv_enabled=True, nv_every=1,
+    setup = RenderSetup(nv_enabled=True, nv_every=1,
                         nv_spill=0.5, nv_yaws=(40.0,))
     with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
         pure = _RecordingDriver()
@@ -206,7 +183,7 @@ def test_novel_view_spill_applies_to_composite_topology() -> None:
     def fake_face_id(verts, faces, cam, glctx, flip_y=False):
         return torch.zeros(8, 8, dtype=torch.long)
 
-    setup = RenderSetup(stage="base", nv_enabled=True, nv_every=1,
+    setup = RenderSetup(nv_enabled=True, nv_every=1,
                         nv_spill=0.5, nv_yaws=(40.0,))
     with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
         fn = _render_fn(setup, scene=_composite_scene())
@@ -220,6 +197,34 @@ def test_surface_cache_prefers_explicit_batch_mask() -> None:
     batch.surface = torch.zeros(batch.mask.shape, dtype=torch.bool)
     got = cache.mask(batch, 0)
     assert got.shape == batch.surface.shape
+
+
+def test_surface_cache_is_lru_and_lazy(tmp_path) -> None:
+    """`surface_masks.npz` 按需解码，超过上限的帧被淘汰（不再整份驻留）。"""
+    import numpy as np
+
+    only_corner = np.zeros((8, 8), dtype=bool)
+    only_corner[0, 0] = True
+    masks = {f"{i:05d}": (only_corner if i == 0
+                          else np.zeros((8, 8), dtype=bool))
+             for i in range(4)}
+    path = tmp_path / "surface_masks.npz"
+    np.savez(path, **masks)
+
+    cache, hit = SurfaceMaskCache.load(_scene(), _camera(), None, "cpu", path,
+                                       max_frames=2)
+    assert hit and not cache.cache          # 惰性：打开文件但不预读
+    batch = _batch(3)
+    batch.indices = torch.tensor([0, 1, 2])
+
+    first = cache.mask(batch, 0)
+    assert first.shape == (1, 1, 8, 8)
+    assert bool(first[0, 0, 0, 0]) and not bool(first[0, 0, 2, 2])
+    cache.mask(batch, 1)
+    cache.mask(batch, 2)
+    assert len(cache.cache) == 2            # 上限生效
+    assert 0 not in cache.cache             # 最久未用被淘汰
+    assert [1, 2] == list(cache.cache)
 
 
 # -------------------------------------------------------------- evaluate --
@@ -236,9 +241,8 @@ class _Src:
 def _evaluator(**kw):
     base = dict(
         avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
-        make_mesh=_make_mesh, camera=_camera(), stage="base", batch_size=1,
+        make_mesh=_make_mesh, camera=_camera(), batch_size=1,
         eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=1,
-        surfaces=_AllTrueSurfaces(),
         forwards=ForwardBundle.from_setup(RenderSetup()))
     base.update(kw)
     return make_evaluator(**base)
@@ -291,7 +295,7 @@ def test_alpha_target_is_region_gated() -> None:
         return SimpleNamespace(out=_out(1), gaussians=None)
 
     with patched(R, forward_avatar=fake_forward):
-        setup = RenderSetup(stage="base", alpha_region="head")
+        setup = RenderSetup(alpha_region="head")
         out = _render_fn(setup)(torch.zeros(1, 4, 3), None, batch, 0)
     assert out.alpha_target is not None
     # 头区（行 < 4）目标为 1，躯干区为 0
@@ -305,7 +309,7 @@ def test_alpha_target_left_alone_without_regions() -> None:
         return SimpleNamespace(out=_out(1), gaussians=None)
 
     with patched(R, forward_avatar=fake_forward):
-        out = _render_fn(RenderSetup(stage="base", alpha_region="torso"))(
+        out = _render_fn(RenderSetup(alpha_region="torso"))(
             torch.zeros(1, 4, 3), None, _batch(), 0)
     assert not hasattr(out, "alpha_target")     # 没有 regions 就不改
 
@@ -331,9 +335,8 @@ def test_evaluator_mask_region_restricts_psnr() -> None:
     with patched(E, forward_avatar=fake_forward):
         metrics = make_evaluator(
             avatar=_avatar(), rasterizer=None, scene=_scene(), device="cpu",
-            make_mesh=_make_mesh, camera=_camera(), stage="base", batch_size=1,
+            make_mesh=_make_mesh, camera=_camera(), batch_size=1,
             eval_frames=None, sel_ssim=50.0, sel_lpips=50.0, sel_frames=0,
-            surfaces=_AllTrueSurfaces(),
             forwards=ForwardBundle.from_setup(RenderSetup()),
             mask_region="torso")(_Src())
     # 只看躯干区：预测与目标完全一致 → PSNR 上限
@@ -363,7 +366,7 @@ def test_territory_alpha_target_is_loss_mask() -> None:
         return SimpleNamespace(out=_out(1), gaussians=None)
 
     with patched(R, forward_avatar=fake_forward):
-        out = _render_fn(RenderSetup(stage="base", territory=True,
+        out = _render_fn(RenderSetup(territory=True,
                                      territory_dilate=0),
                          surfaces=_HalfSurfaces())(torch.zeros(1, 4, 3), None,
                                                    batch, 0)
@@ -391,7 +394,7 @@ def test_territory_repair_alpha_target_is_valid_mask() -> None:
         return SimpleNamespace(out=_out(1), gaussians=None)
 
     with patched(R, forward_avatar=fake_forward):
-        out = _render_fn(RenderSetup(stage="base", territory=True,
+        out = _render_fn(RenderSetup(territory=True,
                                      territory_dilate=0),
                          surfaces=_AllTrueSurfaces())(torch.zeros(1, 4, 3),
                                                       None, batch, 0)

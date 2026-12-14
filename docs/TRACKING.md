@@ -2,6 +2,9 @@
 
 `src/live3dgsavatar/tracking/` 把外部 RDF 追踪服务接入为实时驱动。
 
+RDF 仓库（RealDenseFace）在 `submodules/RealDenseFace`；`run_tracking.sh`
+通过 `scripts/rdf_bridge.py` 在 `realdenseface` 环境里启动它。
+
 ## 1. 进程边界
 
 追踪器依赖 **realdenseface** 环境，与本项目（`live3dgs`）不兼容，因此作为

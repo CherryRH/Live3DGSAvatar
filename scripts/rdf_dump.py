@@ -27,8 +27,9 @@ import argparse
 import sys
 from pathlib import Path
 
-#: RDF 仓库位置（可用 --rdf-root 覆盖）
-DEFAULT_RDF_ROOT = Path.home() / "Projects" / "RealDenseFace"
+#: RDF 仓库位置（submodule；可用 --rdf-root 覆盖）
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_RDF_ROOT = REPO_ROOT / "submodules" / "RealDenseFace"
 
 
 def parse_args() -> argparse.Namespace:

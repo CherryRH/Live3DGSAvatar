@@ -25,7 +25,6 @@ class RunMeta:
 
     subject: str
     work: str
-    stage: str
     metric_name: str
     eval_every: int
     patience: int
@@ -39,7 +38,7 @@ class RunMeta:
     def of(cls, settings, *, metric_name: str | None = None) -> "RunMeta":
         """从训练设置取字段；`metric_name` 允许策略层覆盖早停指标。"""
         return cls(
-            subject=settings.subject, work=settings.work, stage=settings.stage,
+            subject=settings.subject, work=settings.work,
             metric_name=metric_name or "score",
             eval_every=int(settings.eval_every),
             patience=int(settings.patience),
@@ -88,7 +87,7 @@ def write_report(*, out_dir: Path, meta: RunMeta, report, val_hook,
             break
     path = Path(out_dir) / "report.json"
     path.write_text(json.dumps({
-        "subject": meta.subject, "work_name": meta.work, "stage": meta.stage,
+        "subject": meta.subject, "work_name": meta.work,
         "iterations": report.iterations, "seconds": report.seconds,
         "best_psnr": best_psnr, "best_iteration": report.best_iteration,
         "best_metric": report.best_metric,
@@ -127,6 +126,12 @@ def promote_run(*, out_dir: Path, report_path: Path, target: Path,
     print(f"  装入来源：{src.name}")
     promote_model(source_ply=src, structure_config=structure_config,
                   report=report_path, target=target)
+    side = src.with_suffix(src.suffix + ".follow.npz")
+    if side.is_file():
+        shutil.copyfile(side, Path(target) / "model.ply.follow.npz")
+    torso_side = src.with_suffix(src.suffix + ".torso.npz")
+    if torso_side.is_file():
+        shutil.copyfile(torso_side, Path(target) / "model.ply.torso.npz")
     # 复合拓扑的模型目录必须带 `static_mesh.npz`，否则载入时面表对不上。
     # （`promote_model` 是三条路线共用的，只管 ply/config/report 三样。）
     for extra in extra_files:

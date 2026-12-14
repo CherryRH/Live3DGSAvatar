@@ -98,12 +98,15 @@
         <label>对象
           <select id="f-subject"></select>
         </label>
-        <label>版本
+        <label>名字
           <select id="f-work-name"></select>
         </label>
+        <label>阶段
+          <select id="f-model-stage"></select>
+        </label>
         <button id="btn-load">加载模型</button>
-        <!-- 中途往 models/ 里放了新模型时，用它重新扫描 -->
-        <button id="btn-refresh-models" class="ghost" title="重新扫描 models/ 目录">
+        <!-- 中途训练出新 avatar / 新阶段时，用它重新扫描 avatars/ -->
+        <button id="btn-refresh-models" class="ghost" title="重新扫描 avatars/ 目录">
           刷新列表
         </button>
         <p class="hint" id="model-info">未加载</p>

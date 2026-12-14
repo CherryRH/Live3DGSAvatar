@@ -1,7 +1,7 @@
 """通用几何正则：UV 邻域平滑 + 未观测颜色扩散。
 
-默认全部关闭。当前只有 **base 配方** 在 `configs/train_base.yaml` 里打开
-`skin_offset_mm/offset_smooth/uv_diffuse`，其他项保持 0；rgb/avatar 不启用。
+默认全部关闭。当前只有 `fit` 阶段模板打开
+`skin_offset_mm/offset_smooth/uv_diffuse`，其他项保持 0；`init`/`repair` 不启用。
 参数只从 YAML 读取，训练入口不再显式传 `--geo-*`。
 
 - `skin_offset_mm`：只正则离 FLAME 表面近的高斯，避免把大体积头发/首饰钉住；
@@ -23,9 +23,29 @@ import torch.nn.functional as F
 
 from ..core.avatar import SH_C0, sh0_to_rgb
 from ..core.types import Mesh
-from .geometry import _quat_to_matrix, face_normals
 
 __all__ = ["GeometrySpec", "GeometryRegularizer"]
+
+
+def face_normals(mesh: Mesh) -> torch.Tensor:
+    """`[B,F,3]` 三角形面法线（未归一化）。"""
+    tri = mesh.verts[:, mesh.faces]
+    return torch.cross(tri[:, :, 1] - tri[:, :, 0],
+                       tri[:, :, 2] - tri[:, :, 0], dim=-1)
+
+
+def _quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
+    """WXYZ 单位四元数 → `[...,3,3]` 旋转矩阵。"""
+    q = F.normalize(q, dim=-1)
+    w, x, y, z = q.unbind(dim=-1)
+    ww, xx, yy, zz = w * w, x * x, y * y, z * z
+    wx, wy, wz = w * x, w * y, w * z
+    xy, xz, yz = x * y, x * z, y * z
+    return torch.stack([
+        torch.stack([ww + xx - yy - zz, 2 * (xy - wz), 2 * (xz + wy)], -1),
+        torch.stack([2 * (xy + wz), ww - xx + yy - zz, 2 * (yz - wx)], -1),
+        torch.stack([2 * (xz - wy), 2 * (yz + wx), ww - xx - yy + zz], -1),
+    ], dim=-2)
 
 
 @dataclass(frozen=True)
@@ -115,7 +135,10 @@ class GeometrySpec:
             basis_l2=float(block.get("basis_l2", 0.0)),
             start=int(block.get("start", 0)),
         )
-        if any(values[n] > 0 for n in (
+        # 显式 `enabled` 优先：rgb 实例用 geometry.enabled=false 关掉正则，
+        # 不能被模板里残留的权重反推回 true（评审 2.2）。
+        explicit = "enabled" in block
+        if not explicit and any(values[n] > 0 for n in (
                 "color_smooth", "unseen_color", "uv_diffuse", "offset_smooth",
                 "normal_smooth", "scale_smooth", "basis_offset_smooth",
                 "basis_rotation_smooth", "normal_align", "scale_soft",

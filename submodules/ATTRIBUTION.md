@@ -1,49 +1,49 @@
 # submodules/ 归属说明
 
-本目录存放**外部源码的 vendored 副本**，不是本项目原创代码。
-三者均由 `setup_env.sh` 直接构建，**不从 `~/Libraries/` 构建**。
+本目录是**外部源码的统一入口**。能用 git submodule 固定的一律走 submodule；
+只有"上游不存在独立仓库"的改版（见下）继续 vendored。
+
+首次检出（或换机器）后初始化：
+
+```bash
+git submodule update --init --recursive
+```
+
+`setup_env.sh` 会先执行同一条命令，再构建三个 CUDA 扩展。
 
 ## 清单
 
+### git submodule
+
+| 目录 | 上游 | 固定版本 | 用途 / 许可 |
+|---|---|---|---|
+| `SyncFix/` | [CherryRH/SyncFix](https://github.com/CherryRH/SyncFix)（`tobias-kirschstein/SyncFix` 的 fork） | `00a1990` | `repair` 阶段的修复图生成；`models/` 权重不入库，需本机放置 |
+| `RealDenseFace/` | [LinzhouLi/RealDenseFace](https://github.com/LinzhouLi/RealDenseFace) | `7d855a2` | RDF 追踪（`rdf_dump.py` / `rdf_bridge.py` / `tracking/`）；MIT |
+| `nersemble-data/` | [tobias-kirschstein/nersemble-data](https://github.com/tobias-kirschstein/nersemble-data) | `f3a2b53` | NeRSemble v2 **下载器**（不含数据）；Apache-2.0（pyproject）；数据使用受申请条款约束 |
+| `nvdiffrast/` | [NVlabs/nvdiffrast](https://github.com/NVlabs/nvdiffrast) | `v0.4.0`（`253ac4f`） | UV 绑定 / 光栅化 / 面 id；NVIDIA NSCL |
+| `fused-ssim/` | [rahul-goel/fused-ssim](https://github.com/rahul-goel/fused-ssim) | `a7c48d6`（`pyproject` 1.0.0） | 训练用 SSIM 扩展；MIT |
+
+### vendored（无独立上游仓库，暂不改成 submodule）
+
 | 目录 | 上游 | 取得途径 | 许可 | 本项目改动 |
 |---|---|---|---|---|
-| `diff-gaussian-rasterization/` | [graphdeco-inria/diff-gaussian-rasterization](https://github.com/graphdeco-inria/diff-gaussian-rasterization)（含 RGBAvatar 扩展） | RGBAvatar `submodules/diff-gaussian-rasterization`，commit `903653b689a8b860df30f165e242ccd6ed3f5583` | 见 `LICENSE.md`（非商业研究） | 无源码改动。删 `build/`、`*.egg-info/`、`third_party/glm/{doc,test}/` |
-| `nvdiffrast/` | [NVlabs/nvdiffrast](https://github.com/NVlabs/nvdiffrast) v0.4.0 | 本机 `~/Libraries/nvdiffrast`（上游官方 clone） | NVIDIA Source Code License (NSCL) | 无。删 `build/`、`*.egg-info/`、`.git/`、`samples/data/` |
-| `fused-ssim/` | [rahul-goel/fused-ssim](https://github.com/rahul-goel/fused-ssim) v1.0.0 | 本机 `~/Libraries/fused-ssim`（上游官方 clone） | 见 `LICENSE` | 无。删 `build/`、`*.egg-info/`、`.git/` |
-| `flame/` | FLAME PyTorch 实现（MPG） | RGBAvatar `submodules/flame` | 非商业研究（MPG 协议） | 无 |
-| `fuhead/` | FaceWareHouse（清华） | RGBAvatar `submodules/fuhead` | 见上游 | 无 |
+| `diff-gaussian-rasterization/` | [graphdeco-inria/diff-gaussian-rasterization](https://github.com/graphdeco-inria/diff-gaussian-rasterization)（含 RGBAvatar 扩展） | RGBAvatar `submodules/diff-gaussian-rasterization`，commit `903653b` | 见 `LICENSE.md`（非商业研究） | `rasterizer_impl.h` 增加 `#include <cstdint>`（新编译器构建需要）；删 `build/`、`*.egg-info/`、`third_party/glm/{doc,test}/`、`manual.md` |
 
-> `flame/` 与 `fuhead/` 属于 P1 的 vendor 计划，当前尚未拷入。
+> 为什么它不是 submodule：RGBAvatar 的改版（`BatchGaussianRasterizer`、mesh binding、
+> face TBN、线性混合等）**没有独立上游仓库**，只作为 RGBAvatar 仓库内的
+> `submodules/diff-gaussian-rasterization/` 目录存在；git submodule 只能指向
+> 仓库根，不能指向子目录。要标准化需要先发布一个独立的 fork 仓库。
 
-## `diff-gaussian-rasterization` 相对原始 3DGS 的差异
+## 构建
 
-这些差异来自 RGBAvatar，**已包含在本副本中**：
-
-| 文件 | 差异 |
-|---|---|
-| `cuda_rasterizer/fast_forward.cu` | 新增。按累计权重阈值一次性写入高斯颜色 |
-| `cuda_rasterizer/forward.cu` | 新增 `est_color` / `est_weight` / `target_image` 输出 |
-| `cuda_utils/linear_blending.cu` | 新增。blendshape 线性混合（前向 + 反向） |
-| `cuda_utils/mesh_binding.cu` | 新增。网格绑定（TBN 旋转 + 重心插值平移） |
-| `cuda_utils/face_tbn.cu` | 新增。逐三角面 TBN |
-| `cuda_utils/rotation.cu` | 新增。矩阵↔四元数、四元数乘法 |
-| `rasterize_points.cu` | 新增 `batch_rasterize_gaussians1/2` 两阶段批并行入口 |
-| `diff_gaussian_rasterization/__init__.py` | 新增 `BatchGaussianRasterizer` 与 `BatchRasterizationTensors` |
-
-## 为什么全部 vendor，而不引用 `~/Libraries/`
-
-`~/Libraries/` 下的源码树残留了此前手工构建的 `build/` 目录，导致
-`pip install ~/Libraries/<pkg>` 在源码树内删除/重建时失败：
-
-```
-error: could not delete 'build/lib.linux-x86_64-cpython-310/nvdiffrast/__init__.py': Permission denied
-```
-
-Vendoring 到本仓库后：构建可复现、随仓库固定版本、不依赖工作区外的路径。
-
-构建与环境见 `setup_env.sh` 与 `docs/ARCHITECTURE.md`。
+- `diff-gaussian-rasterization` / `nvdiffrast` / `fused-ssim` 由 `setup_env.sh`
+  安装到 conda 环境（`pip install ... --no-build-isolation`）。
+- `RealDenseFace` 用独立的 `realdenseface` 环境，按它自己的 `requirements.txt`
+  与 CUDA 扩展说明部署；本项目只 import 它，不修改它。
+- `nersemble-data` 用 `pip install -e submodules/nersemble-data` 安装下载命令，
+  数据本身放在 `datasets/` 之外（见 `docs/DATA.md`）。
 
 ## 修改约定
 
 对本目录任何文件的修改，必须在本文件的清单/差异表中登记。
-未登记的修改视为违规。
+未登记的修改视为违规。改 submodule 版本时，同一次提交更新本表。

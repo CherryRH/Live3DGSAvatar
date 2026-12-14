@@ -1,12 +1,8 @@
-# Live3DGSAvatar —— 新建模型时的**默认结构**
+# Live3DGSAvatar —— 模型**形状**（与训练阶段无关）。
 #
-# 训练一个全新的模型（还没有 model.ply）时，结构从这里读。
-# 已有模型的目录里通常也有一份同样格式的 config.yaml，
-# 那时优先用它 —— 这样"复现/续训"与"新建"用的是同一套读取逻辑
-# （见 scripts/train.py 的 resolve_structure_config）。
-#
-# 字段含义见 docs/CONFIG.md；默认值与 crh_1 的模型配置一致。
-
+# `avatar init` 读这里，把形状写进 `profile.structure`；此后该 avatar 的所有
+# 模型自动按这个形状训练/加载。初始化方式（球/盘、尺度、opacity）属于
+# fit 阶段参数：`configs/stages/fit.yaml::init`。
 model:
   # UV 图边长：决定高斯数量（有效 texel 数，256² → 约 6 万）
   tex_size: 256
@@ -14,18 +10,8 @@ model:
   num_basis_in: 129
   # 约简后的基数量 K（MLP 输出维度）
   num_basis_blend: 20
-  # 权重投影 MLP 的隐藏层
+  # 权重投影 MLP 的隐藏层宽度；[] 表示单层线性映射
   mlp_hidden: [128, 128]
-  # 是否启用权重投影（False 等价于 use_blend=false 的语义）
   use_weight_proj: true
-  # 初始化
-  init_opacity: 0.5
-  # 盘状初始化：高斯从一开始就是贴面小圆片（切向, 切向, 法向）。
-  # 切向要给到 UV texel 间距量级（256² 头上约 2.2 mm），比 texel 小
-  # 会在网格上留条纹；法向压薄让它像"面片"而不是"球"。
-  # 删掉这两个键即退回各向同性球（init_scaling）。
-  init_scale_tangent: 0.0022
-  init_scale_normal: 0.0004
-  init_scaling: 0.0008
-  # 球谐阶数：0 = 只用 DC（当前模型格式只存 DC）
+  # 球谐阶数（当前格式只存 DC）
   sh_degree: 0

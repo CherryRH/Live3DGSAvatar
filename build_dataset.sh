@@ -4,7 +4,8 @@
 # 实际流程由 `scripts/build_dataset.py` 编排；本脚本只负责 conda 环境与转发。
 #
 # 用法：
-#   bash build_dataset.sh --video videos/<对象>.mp4 --name <对象> [--keep-clothes]
+#   bash build_dataset.sh --video videos/<对象>.mp4 --name <对象>
+#   bash build_dataset.sh --video videos/<对象>.mp4 --name <对象> --remove-clothes
 #   bash build_dataset.sh <已跟踪目录> --name <对象>
 #   bash build_dataset.sh --help
 set -euo pipefail

@@ -1,4 +1,4 @@
-"""按路径加载 `scripts/*.py` 的小工具（测试共用）。
+"""按路径加载 `scripts/*.py` 的小工具（测试共用；也覆盖 experiments/scripts）。
 
 脚本不是包的一部分（没有 `__init__.py`），测试要拿到它们的函数只能按文件
 加载。这段逻辑在 5 个测试文件里各抄了一遍，集中到这里：
@@ -25,7 +25,9 @@ def load_script(name: str):
     if key in sys.modules:
         return sys.modules[key]
 
-    path = REPO_ROOT / "scripts" / name
+    candidates = [REPO_ROOT / "scripts" / name,
+                  REPO_ROOT / "experiments" / "scripts" / name]
+    path = next((c for c in candidates if c.is_file()), candidates[0])
     spec = importlib.util.spec_from_file_location(key, path)
     if spec is None or spec.loader is None:            # pragma: no cover
         raise ImportError(f"无法加载脚本：{path}")

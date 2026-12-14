@@ -159,6 +159,61 @@ def test_cli_takes_model_and_dataset(tmp_path) -> None:
     assert args.frames == 20
 
 
+def test_default_frame_mode_is_stratified_with_budget() -> None:
+    """默认按角度分层抽样，且预算有上限（`all` 量太大，不是默认）。
+
+    历史坑：默认曾是 `head`（时间轴前 20 帧），正好是训练帧，却写进 report
+    当评测结果。现在默认 `stratified`，预算取 `render.stratified_frames`。
+    """
+    m = _cli()
+    cfg = {"render.frames": 20, "render.stratified_frames": 200}
+    args = m.parse_args(["--subject", "crh_1", "--work-name", "run"])
+    assert args.frame_mode == "stratified"
+    assert args.frames is None          # 帧数由 _finalize 按模式决定
+
+    assert m.default_frames("stratified", cfg) == 200
+    assert m.default_frames("all", cfg) == -1        # 显式要全量才评全量
+    assert m.default_frames("head", cfg) == 20
+    assert m.default_frames("random", cfg) == 20
+
+    impl = _impl()
+    assert impl.select_indices(100, -1, "all") == list(range(100))
+    # 全量 + 限帧：沿时间轴等距，覆盖整段而不是只取开头
+    even = impl.select_indices(100, 5, "all")
+    assert even[0] == 0 and even[-1] == 99 and len(even) == 5
+    # 旧口径仍可显式复现
+    assert impl.select_indices(100, -1, "heldout", test_ratio=0.3) == list(range(70, 100))
+
+
+def test_stratified_covers_every_yaw_bin_and_both_sides() -> None:
+    """分层取帧：预算足够时每个 (|yaw| 桶, 正/负) 格都有，且单调可复现。"""
+    import numpy as np
+
+    impl = _impl()
+    yaws = np.array([0, 5, 10, 20, 25, 35, 40, 50, 70, 80], float)
+    yaws = np.concatenate([yaws, -yaws])          # 正负各 10 帧
+
+    got = impl.select_indices(20, -1, "stratified", yaws=yaws)
+    assert got == list(range(20))                 # 预算 >= 总帧数 = 全量
+
+    got = impl.select_indices(20, 10, "stratified", yaws=yaws)
+    assert len(got) == 10
+    assert got == impl.select_indices(20, 10, "stratified", yaws=yaws)  # 可复现
+    signs = {bool(yaws[i] >= 0) for i in got}
+    assert signs == {True, False}, "两侧都要有，避免只评一侧"
+    mags = {abs(float(yaws[i])) for i in got}
+    assert max(mags) >= 50, "大角度必须进抽样，否则修好的大角度永远看不到"
+
+
+def test_stratified_degrades_to_even_spacing_without_yaws() -> None:
+    """拿不到头姿时退回等距抽样 —— 既不是"全部帧"（`--frames` 失效），
+    也不是"开头一段"（只评个开头就下结论）。"""
+    impl = _impl()
+    assert impl.select_indices(30, -1, "stratified", yaws=None) == list(range(30))
+    few = impl.select_indices(30, 3, "stratified", yaws=None)
+    assert few == [0, 14, 29], few        # np.linspace(0,29,3).round()
+
+
 def test_no_arbitrary_directory_option() -> None:
     """不再接受任意目录：数据集必须先由 scripts/build_dataset.py 建好。
 
@@ -198,12 +253,12 @@ def test_two_datasets_load_independently() -> None:
 
     root = REPO_ROOT / "datasets"
     # `crh_2` 已随数据集整理移除；用现存的两个不同帧数的对象。
-    a, b = root / "crh_1", root / "crh_new"
+    a, b = root / "crh", root / "bala"
     if not (a.is_dir() and b.is_dir()):
-        pytest.skip("缺少仓库内数据集（crh_1 / crh_new）")
+        pytest.skip("缺少仓库内数据集（crh / bala）")
 
     cfg = load_config()
-    cfg.set("subject", "crh_1")          # 故意固定 subject
+    cfg.set("subject", "crh")          # 故意固定 subject
     cfg.set("runtime.device", "cpu")
     scene_a = load_scene(cfg, frames=4, data_dir=a)
     scene_b = load_scene(cfg, frames=4, data_dir=b)
@@ -262,6 +317,54 @@ def test_write_video_produces_a_file(tmp_path) -> None:
     out = m.write_video(tmp_path / "compare", frames, 12.0)
     assert out.is_file() and out.stat().st_size > 0
     assert out.suffix in (".mp4", ".webp")
+
+
+def test_write_video_streams_from_a_source(tmp_path) -> None:
+    """`frames` 可以传"每次调用返回新迭代器"的函数：视频逐帧消费不进内存。"""
+    m = _impl()
+    frames = [np.zeros((8, 8, 3), np.uint8),
+              np.full((8, 8, 3), 255, np.uint8)]
+    out = m.write_video(tmp_path / "compare", lambda: iter(frames), 12.0)
+    assert out.is_file() and out.stat().st_size > 0
+
+
+def test_write_video_empty_source_writes_nothing(tmp_path) -> None:
+    m = _impl()
+    out = m.write_video(tmp_path / "empty", lambda: iter(()), 12.0)
+    assert not out.exists()
+
+
+def test_video_sink_streams_frames_without_buffering(tmp_path) -> None:
+    """流式 eval 逐批 `append`，最后 `close` 出文件并计数。"""
+    m = _impl()
+    sink = m._VideoSink(tmp_path / "compare", 12.0)
+    for fill in (0, 255):
+        sink.append(np.full((8, 8, 3), fill, np.uint8))
+    out = sink.close()
+    assert sink.count == 2
+    assert out is not None and out.is_file()
+
+
+def test_video_sink_empty_produces_nothing(tmp_path) -> None:
+    m = _impl()
+    sink = m._VideoSink(tmp_path / "empty", 12.0)
+    assert sink.close() is None
+
+
+def test_image_saver_writes_lossless_pngs(tmp_path) -> None:
+    """`--save-images` 后台写 PNG 仍逐像素无损。"""
+    from PIL import Image
+
+    m = _impl()
+    frames = [np.full((8, 8, 3), value, np.uint8) for value in (0, 128, 255)]
+    saver = m._ImageSaver(tmp_path)
+    for index, frame in enumerate(frames):
+        saver.submit(index, frame)
+    saver.close()
+    for index, frame in enumerate(frames):
+        path = tmp_path / f"{index:05d}.png"
+        assert path.is_file()
+        assert np.array_equal(np.array(Image.open(path)), frame)
 
 
 # ------------------------------------------------------------- 取帧方式 --
@@ -369,3 +472,13 @@ def test_script_is_thin_wrapper() -> None:
     assert len(src.splitlines()) <= 40
     for token in ("def render_core", "def parse_args", "def main("):
         assert token not in src
+
+
+def test_argv_normalisation_keeps_values_intact() -> None:
+    """只把**选项名**里的下划线换成连字符，`--opt=value` 的值不能动。"""
+    m = _cli()
+    got = m._normalize_argv(["--ply=models/my_model/model.ply",
+                             "--work_name", "a_b",
+                             "--output_dir=/tmp/x_y"])
+    assert got == ["--ply=models/my_model/model.ply", "--work-name", "a_b",
+                   "--output-dir=/tmp/x_y"]

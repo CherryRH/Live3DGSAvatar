@@ -189,41 +189,22 @@ def load_scene(
         # 复合拓扑，不需要每个脚本各自传一遍。
         static_mesh = static_mesh_from_config(cfg)
     if static_mesh is not None:
-        scene = _append_static_layer(scene, Path(static_mesh))
+        raise SystemExit(
+            "[error] 复合拓扑（static_mesh / 躯干）已隔离到 experiments/torso；"
+            "内核只支持纯头 avatar")
     _warn_if_images_missing(data_dir, cfg)
     return scene
 
 
 def static_mesh_from_config(cfg: Config) -> Path | None:
-    """配置里的 (subject, work_name) 指向的 work 有 `static_mesh.npz` 就返回它。"""
-    from .static_layer import resolve_static_mesh
-
-    subject = str(cfg.get("subject") or "").strip()
-    work = str(cfg.get("work_name") or "").strip()
-    if not subject or not work:
-        return None
-    root = Path(str(cfg.get("paths.model_dir", "models")))
-    return resolve_static_mesh(root / subject / work)
+    """复合拓扑已隔离（`experiments/torso`）；内核不再自动挂躯干。"""
+    return None
 
 
-def _append_static_layer(scene: Scene, path: Path) -> Scene:
-    """把静态子网格接到 Scene 的每一帧后面（**拓扑随之扩展**）。"""
-    from dataclasses import replace
-
-    from .static_layer import StaticLayer
-
-    layer = StaticLayer.load(path)
-    v_flame = int(scene.frames[0]["mesh"].shape[0])
-    f_flame = int(scene.faces.shape[0])
-    faces, uvs, uv_faces = layer.append_to(scene.frames, scene.faces,
-                                           scene.uvs, scene.uv_faces)
-    # 绑定校验：复合拓扑里"FLAME 段"必须还是原来那套，否则 face_id 会错位
-    if int(faces[:f_flame].max()) >= v_flame:
-        raise ValueError(
-            f"{path} 拼接后 FLAME 段的面引用了越界顶点（>{v_flame}）；"
-            "静态网格的 faces 未做偏移？")
-    return replace(scene, faces=faces, uvs=uvs, uv_faces=uv_faces,
-                   static=layer)
+def _append_static_layer(scene: Scene, path: Path) -> Scene:  # pragma: no cover
+    raise SystemExit(
+        "[error] 复合拓扑（static_mesh / 躯干）已隔离到 experiments/torso；"
+        "内核只支持纯头 avatar")
 
 
 # ------------------------------------------------------- checkpoint 格式 --

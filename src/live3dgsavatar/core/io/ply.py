@@ -134,6 +134,26 @@ def save_ply(avatar: GaussianAvatar, path: str | Path) -> None:
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     PlyData([el], text=False, comments=[CONFIG_COMMENT_PREFIX + json.dumps(config)]).write(str(path))
+    if bool(avatar.follow_root.any()):
+        np.savez(path.with_suffix(path.suffix + ".follow.npz"),
+                 mask=avatar.follow_root.detach().cpu().numpy(),
+                 rest_xyz=avatar.follow_rest_xyz.detach().cpu().numpy(),
+                 rest_rotation=avatar.follow_rest_rotation.detach().cpu().numpy(),
+                 root_ids=avatar.root_vertex_ids.detach().cpu().numpy(),
+                 root_rest=avatar.root_rest_verts.detach().cpu().numpy())
+    if avatar.torso_mlp is not None:
+        state = avatar.torso_mlp.state_dict()
+        # hidden 由第一层 out_features 反推，避免额外配置
+        payload = {"hidden": np.array([int(state["0.weight"].shape[0])]),
+                   "pose": np.array([int(bool(avatar.torso_pose))]),
+                   "mode": np.array([{"full": 2, "pose": 1, "blend": 0}[
+                       avatar.torso_input_mode]]),
+                   "depth": np.array([int(avatar.torso_depth)]),
+                   "rot_basis": np.array([int(bool(avatar.torso_rotation_basis))]),
+                   "color_basis": np.array([int(bool(avatar.torso_color_basis))])}
+        for i, (k, v) in enumerate(state.items()):
+            payload[f"p{i}"] = v.detach().cpu().numpy()
+        np.savez(path.with_suffix(path.suffix + ".torso.npz"), **payload)
 
 
 def _read_config_comment(plydata: PlyData) -> dict | None:
@@ -294,6 +314,42 @@ def load_ply(
     _load_flattened_module(flat_module, avatar.weight_module)
 
     avatar = avatar.to(device)
+    side = path.with_suffix(path.suffix + ".follow.npz")
+    if side.is_file():
+        with np.load(side) as z:
+            mask = torch.from_numpy(np.asarray(z["mask"], dtype=bool))
+            if int(mask.numel()) != int(avatar.num_gaussians):
+                raise ValueError(f"{side} 的 follow mask 长度与 PLY 不一致")
+            avatar.follow_root.copy_(mask.to(device))
+            avatar.follow_rest_xyz.copy_(torch.from_numpy(
+                np.asarray(z["rest_xyz"], dtype=np.float32)).to(device))
+            avatar.follow_rest_rotation.copy_(torch.from_numpy(
+                np.asarray(z["rest_rotation"], dtype=np.float32)).to(device))
+            avatar.root_vertex_ids = torch.from_numpy(
+                np.asarray(z["root_ids"], dtype=np.int64)).to(device)
+            avatar.root_rest_verts = torch.from_numpy(
+                np.asarray(z["root_rest"], dtype=np.float32)).to(device)
+    torso_side = path.with_suffix(path.suffix + ".torso.npz")
+    if torso_side.is_file():
+        with np.load(torso_side) as z:
+            hidden = int(np.asarray(z["hidden"]).reshape(-1)[0])
+            pose = bool(np.asarray(z["pose"]).reshape(-1)[0]) if "pose" in z else False
+            mode = ("full" if pose else "blend")
+            if "mode" in z:
+                mode = {2: "full", 1: "pose", 0: "blend"}[
+                    int(np.asarray(z["mode"]).reshape(-1)[0])]
+            depth = int(np.asarray(z["depth"]).reshape(-1)[0]) if "depth" in z else 1
+            rot_basis = bool(np.asarray(z["rot_basis"]).reshape(-1)[0]) if "rot_basis" in z else False
+            color_basis = bool(np.asarray(z["color_basis"]).reshape(-1)[0]) if "color_basis" in z else False
+            avatar.enable_torso_mlp(hidden, input_mode=mode, depth=depth,
+                                    rotation_basis=rot_basis,
+                                    color_basis=color_basis)
+            state = avatar.torso_mlp.state_dict()
+            for i, key in enumerate(state):
+                state[key] = torch.from_numpy(
+                    np.asarray(z[f"p{i}"], dtype=np.float32)).to(device)
+            avatar.torso_mlp.load_state_dict(state)
+            avatar.torso_mlp.to(device)
     if train:
         avatar.requires_grad_(True)
     return avatar

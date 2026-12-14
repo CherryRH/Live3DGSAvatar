@@ -1,0 +1,6 @@
+# init 阶段：只决定"结构"（UV 绑定/D/K/tex），不训练。
+# 这是三个阶段模板之一；`avatar init` 读这里的 model_config 与 tex_size。
+recipe: init
+model_config: configs/model.yaml
+tex_size: 256
+merge_tex: null

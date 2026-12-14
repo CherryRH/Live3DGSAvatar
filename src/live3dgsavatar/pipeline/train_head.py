@@ -1,6 +1,7 @@
-"""纯头训练编排（rgb/base/avatar）：`scripts/train.py` 的实现。
+"""纯头训练编排：`TrainJob` → `build_settings` → `run_settings`。
 
-CLI 在 `live3dgsavatar.commands.train`；入口 `scripts/train.py` 只转发。
+入口是 `pipeline/job.py` 的 `run_job`；这里只依赖已解析的 `TrainSettings`，
+不再解析 argv。
 """
 
 from __future__ import annotations
@@ -10,31 +11,14 @@ import sys
 from pathlib import Path
 
 import live3dgsavatar  # noqa: F401
-from live3dgsavatar.pipeline import (apply_recipe, build_settings, load_recipe,
-                                     resolve_structure_config,
-                                     snapshot_structure_config)
+from live3dgsavatar.pipeline import snapshot_structure_config
 
-def run(args) -> int:
-    from live3dgsavatar.config import load_config
+def run_settings(settings, ctx, cfg) -> int:
+    """训练编排本体：只依赖已解析的 `TrainSettings`。
 
-    cfg = load_config()
-
-    # 配方文件是参数的唯一来源：入口只传 --recipe，不重复写具体数值。
-    if args.recipe:
-        recipe = load_recipe(args.recipe)
-        if args.model_config is None and recipe.get("model_config"):
-            args.model_config = Path(str(recipe["model_config"]))
-        apply_recipe(cfg, recipe)
-
-    if not bool(cfg.get("train.pipeline.enabled", True)):
-        raise SystemExit(
-            "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
-    settings = build_settings(args, cfg)
-    from live3dgsavatar.pipeline import get_family
-    if not get_family(settings.family).head_only:
-        raise SystemExit(
-            f"[error] {settings.family} 不是纯头家族；头 + 躯干请走 "
-            "scripts/train_unified.py")
+    `ctx` 是 `TrainContext`（seed/random_bg/repair_dir 等运行开关），
+    参数仍以 `settings` 为准。
+    """
     subject, work = settings.subject, settings.work
     # work 写回配置：`load_scene` 按 (subject, work) 找拓扑与静态段，续训已有
     # 版本时必须跟"这次训的 work"一致（合并模型的复合拓扑走 train_unified.py）。
@@ -44,13 +28,13 @@ def run(args) -> int:
     target_name = settings.target_name
     model_cfg = settings.model_cfg
     init_path = settings.init_path
-    stage = settings.stage
     iterations, batch_size, blend_start = (settings.iterations,
                                            settings.batch_size,
                                            settings.blend_start)
     test_ratio, eval_every, eval_frames = (settings.test_ratio,
                                            settings.eval_every,
                                            settings.eval_frames)
+    split_mode, monitor_frames = settings.split_mode, settings.monitor_frames
     save_every, patience, min_delta = (settings.save_every, settings.patience,
                                        settings.min_delta)
     workers, lr_scale, seed = settings.workers, settings.lr_scale, settings.seed
@@ -63,18 +47,7 @@ def run(args) -> int:
     repair_schedule, repair_final_weight = (settings.repair_schedule,
                                             settings.repair_final_weight)
     repair_per_batch = settings.repair_per_batch
-    repair_alpha_weight = float(args.repair_alpha_weight
-                                if args.repair_alpha_weight is not None else 1.0)
-    surface_spill, surface_margin, surface_every = (settings.surface_spill,
-                                                    settings.surface_margin,
-                                                    settings.surface_every)
-    surface_point, surface_normal, surface_scale = (settings.surface_point,
-                                                    settings.surface_normal,
-                                                    settings.surface_scale)
-    surface_size, surface_iso = settings.surface_size, settings.surface_iso
-    surface_max_scale, surface_outside, surface_bg = (settings.surface_max_scale,
-                                                      settings.surface_outside,
-                                                      settings.surface_bg)
+    repair_alpha_weight = float(settings.repair_alpha_weight)
     nv_enabled, nv_every = settings.nv_enabled, settings.nv_every
     nv_hole, nv_spill = settings.nv_hole, settings.nv_spill
     nv_margin, nv_alpha_min, nv_alpha_max = (settings.nv_margin,
@@ -117,22 +90,29 @@ def run(args) -> int:
               f"{region_masks.band_px:g}px  有效帧 {region_masks.valid_ratio:.0%}")
 
     train_src = ManifestSource(data_dir, split=train_split, test_ratio=test_ratio,
-                               device="cpu", seed=args.seed,
+                               split_mode=split_mode,
+                               monitor_frames=monitor_frames,
+                               device="cpu", seed=ctx.seed,
                                max_frames=(None if max_frames is None
                                            else int(max_frames)),
-                               random_bg=bool(args.random_bg),
+                               random_bg=bool(ctx.random_bg),
                                region_masks=region_masks)
-    val_src = ManifestSource(data_dir, split="test", test_ratio=test_ratio,
+    val_src = ManifestSource(data_dir, split="monitor", test_ratio=test_ratio,
+                             split_mode=split_mode,
+                             monitor_frames=monitor_frames,
                              device="cpu", region_masks=region_masks)
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
-    print(f"  阶段   : {stage}")
-    print(f"  训练集 : {len(train_src)} 帧    验证集 : {len(val_src)} 帧"
-          f"（末尾 {test_ratio:.0%}）")
+    if split_mode == "all":
+        print(f"  训练集 : {len(train_src)} 帧（全部）  监控集 : {len(val_src)} 帧"
+              f"（全量里的等间隔抽样，只用于选 checkpoint，不代表泛化）")
+    else:
+        print(f"  训练集 : {len(train_src)} 帧    验证集 : {len(val_src)} 帧"
+              f"（末尾 {test_ratio:.0%}）")
     target_dir = models_dir / subject / target_name
     # 训练结果直接落在 models/<对象>/<版本>，同名版本直接覆盖（没有 promote 流程）
-    if not args.dry_run and out_dir.exists():
+    if not ctx.dry_run and out_dir.exists():
         if out_dir.resolve() in Path(model_cfg).resolve().parents:
             raise SystemExit(
                 f"[error] 产物目录会删除结构配置：{model_cfg}\n"
@@ -154,7 +134,7 @@ def run(args) -> int:
         print(f"  [hint] blend_start({blend_start}) ≥ 步数({iterations})："
               "整段都不会启用形变基，只在拟合静态外观")
 
-    if args.dry_run:
+    if ctx.dry_run:
         b = train_src.random_batch(min(batch_size, 2))
         print(f"  [dry-run] batch: mesh {tuple(b.mesh.shape)}  "
               f"weight {tuple(b.blend_weight.shape)}  image {tuple(b.image.shape)}")
@@ -165,10 +145,6 @@ def run(args) -> int:
                   f"hole {nv_hole:g} + spill {nv_spill:g}"
                   f"（margin {nv_margin}px, alpha "
                   f"{nv_alpha_min:g}–{nv_alpha_max:g}）")
-        if stage == "hard_surface":
-            print(f"  [dry-run] 几何初始化: spill "
-                  f"{surface_spill:g}（每 {surface_every} 步，"
-                  f"margin {surface_margin}px）")
         print(f"  [dry-run] 产物目录 {out_dir}")
         print("  [dry-run] 未执行训练（需要 GPU）")
         return 0
@@ -204,8 +180,8 @@ def run(args) -> int:
     from live3dgsavatar.training.plans import GroupPlan, ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
 
-    torch.manual_seed(args.seed)
-    random.seed(args.seed)
+    torch.manual_seed(ctx.seed)
+    random.seed(ctx.seed)
     device = torch.device(str(cfg.get("runtime.device", "cuda")))
     # ---- 几何与相机 ----
     scene = load_scene(cfg, frames=1, device=str(device))
@@ -288,9 +264,7 @@ def run(args) -> int:
 
     # 几何初始化时，可把 SyncFix 修复图作为等比例额外观测。
     # 修复图没有相机/网格，用基准帧的 mesh + 目标 yaw 构造 camera。
-    if args.repair_dir is not None:
-        if stage not in ("hard_surface", "base"):
-            raise SystemExit("--repair-dir 只用于 --stage hard_surface/base")
+    if ctx.repair_dir is not None:
         from PIL import Image
         from live3dgsavatar.core.camera import (orbit_w2c_matrix, rotation_x,
                                                 rotation_y)
@@ -302,9 +276,9 @@ def run(args) -> int:
         import numpy as _np
         with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as d:
             meshes_np = d["mesh"]; weights_np = d["blend_weight"]
-        labels = sorted(Path(args.repair_dir).glob("*.png"))
+        labels = sorted(Path(ctx.repair_dir).glob("*.png"))
         if not labels:
-            raise SystemExit(f"repair-dir 没有 PNG：{args.repair_dir}")
+            raise SystemExit(f"repair-dir 没有 PNG：{ctx.repair_dir}")
         # 修复图使用基准帧（第一个标签的 frame 表达式）
         base_idx = int(parse_view_label(labels[0].stem)["expr"][5:])
         base_mesh = torch.from_numpy(meshes_np[base_idx].copy()).float()
@@ -371,13 +345,13 @@ def run(args) -> int:
                               for k in d.files}
         train_src = MixedHardSource(
             train_src, repair_batches, surface_masks, K_data, w2c_data,
-            repair_per_batch=args.repair_per_batch,
+            repair_per_batch=repair_per_batch,
             schedule=repair_schedule,
             total_steps=int(iterations),
             final_weight=repair_final_weight,
             repair_alpha_weight=repair_alpha_weight)
-        ratio = (f"{int(args.repair_per_batch)}:{int(batch_size) - int(args.repair_per_batch)}"
-                 if args.repair_per_batch is not None else "1:1")
+        ratio = (f"{int(repair_per_batch)}:{int(batch_size) - int(repair_per_batch)}"
+                 if repair_per_batch is not None else "1:1")
         print(f"  初始化混合: {len(repair_batches)} 张修复图，batch 修复:真实={ratio}")
 
     # 数据相机（world→camera）：修复图/新视角监督共用
@@ -385,42 +359,28 @@ def run(args) -> int:
     w2c_data[:3, :3] = scene.R.detach().cpu()
     w2c_data[:3, 3] = scene.T.detach().cpu()
     plan = ParameterPlan.rgba_avatar_defaults(
-        scene_extent=float(cfg.get("train.pipeline.scene_extent", 1.0)))
-    if args.freeze_xyz:
+        scene_extent=float(settings.scene_extent))
+    if ctx.freeze_xyz:
         plan = ParameterPlan(
             groups={k: v for k, v in plan.groups.items()
                     if k not in ("xyz", "xyz_b")},
             scene_extent=plan.scene_extent)
         print("  位移   : 冻结几何初始化 xyz / xyz_b")
-    hard_xyz_lr = (args.hard_xyz_lr if args.hard_xyz_lr is not None
-                   else (cfg.get("train.pipeline.hard_surface.xyz_lr")
-                         if stage == "hard_surface" else None))
-    if hard_xyz_lr is not None:
+    # 优先级已在 settings 里合并（显式覆盖 > 配方 xyz_lr）。
+    xyz_lr = settings.xyz_lr
+    if xyz_lr is not None:
         from live3dgsavatar.training.plans import GroupPlan
         plan.groups["xyz"] = GroupPlan(
-            lr=float(hard_xyz_lr),
-            final_lr=float(hard_xyz_lr) * 0.1,
+            lr=float(xyz_lr),
+            final_lr=float(xyz_lr) * 0.1,
             max_steps=30000)
-        print(f"  硬位移 : xyz lr {hard_xyz_lr:g}（轻度）")
+        print(f"  xyz    : lr {xyz_lr:g}（配方覆盖）")
     if lr_scale != 1.0:
         plan = plan.scaled(lr_scale)
     def params_groups():
         return avatar.parameter_groups()
 
-    # 几何初始化允许微小形变（补偿 FLAME/RDF 误差），但每步把切空间偏移投影到
-    # 上限之内：否则长期训练时 1% 的高斯会慢慢漂到表面外 8mm+，既不再是
-    # 几何初始化，也浪费步数。
     offset_guard = None
-    if stage == "hard_surface":
-        cap = float(args.hard_offset_cap if args.hard_offset_cap is not None
-                    else cfg.get("train.pipeline.hard_surface.max_offset", 0.003))
-        if cap > 0:
-            def offset_guard() -> None:
-                with torch.no_grad():
-                    n = avatar.xyz.data.norm(dim=-1, keepdim=True)
-                    f = (cap / n.clamp_min(1e-8)).clamp(max=1.0)
-                    avatar.xyz.data.mul_(f)
-            print(f"  硬偏移 : 切空间偏移上限 {cap * 1000:.1f} mm（每步投影）")
     objective = Objective.rgba_avatar_defaults()
     # mask 口径由家族决定（base/avatar=surface，rgb=full），解析一次并写进
     # 模型目录的 mask.json；验证/评测脚本读同一份，不再各写一套。
@@ -436,19 +396,10 @@ def run(args) -> int:
               f"mask 外 alpha 权重 {mask_out:g}）")
     # 地盘开着时，mask 外（= 网格外）的像素必须**完全**不进 L1：mask_weight 是
     # "mask 外的权重"，只有 0 才是真的不看。
-    objective.mask_weight = (0.0 if (stage == "hard_surface" or territory)
-                             else mask_weight)
+    objective.mask_weight = 0.0 if territory else mask_weight
     objective.mask_out = (float(mask_out) if territory else 0.0)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
-    objective.surface_spill = surface_spill
-    objective.surface_point = surface_point
-    objective.surface_normal = surface_normal
-    objective.surface_scale = surface_scale
-    objective.surface_size = surface_size
-    objective.surface_iso = surface_iso
-    objective.surface_outside = surface_outside
-    objective.surface_bg = surface_bg
     objective.alpha = alpha_weight
     objective.geometry = 1.0 if geo_reg is not None else 0.0
     objective.ssim = ssim_weight
@@ -459,7 +410,7 @@ def run(args) -> int:
         objective.region_l1 = region_loss_cfg
         objective.region_ssim = region_ssim
     supported_face = None
-    effective_mask_weight = (0.0 if (stage == "hard_surface" or territory)
+    effective_mask_weight = (0.0 if territory
                              else mask_weight)
     loss_terms = [f"L1（背景权重 {effective_mask_weight:.2f}）"]
     if territory:
@@ -468,27 +419,11 @@ def run(args) -> int:
         loss_terms.append(f"nv_spill {nv_spill:g}")
     if nv_hole > 0:
         loss_terms.append(f"nv_hole {nv_hole:g}")
-    if surface_spill > 0:
-        loss_terms.append(f"surface_spill {surface_spill:g}")
     if region_masks is not None:
         loss_terms.append(
             f"regions(头/颈带/躯干 {region_loss_cfg[0]:g}/{region_loss_cfg[1]:g}"
             f"/{region_loss_cfg[2]:g}，带 {region_masks.band_px:g}px，"
             f"有效帧 {region_masks.valid_ratio:.0%})")
-    if surface_point > 0:
-        loss_terms.append(f"surface_point {surface_point:g}")
-    if surface_normal > 0:
-        loss_terms.append(f"surface_normal {surface_normal:g}")
-    if surface_scale > 0:
-        loss_terms.append(f"surface_scale {surface_scale:g}")
-    if surface_size > 0:
-        loss_terms.append(f"surface_size {surface_size:g}")
-    if surface_iso > 0:
-        loss_terms.append(f"surface_iso {surface_iso:g}")
-    if surface_outside > 0:
-        loss_terms.append(f"surface_outside {surface_outside:g}")
-    if surface_bg > 0:
-        loss_terms.append(f"surface_bg {surface_bg:g}")
     if repair_schedule != "none":
         loss_terms.append(f"修复图退火 {repair_schedule}"
                           f"（末权重 {repair_final_weight:g}）")
@@ -510,28 +445,14 @@ def run(args) -> int:
               f"（margin {nv_margin}px, alpha {nv_alpha_min:g}–{nv_alpha_max:g}）")
     else:
         print("  新视角 : 关闭")
-    if stage == "hard_surface":
-        print(f"  几何初始化 : spill {surface_spill:g}"
-              f"（每 {surface_every} 步，margin {surface_margin}px），"
-              f"point {surface_point:g} + normal {surface_normal:g} + "
-              f"scale {surface_scale:g} + size {surface_size:g} + "
-              f"iso {surface_iso:g} + outside {surface_outside:g} + "
-              f"bg {surface_bg:g}（cap {surface_max_scale:g}m）")
     from live3dgsavatar.pipeline.evaluate import make_evaluator
     from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
                                                 SurfaceMaskCache,
                                                 make_render_fn)
 
     setup = RenderSetup(
-        stage=stage,
         alpha_region=(layer if (region_masks is not None
                                 and layer == "head") else None),
-        surface_spill=surface_spill, surface_margin=surface_margin,
-        surface_every=surface_every, surface_point=surface_point,
-        surface_normal=surface_normal, surface_scale=surface_scale,
-        surface_size=surface_size, surface_iso=surface_iso,
-        surface_outside=surface_outside, surface_bg=surface_bg,
-        surface_max_scale=surface_max_scale,
         nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
@@ -541,25 +462,24 @@ def run(args) -> int:
     forwards = ForwardBundle.from_setup(setup)
 
     surfaces = None
-    if stage == "hard_surface" or territory:
+    if territory:
         surfaces, hit = SurfaceMaskCache.load(
             scene, camera, glctx, device, data_dir / "surface_masks.npz")
         if hit:
-            print(f"  表面mask: 缓存 {len(surfaces.cache)} 帧（surface_masks.npz）")
+            print("  表面mask: surface_masks.npz 按需加载"
+                  f"（LRU {surfaces.max_frames} 帧）")
         else:
             print("  表面mask: 未找到缓存，训练中按需光栅化（可能较慢）",
                   flush=True)
 
     last_eval: dict[str, float] = {}
-    geom_ref: dict[str, tuple] = {}
 
     evaluate = make_evaluator(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
-        make_mesh=make_mesh, camera=camera, stage=stage, batch_size=batch_size,
+        make_mesh=make_mesh, camera=camera, batch_size=batch_size,
         eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
-        surfaces=surfaces, forwards=forwards, geom_ref=geom_ref,
-        last_eval=last_eval,
+        forwards=forwards, last_eval=last_eval,
         mask_region=(layer if layer == "head" else None), masker=masker)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -568,7 +488,7 @@ def run(args) -> int:
     from live3dgsavatar.pipeline.checkpoints import CheckpointManager
 
     ckpt = CheckpointManager(
-        avatar=avatar, out_dir=out_dir, stage=stage, val_source=val_src,
+        avatar=avatar, out_dir=out_dir, val_source=val_src,
         evaluate=evaluate, eval_every=eval_every, patience=patience,
         min_delta=min_delta, early_stop_after=early_stop_after,
         save_every=save_every, early_metric=early_metric, last_eval=last_eval)
@@ -620,14 +540,14 @@ def run(args) -> int:
 
     from live3dgsavatar.data.sources import PrefetchSource
 
-    if float(args.angle_weight) > 0:
+    if float(ctx.angle_weight) > 0:
         from live3dgsavatar.data.pose import angle_weights, head_yaw
         with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as _d:
             _bw = np.asarray(_d["blend_weight"], dtype=np.float32)
         _yaw = np.abs(head_yaw(_bw))
         train_src.set_sample_weights(
-            angle_weights(_yaw, scale=float(args.angle_weight), floor=1.0))
-        print(f"  采样   : 按 |yaw| 加权（每 {float(args.angle_weight):g}° 翻倍）")
+            angle_weights(_yaw, scale=float(ctx.angle_weight), floor=1.0))
+        print(f"  采样   : 按 |yaw| 加权（每 {float(ctx.angle_weight):g}° 翻倍）")
 
     train_source = train_src
     if workers > 0:
@@ -640,29 +560,20 @@ def run(args) -> int:
         print("  取数   : 逐帧解 PNG —— 重跑 scripts/build_dataset.py 生成 images.npy 可加速")
 
     densify_hook = None
-    if args.densify:
-        avatar_cfg = cfg.get("train.pipeline.avatar", {}) or {}
-        dcfg = avatar_cfg.get("densify", {}) or {}
-        d_every = int(args.densify_every if args.densify_every is not None
-                      else dcfg.get("every", 300))
-        d_count = int(args.densify_count if args.densify_count is not None
-                      else dcfg.get("count", 500))
-        d_max = int(args.densify_max if args.densify_max is not None
-                    else dcfg.get("max_gaussians", avatar.num_gaussians * 2))
-        d_op = float(args.densify_prune_opacity
-                     if args.densify_prune_opacity is not None
-                     else dcfg.get("prune_opacity", 0.01))
-        d_jitter = float(args.densify_split_jitter
-                         if args.densify_split_jitter is not None
-                         else dcfg.get("split_jitter", 0.8))
-        d_state = {"step": 0}
-
-        d_hole = float(dcfg.get("split_hole_weight", 0.0))
-        d_pattern = str(dcfg.get("split_pattern", "random"))
-        d_mode = str(args.densify_split_mode
-                     if args.densify_split_mode is not None
-                     else dcfg.get("split_mode", "copy"))
-        d_scale = float(dcfg.get("split_scale", 0.7))
+    dcfg = settings.densify
+    if dcfg.enabled:
+        # 全部来自 `TrainSettings.densify`（YAML 的 densify 块 + 命令行覆盖）；
+        # 这里只把 0 解释成"初始高斯数的两倍"，那是运行期才知道的量。
+        d_every = int(dcfg.every)
+        d_count = int(dcfg.count)
+        d_max = (int(dcfg.max_gaussians) if int(dcfg.max_gaussians) > 0
+                 else int(avatar.num_gaussians) * 2)
+        d_op = float(dcfg.prune_opacity)
+        d_jitter = float(dcfg.split_jitter)
+        d_hole = float(dcfg.split_hole_weight)
+        d_pattern = str(dcfg.split_pattern)
+        d_mode = str(dcfg.split_mode)
+        d_scale = float(dcfg.split_scale)
         d_state = {"step": 0, "splits": 0}
 
         def densify_post():
@@ -752,7 +663,7 @@ def run(args) -> int:
                         score,
                         min(d_count, d_max - int(avatar.num_gaussians)),
                         min_opacity=d_op,
-                        max_offset=float(dcfg.get("max_offset", 0.08)))
+                        max_offset=float(dcfg.max_offset))
             except Exception as e:
                 print(f"  [densify] 残差选择失败：{e}", flush=True)
             if idx is None or idx.numel() == 0:
@@ -778,8 +689,8 @@ def run(args) -> int:
     # 复合拓扑上的"静态段只学颜色"属于统一模型路线，走 scripts/train_unified.py；
     # 这里（纯头层 / 独立躯干层）只有一个可选的后处理钩子。
     scale_cap = None
-    cap_t = float(getattr(args, "scale_cap_mm", None) or 0.0)
-    cap_n = float(getattr(args, "scale_cap_normal_mm", None) or 0.0)
+    cap_t = float(getattr(ctx, "scale_cap_mm", None) or 0.0)
+    cap_n = float(getattr(ctx, "scale_cap_normal_mm", None) or 0.0)
     from live3dgsavatar.training.param_mask import ScaleCap, chain
 
     if cap_t > 0 or cap_n > 0:
@@ -833,5 +744,3 @@ def run(args) -> int:
         print(f"[error] {e}", file=sys.stderr)
         return 1
     return 0
-
-

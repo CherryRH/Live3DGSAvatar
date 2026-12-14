@@ -22,17 +22,17 @@ from ..core.metrics import ssim as _ssim
 from ..evaluation.defects import HOLE_THRESHOLD
 from ..evaluation.protocol import lpips_score as _lpips
 from ..training.forward import forward_avatar
-from .render import ForwardBundle, SurfaceMaskCache
+from .render import ForwardBundle
 
 __all__ = ["make_evaluator"]
 
 
 def make_evaluator(
     *, avatar, rasterizer, scene, device, make_mesh: Callable, camera,
-    stage: str, batch_size: int, eval_frames: int | None,
+    batch_size: int, eval_frames: int | None,
     sel_ssim: float, sel_lpips: float, sel_frames: int,
-    surfaces: SurfaceMaskCache, forwards: ForwardBundle,
-    geom_ref: dict | None = None, last_eval: dict | None = None,
+    forwards: ForwardBundle,
+    last_eval: dict | None = None,
     mask_region: str | None = None, masker=None,
 ) -> Callable:
     """构造 `ValidationHook` 用的 `evaluate(source) -> dict[str, float]`。
@@ -41,8 +41,6 @@ def make_evaluator(
         eval_frames: 只验证其中 N 帧（等间隔抽样）；`None` = 全部留出集
         sel_ssim / sel_lpips: 组合分系数 `PSNR + w_s·SSIM + w_l·(1−LPIPS)`
         sel_frames: 感知项抽样预算（全量算 LPIPS 太慢）
-        surfaces: 表面 mask 缓存（`hard_surface` 阶段统计表面 PSNR/孔洞）
-        geom_ref: 跨次验证保留的状态（几何漂移），由调用方持有
         last_eval: 最近一次指标的容器（`save_best` 打印用），由调用方持有
         mask_region: 只在该区域（`head`/`collar`/`torso`）内统计 PSNR。
             分层训练时必须给：躯干层在头部像素上本来就是"没画"，
@@ -51,13 +49,11 @@ def make_evaluator(
             （支撑面外扩 ∩ 前景），否则网格外不参与训练却被计入 PSNR，
             会把指标压到 11 dB 这种量级、把选模带偏。
     """
-    state = geom_ref if geom_ref is not None else {}
-    options = forwards.hard_eval if stage == "hard_surface" else forwards.base_eval
+    options = forwards.base_eval
 
     @torch.no_grad()
     def evaluate(source) -> dict[str, float]:
         total, n = 0.0, 0
-        surf_psnr, surf_hole = 0.0, 0.0
         do_ssim = float(sel_ssim) > 0
         do_lpips = float(sel_lpips) > 0
         perc_budget = int(sel_frames) if (do_ssim or do_lpips) else 0
@@ -119,17 +115,6 @@ def make_evaluator(
                             lpips_n += 1
                     perc_seen += 1
 
-            if stage == "hard_surface":
-                # 几何初始化只负责 FLAME 表面那一片：mask 内 PSNR 会被头发/
-                # 衣服拖住，不能反映"壳做得好不好"。
-                surf = surfaces.stack(batch) & mask
-                mse_s = (((pred - tgt) ** 2) * surf).sum() \
-                    / (surf.sum() * 3).clamp(min=1)
-                surf_psnr += float(
-                    10.0 * torch.log10(1.0 / mse_s.clamp(min=1e-10))) * len(batch)
-                surf_hole += float(
-                    (out.alpha < HOLE_THRESHOLD)[surf].float().mean()) * len(batch)
-
         metrics: dict[str, float] = {"psnr": total / max(1, n)}
         score = metrics["psnr"]
         if ssim_n:
@@ -140,25 +125,7 @@ def make_evaluator(
             score += float(sel_lpips) * (1.0 - metrics["lpips"])
         # 选模型/早停用；权重全 0 时退化为 PSNR。
         metrics["score"] = score
-        if stage == "hard_surface":
-            metrics["psnr_surface"] = surf_psnr / max(1, n)
-            metrics["surface_hole"] = surf_hole / max(1, n)
-            # "初始化是否定型"：几何参数每次验证之间还在挪多少（mm）。
-            geom = (avatar.xyz.detach().clone(), avatar.scaling.detach().clone())
-            off_mm = avatar.xyz.detach().norm(dim=-1) * 1000.0
-            metrics["offset_mean_mm"] = float(off_mm.mean())
-            metrics["offset_p99_mm"] = float(off_mm.quantile(0.99))
-            prev = state.get("prev")
-            if prev is not None:
-                d_xyz = float((geom[0] - prev[0]).norm(dim=-1).mean()) * 1000.0
-                d_sc = float((geom[1] - prev[1]).abs().mean()) * 1000.0
-                metrics["geom_drift_mm"] = d_xyz
-                metrics["scale_drift_mm"] = d_sc
-                # EarlyStopping 越大越好：取负号
-                metrics["geom_settled"] = -d_xyz
-            state["prev"] = geom
         if last_eval is not None:
-            last_eval.clear()
             last_eval.update(metrics)
         return metrics
 

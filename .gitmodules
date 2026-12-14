@@ -1,0 +1,15 @@
+[submodule "submodules/SyncFix"]
+	path = submodules/SyncFix
+	url = https://github.com/CherryRH/SyncFix.git
+[submodule "submodules/nvdiffrast"]
+	path = submodules/nvdiffrast
+	url = https://github.com/NVlabs/nvdiffrast.git
+[submodule "submodules/fused-ssim"]
+	path = submodules/fused-ssim
+	url = https://github.com/rahul-goel/fused-ssim.git
+[submodule "submodules/RealDenseFace"]
+	path = submodules/RealDenseFace
+	url = https://github.com/LinzhouLi/RealDenseFace.git
+[submodule "submodules/nersemble-data"]
+	path = submodules/nersemble-data
+	url = https://github.com/tobias-kirschstein/nersemble-data.git

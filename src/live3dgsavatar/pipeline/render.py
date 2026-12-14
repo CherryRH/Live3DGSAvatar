@@ -1,17 +1,8 @@
 """训练用的渲染入口：`render_fn` 与表面 mask 缓存。
 
-为什么从 `scripts/train.py` 搬出来
-----------------------------------
-`render_fn` 原来是 `main()` 里的一个 170 行闭包，抓了 20 多个局部变量
-（stage/surface_*/nv_*/pose_driver/supported_face/...），后果是：
-
-- 没有任何单元测试能构造它，只能靠"跑一次训练"验证；
-- 改一个 surface 权重要横跨脚本和配置两处；
-- 几何初始化与主阶段的差异藏在 `if stage == ...` 里，读起来靠猜。
-
-现在构造参数显式列出（`RenderSetup` + 关键字参数），调用方（`scripts/train.py`）
-只负责把上下文备齐。行为完全不变：同样的 ForwardOptions、同样的采样顺序、
-同样的损失项挂载。
+`RenderSetup` 显式列出所有开关与权重（来自 `TrainSettings`），调用方
+（`pipeline/train_head.py`）只负责把上下文备齐；不再有闭包抓局部变量，
+也没有"哪一步开哪个分支"的隐式阶段判断。
 
 ⚠️ 这里**不做**验证：验证走 `pipeline/evaluate.py` 的纯推理路径，
 原因见那边的 docstring。
@@ -20,6 +11,7 @@
 from __future__ import annotations
 
 import random
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -30,10 +22,9 @@ from ..core.camera import orbit_w2c
 from ..core.render.faceid import face_id_map
 from ..core.types import Camera, Mesh
 from ..training.forward import ForwardOptions, forward_avatar
-from ..training.geometry import hard_surface_terms
 from ..training.losses import (alpha_hole_loss, local_ssim_loss,
-                               outside_alpha_loss, surface_bg_alpha_loss,
-                               surface_spill_loss, weighted_l1)
+                               outside_alpha_loss, surface_spill_loss,
+                               weighted_l1)
 
 __all__ = ["RenderSetup", "SurfaceMaskCache", "ForwardBundle",
            "make_render_fn"]
@@ -43,19 +34,6 @@ __all__ = ["RenderSetup", "SurfaceMaskCache", "ForwardBundle",
 class RenderSetup:
     """渲染阶段的开关与权重（全部来自 `TrainSettings`）。"""
 
-    stage: str = "base"
-    # 几何初始化
-    surface_spill: float = 0.0
-    surface_margin: int = 4
-    surface_every: int = 10
-    surface_point: float = 0.0
-    surface_normal: float = 0.0
-    surface_scale: float = 0.0
-    surface_size: float = 0.0
-    surface_iso: float = 0.0
-    surface_outside: float = 0.0
-    surface_bg: float = 0.0
-    surface_max_scale: float = 0.002
     # 新视角几何监督
     nv_enabled: bool = False
     nv_every: int = 0
@@ -95,57 +73,74 @@ class RenderSetup:
 class ForwardBundle:
     """训练/验证两套 ForwardOptions（训练与验证必须各用各的一份）。"""
 
-    hard_train: ForwardOptions
     base_train: ForwardOptions
-    hard_eval: ForwardOptions
     base_eval: ForwardOptions
 
     @classmethod
     def from_setup(cls, setup: RenderSetup) -> "ForwardBundle":
-        return cls(
-            hard_train=ForwardOptions(build_graph=True, frontface=True,
-                                      clamp_max_scale=setup.surface_max_scale),
-            base_train=ForwardOptions(build_graph=True),
-            hard_eval=ForwardOptions(frontface=True,
-                                     clamp_max_scale=setup.surface_max_scale),
-            base_eval=ForwardOptions())
+        del setup                      # 兼容旧调用签名；选项不再依赖 setup
+        return cls(base_train=ForwardOptions(build_graph=True),
+                   base_eval=ForwardOptions())
 
 
 class SurfaceMaskCache:
     """按全局帧号缓存半分辨率 FLAME 支撑面 mask。
 
     几何初始化每步都要在"FLAME 表面内"算 L1；512² 的面 id 光栅化太贵，
-    所以半分辨率算一次再最近邻上采样。缓存只为几何初始化阶段启用。
+    所以半分辨率算一次再最近邻上采样。
+
+    缓存是 **LRU**（`max_frames` 帧上限）且 `surface_masks.npz` 按需解码：
+    以前一次性把全部帧读进内存（3436 帧 ≈ 874 MiB，10k 帧 ≈ 2.6 GiB），
+    现在只在命中上限内驻留。
 
     Args:
         scene: 数据集场景（取 faces / 分辨率 / 内参）
         glctx: nvdiffrast 光栅化上下文
         device: 输出放到哪个设备
+        max_frames: 内存里最多保留多少帧（`<=0` = 不限）
     """
 
-    def __init__(self, scene, camera, glctx, device) -> None:
+    def __init__(self, scene, camera, glctx, device, *,
+                 max_frames: int = 512) -> None:
         self.scene = scene
         self.glctx = glctx
         self.device = device
+        self.max_frames = int(max_frames)
         k_half = scene.K.clone()
         k_half[:2] *= 0.5
         self.cam_half = Camera(K=k_half, w2c=camera.w2c[:1],
                                width=max(1, scene.width // 2),
                                height=max(1, scene.height // 2)).to(device)
-        self.cache: dict[int, torch.Tensor] = {}
+        self.cache: "OrderedDict[int, torch.Tensor]" = OrderedDict()
+        self._npz = None
+        self._npz_keys: dict[int, str] = {}
 
     @classmethod
     def load(cls, scene, camera, glctx, device,
-             path: Path) -> tuple["SurfaceMaskCache", bool]:
-        """从 `surface_masks.npz` 预载缓存；返回 `(cache, 是否命中)`。"""
-        obj = cls(scene, camera, glctx, device)
-        if not Path(path).is_file():
+             path: Path, *, max_frames: int = 512
+             ) -> tuple["SurfaceMaskCache", bool]:
+        """打开 `surface_masks.npz`（按需解码）；返回 `(cache, 是否命中)`。"""
+        obj = cls(scene, camera, glctx, device, max_frames=max_frames)
+        path = Path(path)
+        if not path.is_file():
             return obj, False
         import numpy as np
-        with np.load(path) as d:
-            obj.cache = {int(k): torch.from_numpy(d[k].copy()).bool()[None, None]
-                         for k in d.files}
+        obj._npz = np.load(path)
+        obj._npz_keys = {int(k): k for k in obj._npz.files}
         return obj, True
+
+    def _remember(self, key: int, value: torch.Tensor) -> None:
+        self.cache[key] = value
+        self.cache.move_to_end(key)
+        if self.max_frames > 0:
+            while len(self.cache) > self.max_frames:
+                self.cache.popitem(last=False)
+
+    def _stored(self, key: int) -> torch.Tensor | None:
+        name = self._npz_keys.get(key)
+        if name is None:
+            return None
+        return torch.from_numpy(self._npz[name].copy()).bool()[None, None]
 
     def mask(self, batch, i: int) -> torch.Tensor:
         """第 i 帧的 `[1,1,H,W]` CPU bool mask（缺缓存时现算）。"""
@@ -156,7 +151,12 @@ class SurfaceMaskCache:
                is not None else -1)
         cached = self.cache.get(key)
         if cached is not None:
+            self.cache.move_to_end(key)
             return cached
+        stored = self._stored(key) if key >= 0 else None
+        if stored is not None:
+            self._remember(key, stored)
+            return stored
         with torch.no_grad():
             ids = face_id_map(batch.mesh[i:i + 1].to(self.device),
                               self.scene.faces.to(self.device),
@@ -166,7 +166,7 @@ class SurfaceMaskCache:
                 s, size=(self.scene.height, self.scene.width), mode="nearest")
             s = (s > 0.5).cpu()
         if key >= 0:
-            self.cache[key] = s
+            self._remember(key, s)
         return s
 
     def stack(self, batch) -> torch.Tensor:
@@ -214,114 +214,94 @@ def make_render_fn(
         else:
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
 
-        if (setup.stage != "hard_surface" and setup.geometry is not None
-                and hasattr(setup.geometry, "maybe_diffuse")):
+        if setup.geometry is not None and hasattr(setup.geometry, "maybe_diffuse"):
             # 显式 UV 颜色扩散：在渲染/反传之前原地更新未观测 texel，
             # 让后脑/侧面从已观测边界获得连续颜色。只影响模型参数，
             # 不进入 autograd 图。
             setup.geometry.maybe_diffuse(avatar, int(iteration))
 
-        surface = None
-        if setup.stage == "hard_surface":
-            res = forward_avatar(
+        out = forward_avatar(
+            avatar, rasterizer, mesh,
+            None if weight is None else weight.to(device), cam, bg,
+            options=fwd.base_train,
+            target_image=batch.image.to(device)).out
+        if setup.loss_domain != "full" and setup.domain_masks is not None:
+            # E1：按 surface 把训练域切成 inside/outside。只在各自域内
+            # 算颜色，alpha 目标也同域；H 冻结时 outside 只训 O。
+            surf = torch.cat([
+                setup.domain_masks.mask(
+                    int(batch.indices[i]) if getattr(batch, "indices", None)
+                    is not None else int(i)
+                ).to(device)
+                for i in range(int(batch.mesh.shape[0]))
+            ], dim=0)
+            fg = batch.mask.to(device).bool()
+            if setup.loss_domain == "outside":
+                dom = fg & ~surf
+            else:
+                dom = fg & surf
+            out.loss_mask = dom
+            out.alpha_target = dom
+        if setup.territory and surfaces is not None:
+            # 地盘：FLAME 支撑面外扩后 ∩ 前景。网格外不再进损失（含 alpha），
+            # 头层的容量只能花在头上；衣服交给统一/生长路线。
+            surf = surfaces.stack(batch)
+            k = int(setup.territory_dilate)
+            if k > 0:
+                pad = 2 * k + 1
+                surf = (torch.nn.functional.max_pool2d(
+                    surf.to(torch.float32), pad, stride=1, padding=k) > 0.5)
+            fg = batch.mask.to(device).bool()
+            out.loss_mask = surf & fg
+            # alpha 目标 = loss_mask（含修复帧）。修复帧的 loss_mask 是
+            # `surface ∩ base 渲染 alpha`（几何有效区），不是整张表面：
+            # 表面内 base 没画到的颈部/胸口没有颜色监督，若 alpha 还逼它
+            # 不透明，就会长出一圈灰白色的"围脖"。
+            out.alpha_target = out.loss_mask
+        if (setup.torso_rows is not None
+                and (setup.torso_l1 > 0 or setup.torso_ssim > 0)):
+            # `torso_rows` 可以是函数：densify 会改变行数，静态张量在
+            # 第一次追加行之后长度就对不上了。
+            rows = (setup.torso_rows() if callable(setup.torso_rows)
+                    else setup.torso_rows)
+            # 单独渲 O（不经过 H），只在 E1 的 outside 域内监督。
+            # 目的不是换合成方式，而是让躯干的结构/感知项不经过头层。
+            torso = forward_avatar(
                 avatar, rasterizer, mesh,
                 None if weight is None else weight.to(device), cam, bg,
-                options=fwd.hard_train, target_image=batch.image.to(device))
-            out = res.out
-            terms = hard_surface_terms(
-                res.gaussians, mesh, avatar.binding_face_id,
-                avatar.binding_face_bary, max_scale=setup.surface_max_scale)
-            for name, weight_ in (("surface_point", setup.surface_point),
-                                  ("surface_normal", setup.surface_normal),
-                                  ("surface_scale", setup.surface_scale),
-                                  ("surface_size", setup.surface_size),
-                                  ("surface_iso", setup.surface_iso)):
-                if weight_ > 0:
-                    setattr(out, f"{name}_loss", terms[name])
-            # FLAME 支撑面作为几何初始化 loss mask：只拟合表面内部，
-            # 不把头发/背景/衣服一并纳入 L1。
-            surface = surfaces.stack(batch)
-            out.loss_mask = surface & batch.mask.to(device).bool()
-        else:
-            out = forward_avatar(
-                avatar, rasterizer, mesh,
-                None if weight is None else weight.to(device), cam, bg,
-                options=fwd.base_train,
-                target_image=batch.image.to(device)).out
-            if setup.loss_domain != "full" and setup.domain_masks is not None:
-                # E1：按 surface 把训练域切成 inside/outside。只在各自域内
-                # 算颜色，alpha 目标也同域；H 冻结时 outside 只训 O。
-                surf = torch.cat([
-                    setup.domain_masks.mask(
-                        int(batch.indices[i]) if getattr(batch, "indices", None)
-                        is not None else int(i)
-                    ).to(device)
-                    for i in range(int(batch.mesh.shape[0]))
-                ], dim=0)
-                fg = batch.mask.to(device).bool()
-                if setup.loss_domain == "outside":
-                    dom = fg & ~surf
-                else:
-                    dom = fg & surf
-                out.loss_mask = dom
-                out.alpha_target = dom
-            if setup.territory and surfaces is not None:
-                # 地盘：FLAME 支撑面外扩后 ∩ 前景。网格外不再进损失（含 alpha），
-                # 头层的容量只能花在头上；衣服交给统一/生长路线。
-                surf = surfaces.stack(batch)
-                k = int(setup.territory_dilate)
-                if k > 0:
-                    pad = 2 * k + 1
-                    surf = (torch.nn.functional.max_pool2d(
-                        surf.to(torch.float32), pad, stride=1, padding=k) > 0.5)
-                fg = batch.mask.to(device).bool()
-                out.loss_mask = surf & fg
-                # alpha 目标 = loss_mask（含修复帧）。修复帧的 loss_mask 是
-                # `surface ∩ base 渲染 alpha`（几何有效区），不是整张表面：
-                # 表面内 base 没画到的颈部/胸口没有颜色监督，若 alpha 还逼它
-                # 不透明，就会长出一圈灰白色的"围脖"。
-                out.alpha_target = out.loss_mask
-            if (setup.torso_rows is not None
-                    and (setup.torso_l1 > 0 or setup.torso_ssim > 0)):
-                # 单独渲 O（不经过 H），只在 E1 的 outside 域内监督。
-                # 目的不是换合成方式，而是让躯干的结构/感知项不经过头层。
-                torso = forward_avatar(
-                    avatar, rasterizer, mesh,
-                    None if weight is None else weight.to(device), cam, bg,
-                    options=ForwardOptions(build_graph=True,
-                                           rows=setup.torso_rows)).out
-                target = batch.image.to(device)
-                tmask = getattr(out, "loss_mask", None)
-                if tmask is None:
-                    tmask = batch.mask.to(device).bool()
-                else:
-                    tmask = tmask.to(device).bool()
-                if setup.torso_l1 > 0:
-                    out.torso_l1_loss = weighted_l1(
-                        torso.color, target, tmask, 0.0)
-                if setup.torso_ssim > 0:
-                    out.torso_ssim_loss = local_ssim_loss(
-                        torso.color, target, tmask)
-            if (setup.mask_out > 0 and getattr(out, "loss_mask", None) is not None):
-                out.mask_out_loss = outside_alpha_loss(
-                    out.alpha, out.loss_mask)
-            if setup.geometry is not None:
-                geo = setup.geometry(avatar, mesh, weight, int(iteration))
-                if geo is not None:
-                    out.geometry_loss, out.geometry_parts = geo
-
+                options=ForwardOptions(build_graph=True,
+                                       rows=rows)).out
+            target = batch.image.to(device)
+            tmask = getattr(out, "loss_mask", None)
+            if tmask is None:
+                tmask = batch.mask.to(device).bool()
+            else:
+                tmask = tmask.to(device).bool()
+            if setup.torso_l1 > 0:
+                out.torso_l1_loss = weighted_l1(
+                    torso.color, target, tmask, 0.0)
+            if setup.torso_ssim > 0:
+                out.torso_ssim_loss = local_ssim_loss(
+                    torso.color, target, tmask)
+        if (setup.mask_out > 0 and getattr(out, "loss_mask", None) is not None):
+            out.mask_out_loss = outside_alpha_loss(
+                out.alpha, out.loss_mask)
+        if setup.geometry is not None:
+            geo = setup.geometry(avatar, mesh, weight, int(iteration))
+            if geo is not None:
+                out.geometry_loss, out.geometry_parts = geo
         if nv_enabled and (int(iteration) + 1) % int(setup.nv_every) == 0:
             _add_novel_view(
                 out, mesh_verts, weight, batch, avatar, rasterizer, device,
                 make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
                 supported_face, setup, fwd.base_train)
-        if setup.ownership is not None and setup.stage != "hard_surface":
+        if setup.ownership is not None:
             # 归属由**这一帧的渲染**导出：谁在画这块像素，就由谁承担它的损失。
             # 它不改图像、不禁止任何高斯画任何位置，只决定区域归一化的分母。
             out.regions = setup.ownership(
                 avatar, rasterizer, mesh,
                 None if weight is None else weight.to(device), cam)
-        if setup.alpha_region is not None and setup.stage != "hard_surface":
+        if setup.alpha_region is not None:
             regions = getattr(batch, "regions", None)
             if regions is not None:
                 # 分层：本层只对"自己的区域"负责。否则头层会因为躯干区
@@ -336,9 +316,6 @@ def make_render_fn(
                     if base is None:
                         base = getattr(out, "loss_mask", batch.mask)
                     out.alpha_target = base.to(out.alpha.dtype) * w
-        if (setup.stage == "hard_surface" and setup.surface_spill > 0
-                and (int(iteration) + 1) % setup.surface_every == 0):
-            _add_surface_terms(out, batch, surface, device, setup)
         return out
 
     return render_fn
@@ -391,18 +368,3 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
             out_nv.alpha, surface_nv.unsqueeze(0).unsqueeze(0),
             margin=setup.nv_margin, alpha_min=setup.nv_alpha_min,
             alpha_max=setup.nv_alpha_max)
-
-
-def _add_surface_terms(out, batch, surface: torch.Tensor, device,
-                       setup: RenderSetup) -> None:
-    """挂几何初始化阶段的表面项。"""
-    if surface is None:
-        return
-    if setup.surface_spill > 0:
-        out.surface_spill_loss = surface_spill_loss(
-            out.alpha, surface, margin=setup.surface_margin)
-    if setup.surface_outside > 0:
-        out.surface_outside_loss = outside_alpha_loss(out.alpha, surface)
-    if setup.surface_bg > 0:
-        out.surface_bg_loss = surface_bg_alpha_loss(
-            out.alpha, surface, batch.mask.to(device).bool())

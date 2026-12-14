@@ -1,0 +1,68 @@
+# fit 阶段默认参数：稳定头层（默认 = surface mask + 新视角监督 → 旧的 base 效果）。
+# 需要 rgb 那种"full mask、无 spill/alpha"的效果时，用实例覆盖：
+#   avatar train <dir> --stage fit --config configs/instances/rgb.yaml
+recipe: fit
+model_config: configs/model.yaml
+# 初始化："怎么起步"属于阶段参数（不是模型形状）。
+#   init_scaling/init_opacity            → 各向同性球
+#   init_scale_tangent/init_scale_normal → 盘状（贴着绑定面的小圆片）
+init:
+  init_scaling: 0.0008
+  init_opacity: 0.5
+iterations: 20000
+batch_size: 8
+xyz_lr: null
+merge_tex: null
+ssim_weight: 0.1
+lpips_weight: 0.0
+lpips_from: 5000
+alpha_weight: 0.2
+repair_schedule: none
+
+# 几何正则：base 的"近表面 + UV 颜色"约束
+geometry:
+  enabled: true
+  neighbors: 4
+  skin_offset_mm: 12.0
+  color_sigma: 0.0
+  start: 0
+  offset_smooth: 0.0001
+  uv_diffuse: 1.0
+  uv_diffuse_every: 500
+  uv_diffuse_steps: 32
+  uv_diffuse_start: 1000
+  uv_diffuse_residual: true
+  visibility_frames: 96
+
+# 通用训练默认（阶段模板是**完整默认**，不再依赖任何全局配置）
+blend_start: 0
+scene_extent: 1.0
+split:
+  mode: all
+  monitor_frames: 64
+test_ratio: 0.3
+mask_weight: 1.0
+mask:
+  dilate: 16
+  outside_alpha: 0.1
+selection:
+  ssim: 0
+  lpips: 0
+  perceptual_frames: 0
+eval_every: 500
+eval_frames: 240
+patience: 2
+min_delta: 0.05
+save_every: 5000
+prefetch_workers: 4
+max_frames: null
+novel_view:
+  every: 4
+  spill_weight: 0.05
+  hole_weight: 0.0
+  spill_margin: 12
+  alpha_min: 0.05
+  alpha_max: 0.6
+  min_px: 16
+  frames: 80
+  yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]

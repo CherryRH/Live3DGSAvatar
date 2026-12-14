@@ -28,13 +28,15 @@ def parse_args(argv=None):
     p.add_argument("--ref-size", type=int, default=4)
     p.add_argument("--height", type=int, default=512)
     p.add_argument("--width", type=int, default=512)
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    repo = Path(args.repo).expanduser()
+    repo = Path(args.repo).expanduser().resolve()
+    # 必须是绝对路径：subprocess 的 cwd 是 repo，相对路径会被解析成 repo/repo/…
     infer = repo / "inference.py"
     model = Path(args.model).expanduser()
     # SyncFix 在它自己的仓库目录下运行，相对路径会失效 —— 统一转绝对路径
@@ -68,7 +70,8 @@ def main(argv=None) -> int:
            "--n_per_pass", str(args.n_per_pass),
            "--ref_size", str(args.ref_size),
            "--height", str(args.height),
-           "--width", str(args.width)]
+           "--width", str(args.width),
+           "--seed", str(args.seed)]
     print("$ " + " ".join(cmd), flush=True)
     if args.dry_run:
         return 0

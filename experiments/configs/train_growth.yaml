@@ -1,0 +1,77 @@
+# 生长模型配方：纯头 + 从颈根环长出的自由躯干。
+# 实现见 docs/GROWTH.md；这里只放出生参数。
+recipe: growth
+family: growth
+iterations: 3000
+growth:
+  ring_step_mm: 8.0
+  ring_spacing_mm: 10.0
+  ring_margin_mm: 4.0
+  max_rings: 64
+  birth_opacity: 0.7
+  anchor_mm: 10.0
+  alpha_weight: 0.1
+  ref_frames: 8
+  # E6：冻结原头层，在颈根/头顶追加头绑定残差行（不追加 detached）
+  head_residual:
+    enabled: false
+    neck_mm: 40.0
+    top_quantile: 0.75
+    back_quantile: 0.5
+    max_abs_x_mm: 0.0
+    max_rows: 8000
+    scale_factor: 0.5
+    opacity_factor: 0.7
+    jitter: 0.8
+    novel_view: false
+    scale_cap_mm: 0.0
+    normal_cap_mm: 0.0
+    basis_gain: 1.0
+    energy: 0.0
+    energy_start: 0
+    scale_energy: 0.0
+    scale_energy_mm: 6.0
+    outer_densify: false
+    outer_min_x_mm: 80.0
+    outer_children: 3
+    outer_scale: 0.25
+    outer_opacity: 0.7
+    outer_jitter: 0.6
+    outer_max_rows: 4000
+    shoulder: false
+    shoulder_opacity: 0.7
+    shoulder_local: false
+    shoulder_adaptive: false
+    shoulder_stride: 6
+    shoulder_max_rows: 6000
+    torso_mlp: false
+    torso_hidden: 32
+    torso_lr: 0.001
+    torso_pose: false
+    torso_input: full
+    torso_depth: 1
+    torso_scale: false
+    torso_rotation_basis: false
+    torso_color_basis: false
+    shoulder_densify: false
+    shoulder_densify_count: 2000
+    shoulder_gravity: 0.0
+    shoulder_gravity_iters: 2
+
+# E6 通用几何正则（只作用于追加的残差行；默认全关）
+# 这些键复用 train.pipeline.geometry 的 GeometrySpec。
+geometry:
+  enabled: false
+  neighbors: 4
+  skin_offset_mm: 0.0
+  color_sigma: 0.0
+  color_smooth: 0.0
+  uv_diffuse: 0.0
+  offset_smooth: 0.0
+  normal_smooth: 0.0
+  scale_smooth: 0.0
+  basis_l2: 0.0
+  normal_align: 0.0
+  scale_soft: 0.0
+  scale_soft_mm: 3.0
+  start: 0

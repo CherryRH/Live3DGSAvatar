@@ -6,7 +6,7 @@
     <out-dir>/model.ply     —— 零初始化的 UV 绑定高斯（位置/颜色由绑定和训练填）
     <out-dir>/config.yaml   —— 结构配置（tex_size 等）
 
-之后 `train_avatar.sh` 的 merge + 训练可以照常跑，只是初始化没经过
+之后仓库根入口的 merge + 训练可以照常跑，只是初始化没经过
 任何训练。用于对照"是否先从几何初始化开始"。
 """
 
