@@ -45,3 +45,20 @@
 ```
 
 评测为 `render_test.py --mask head --mask-dilate 0 --frames 200 --frame-mode stratified`。
+
+## alpha 覆盖率诊断
+
+对同一组帧（0/192/455/622/3332）在 head mask 内统计渲染 alpha：
+
+| 模型 | alpha>0.5 覆盖 | 透明洞（alpha<0.5） |
+|---|---:|---:|
+| 旧 fit（surface+16，alpha on） | 99.72–99.96% | 0.04–0.28% |
+| head-long（head/0，alpha on） | 99.31–99.71% | 0.29–0.69% |
+| frozen-nocap（alpha off） | 85.20–94.65% | 5.35–14.80% |
+| frozen-cap（alpha off） | 84.12–94.23% | 5.77–15.88% |
+
+白背景渲染可以直接看到 frozen 模型的洞集中在头发/头皮和侧脸；head-long 没有这些洞。
+另外 alpha-on 模型 PLY 里 head 面仍有 60%+ 高斯 opacity<0.05（背面/未观测/冗余），
+但 head mask 内覆盖率仍在 99% 以上——**“低透明度高斯多”不等于头壳失效**。
+`scale cap` 让 frozen 模型的洞略增（5.4–14.8% → 5.8–15.9%），同时压掉 113mm
+的大尺度离群值。
