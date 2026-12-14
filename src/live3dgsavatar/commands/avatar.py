@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 __all__ = ["build_parser", "main"]
@@ -81,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--force", action="store_true",
                     help="该阶段已训练时原地重训（删除旧模型/评测/过程；"
                          "要保留旧版本请先 copy）")
+    tr.add_argument("--no-eval", action="store_true",
+                    help="训练完成后不自动评测（默认会跑一次 "
+                         "`avatar eval --stage <stage>`）")
+    tr.add_argument("--eval-frames", type=int, default=None,
+                    help="自动评测的帧数（默认沿用 render_test 的 stratified 200；"
+                         "-1=全部）")
 
     cp = sub.add_parser("copy", help="拷贝 avatar（序号 +1），可从此阶段起重置以分叉")
     cp.add_argument("dir", type=Path)
@@ -224,10 +231,34 @@ def _do_train(args, cfg) -> int:
         if not args.config.is_file():
             raise SystemExit(f"[error] 找不到实例配置：{args.config}")
         instance = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
+    if args.eval_frames is not None and args.eval_frames != -1 and \
+            args.eval_frames <= 0:
+        raise SystemExit("[error] --eval-frames 应为 -1 或正整数")
+
     run_stage(bundle, stage=args.stage, dataset_dir=dataset_dir, cfg=cfg,
               instance=instance, iterations=args.iterations,
               device=args.device,
               force=bool(args.force))
+
+    # 训练完成即评测一次：模型/阶段参数已经登记，评测产物进 eval/<stage>/。
+    # 评测失败不回滚训练（模型是有效产物），但必须明确告知。
+    if not args.no_eval:
+        from ..avatar.eval import evaluate_bundle
+
+        print(f"\n[train] 自动评测 {args.stage}（--no-eval 可关闭）…", flush=True)
+        try:
+            result = evaluate_bundle(bundle, stage=args.stage,
+                                     frames=args.eval_frames)
+        except (Exception, SystemExit) as exc:                 # noqa: BLE001
+            print(f"[warn] 自动评测失败：{type(exc).__name__}: {exc}\n"
+                  f"        模型已登记；可手动重跑："
+                  f"eval {args.dir} --stage {args.stage}",
+                  file=sys.stderr)
+            return 0
+        if int(result.get("exit", 0)) != 0:
+            print(f"[warn] 自动评测退出码 {result['exit']}；模型已登记，"
+                  f"可手动重跑 eval：{args.dir} --stage {args.stage}",
+                  file=sys.stderr)
     return 0
 
 

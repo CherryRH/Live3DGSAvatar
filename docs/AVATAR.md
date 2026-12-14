@@ -62,6 +62,11 @@ avatars/<subject>/<name>-<N>/
 ./avatar.sh train avatars/user1/avatar --stage repair
 ./avatar.sh repair avatars/user1/avatar [--force]   # 只生成修复图，不训练
 
+# train 成功后默认自动跑一次 eval（stratified 200 帧）：
+#   --no-eval 关闭；--eval-frames N 改帧数（-1=全部）
+# 评测失败只警告，不回滚已登记的模型。
+./avatar.sh train avatars/user1/avatar --stage fit --no-eval
+
 # 改参数 = 重新训练（没有"步数续训"：步数由早停决定）
 # 方式 1：分叉（保留旧版本）——拷贝后从该阶段重置，再训练
 ./avatar.sh copy avatars/user1/avatar --reset-from fit     # → avatars/user1/avatar-2

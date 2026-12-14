@@ -20,6 +20,10 @@
 ./avatar.sh train avatars/user1/avatar --stage repair [--iterations N]
 ```
 
+`train` 成功后默认自动评测该阶段一次（`stratified` 200 帧，产物进
+`eval/<stage>/<run>/`）；`--no-eval` 关闭，`--eval-frames N` 覆盖帧数。
+评测失败只打印警告、不回滚已登记的模型。
+
 - 阶段已训练时 `train` 会拒绝；重训用 `--force`（删旧）或先
   `copy --reset-from <stage>`（保留旧版本）。**没有步数续训**：步数由早停决定。
 - `--config` 只接受**实例覆盖**（键同阶段模板），不是新模板。
