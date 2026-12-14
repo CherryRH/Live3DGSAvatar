@@ -113,3 +113,19 @@ def test_train_rejects_bad_eval_frames(tmp_path) -> None:
                        lambda cfg, name: tmp_path):
         with pytest.raises(SystemExit, match="eval-frames"):
             cli._do_train(args, _cfg(tmp_path))
+
+
+def test_profile_mask_overrides_stage_mask(tmp_path) -> None:
+    """`init --mask full` 必须传给训练；阶段模板只作兜底。"""
+    from types import SimpleNamespace
+    from live3dgsavatar.avatar.train import _apply_profile_mask
+    from live3dgsavatar.config import load_config
+
+    cfg = load_config()
+    cfg.set("train.pipeline.mask", {"kind": "surface", "dilate": 16,
+                                    "outside_alpha": 0.1})
+    bundle = SimpleNamespace(profile=SimpleNamespace(
+        payload={"mask": {"kind": "full", "dilate": 16}}))
+    _apply_profile_mask(bundle, cfg)
+    assert cfg.get("train.pipeline.mask") == {
+        "kind": "full", "dilate": 16, "outside_alpha": 0.1}

@@ -89,6 +89,20 @@ def _settings_doc(job, cfg) -> dict:
     return _jsonable(doc)
 
 
+def _apply_profile_mask(bundle, cfg) -> None:
+    """把 avatar 建包时的 mask 契约套到训练 cfg 上。
+
+    `init --mask` 写进 profile；阶段模板里的 mask 只是没有 profile 时的兜底。
+    合并而不是整块替换，保留模板里的 `outside_alpha` 等生成参数。
+    """
+    profile_mask = (bundle.profile.payload.get("mask") or {})
+    if not profile_mask:
+        return
+    current = dict(cfg.get("train.pipeline.mask") or {})
+    current.update(profile_mask)
+    cfg.set("train.pipeline.mask", current)
+
+
 def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
               instance: dict | None = None,
               iterations: int | None = None, device: str = "cuda",
@@ -115,6 +129,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     cfg.set("runtime.device", str(device))
     # 参数：代码兜底 < 阶段模板 < 实例覆盖（不再读 configs/train.yaml）
     apply_stage(cfg, stage, instance)
+    _apply_profile_mask(bundle, cfg)
 
     backup = None
     subject = bundle.profile.subject
