@@ -94,8 +94,8 @@ def test_create_bundle_initialises_profile_and_init_stage(tmp_path) -> None:
 
     assert bundle.root.is_dir()
     assert bundle.profile.payload["masks"] == {
-        "fit": {"kind": "surface", "dilate": 16},
-        "repair": {"kind": "surface", "dilate": 16},
+        "fit": {"kind": "head", "dilate": 0},
+        "repair": {"kind": "head", "dilate": 0},
     }
     assert bundle.profile.payload["dataset"]["name"] == dataset
     assert bundle.profile.payload["dataset"]["fingerprint"]

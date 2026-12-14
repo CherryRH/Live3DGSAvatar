@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from live3dgsavatar.data.masks import (FrameMasks, MaskSpec, read_mask_record,
+from live3dgsavatar.data.masks import (FrameMasks, MaskSpec, head_ring,
+                                       mask_filename, read_mask_record,
                                        write_mask_record)
 
 
@@ -122,3 +123,43 @@ def test_objective_mask_out_term() -> None:
     assert "mask_out" in parts
     assert float(parts["mask_out"]) == pytest.approx(0.5, abs=1e-6)
     assert float(total) > 0.0
+
+
+# ------------------------------------------------------------- head 口径 --
+def test_head_kind_defaults_to_no_dilation() -> None:
+    spec = MaskSpec.from_dict({"kind": "head"})
+    assert spec.kind == "head" and spec.dilate == 0
+    assert spec.enabled
+    assert "头区域" in spec.describe()
+    args = SimpleNamespace(mask="head", mask_dilate=None,
+                           territory=None, territory_dilate=None)
+    assert MaskSpec.resolve(args, None).kind == "head"
+    assert MaskSpec.resolve(args, None).dilate == 0
+
+
+def test_mask_filename_maps_kinds() -> None:
+    assert mask_filename("head") == "head_masks.npz"
+    assert mask_filename("surface") == "surface_masks.npz"
+    with pytest.raises(ValueError):
+        mask_filename("full")
+
+
+def test_frame_masks_head_uses_its_own_file(tmp_path) -> None:
+    _write_masks(tmp_path / "head_masks.npz")
+    assert FrameMasks.open(tmp_path, MaskSpec(kind="head", dilate=0)) is not None
+    # 只有 head 文件时，surface 口径不能误用 head 文件
+    assert FrameMasks.open(tmp_path, MaskSpec(kind="surface", dilate=0)) is None
+
+
+def test_head_ring_reads_config_key() -> None:
+    class _HeadCfg:
+        def get(self, key, default=None):
+            return 5 if key == "dataset.masks.head_ring" else default
+
+    assert head_ring(_HeadCfg()) == 5
+    class _Missing:
+        def get(self, key, default=None):
+            return default
+
+    with pytest.raises(SystemExit):
+        head_ring(_Missing())

@@ -17,16 +17,12 @@ dataset:
     keep_stage: false
     # RDF 跟踪在独立环境里跑（cpython-311）。
     rdf_env: realdenseface
-    # 建完后自动补全轻资产（surface mask / region mask）。
+    # 建完后自动补全轻资产（surface mask / head mask）。
     assets: true
     # 图像缓存 images.npy 体积约 3.5 GB（3333×512² RGBA），默认不生成。
     image_cache: false
-  # 自动补全区域掩码时的参数（见 data/build/regions.py）。
-  regions:
-    band_px: 20.0
-    outside: top
-    smooth_px: 9
-    max_dev_frac: 0.18
-    min_cloth_px: 64
-    dilate_px: null
-    alpha_feather: false
+  # FLAME 头区域 mask（`data/masks.py::build_head_masks`）。
+  # ring 0 = 颈根开放边界环；沿网格 BFS 的第 k 层顶点环。
+  # 5 = 跳过肩胸裙边后的干净颈部环（26 顶点、单闭合）；见 docs/DATA.md。
+  masks:
+    head_ring: 5

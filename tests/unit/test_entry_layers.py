@@ -28,7 +28,6 @@ def test_commands_expose_main() -> None:
 
     modules = (
         "render_test", "build_dataset", "prepare_video", "matte",
-        "build_regions",
     )
     for name in modules:
         mod = importlib.import_module(f"live3dgsavatar.commands.{name}")
@@ -39,5 +38,5 @@ def test_data_build_modules_import_without_gpu() -> None:
     import importlib
 
     importlib.import_module("live3dgsavatar.pipeline.build_dataset")
-    for name in ("video", "matte", "regions", "cache"):
+    for name in ("video", "matte", "cache"):
         importlib.import_module(f"live3dgsavatar.data.build.{name}")

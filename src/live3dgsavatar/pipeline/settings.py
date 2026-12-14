@@ -22,12 +22,12 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..data.masks import MaskSpec
 
-__all__ = ["TrainSettings", "RegionsSettings", "build_settings",
+__all__ = ["TrainSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
            "apply_recipe"]
 
@@ -89,25 +89,6 @@ def snapshot_structure_config(model_cfg: Path, out_dir: Path) -> Path:
     target = out_dir / "config.yaml"
     shutil.copyfile(model_cfg, target)
     return target
-
-
-#: 各层的区域损失权重（head, collar, torso）。纯头层只监督自己的区。
-LAYER_REGION_LOSS: dict[str, tuple[float, float, float]] = {
-    "head": (1.0, 0.5, 0.0),
-}
-
-
-@dataclass(frozen=True)
-class RegionsSettings:
-    """头/颈带/躯干区域化（实验路径；默认参数在代码里）。"""
-
-    enabled: bool = False
-    #: 本层口径：`head`（FLAME 头）/ `all`（单模型）
-    layer: str = "head"
-    path: Path | None = None
-    band_px: float = 20.0
-    loss: tuple[float, float, float] = (1.0, 0.8, 0.6)
-    ssim: str = "head"
 
 
 @dataclass(frozen=True)
@@ -210,14 +191,6 @@ class TrainSettings:
     train_split: str = "train"
     random_bg: bool = False
     output_dir_explicit: bool = False
-
-    # ---- 分层 ----
-    #: 纯头层的口径：`all`=单模型（默认，无姿态驱动）/ `head`=FLAME 头
-    #: （RDF 头转驱动 + 本层区域 alpha）
-    layer: str = "all"
-
-    # ---- 区域化 ----
-    regions: RegionsSettings = field(default_factory=RegionsSettings)
 
     # ---- 选模 ----
     sel_ssim: float = 50.0
@@ -325,7 +298,6 @@ _RECIPE_TO_CFG = {
     "prefetch_workers": "train.pipeline.prefetch_workers",
     "max_frames": "train.pipeline.max_frames",
     "train_split": "train.pipeline.train_split",
-    "layer": "train.pipeline.layer",
 }
 
 #: 配方里不落到 cfg 的字段（说明性字段）。
@@ -522,14 +494,6 @@ def build_settings(args, cfg) -> TrainSettings:
                Path(str(cfg.get("paths.output_dir", "output"))) / "train"
                / subject / work)
 
-    # 本入口只做**纯头层**：all=单模型（默认口径）、head=FLAME 头（姿态驱动 +
-    # 本层区域 alpha）。头与上半身合一走 scripts/train_unified.py。
-    layer = str(_pick(args, "layer", cfg, "train.pipeline.layer", "all", str))
-    if layer not in ("all", "head"):
-        raise SystemExit(
-            f"[error] --layer 只能是 all/head，实际 {layer!r}（纯头层的两种口径；"
-            "头+上半身合一请用 experiments/scripts/train_unified.py）")
-
     init_path = (Path(args.init_ply).expanduser()
                  if args.init_ply is not None else None)
     if init_path is not None and not init_path.is_file():
@@ -669,37 +633,11 @@ def build_settings(args, cfg) -> TrainSettings:
     train_split = str(args.train_split if args.train_split is not None
                       else cfg.get("train.pipeline.train_split", "train"))
 
-    # ---- 区域化 ----
-    rcfg = cfg.get("regions", {}) or {}
-    regions_enabled = (bool(rcfg.get("enabled", False))
-                       if args.regions is None else bool(args.regions))
-    loss_cfg = rcfg.get("loss", {}) or {}
-    region_path = None
-    band_px = float(rcfg.get("band_px", 20.0))
-    if regions_enabled:
-        region_path = (Path(args.region_masks).expanduser() if args.region_masks
-                       else data_dir / str(rcfg.get("file", "region_masks.npz")))
-        if args.region_band_px is not None:
-            band_px = float(args.region_band_px)
-    loss = (float(loss_cfg.get("head", 1.0)),
-            float(loss_cfg.get("collar", 0.8)),
-            float(loss_cfg.get("torso", 0.6)))
-    ssim = str(loss_cfg.get("ssim", "head"))
-    if layer in LAYER_REGION_LOSS:
-        # 头层只监督自己的区域（覆盖配置里的"通用"权重）
-        loss = LAYER_REGION_LOSS[layer]
-        ssim = "head"
-    regions = RegionsSettings(
-        enabled=regions_enabled, layer=layer, path=region_path,
-        band_px=band_px, loss=loss, ssim=ssim,
-    )
-
     return TrainSettings(
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
         models_dir=models_dir, target_name=args.promote_name or work,
         model_cfg=model_cfg, init_path=init_path,
         mask=mask_spec, outside_alpha=outside_alpha,
-        layer=layer,
         iterations=iterations, batch_size=batch_size,
         blend_start=blend_start, scene_extent=scene_extent, merge_tex=merge_tex,
         densify=densify,
@@ -722,7 +660,7 @@ def build_settings(args, cfg) -> TrainSettings:
         nv_min_px=nv["min_px"], nv_frames=nv["frames"], nv_yaws=nv_yaws,
         max_frames=max_frames, train_split=train_split,
         random_bg=bool(args.random_bg), output_dir_explicit=bool(args.output_dir),
-        regions=regions, sel_ssim=sel_ssim, sel_lpips=sel_lpips,
+        sel_ssim=sel_ssim, sel_lpips=sel_lpips,
         sel_frames=sel_frames, force=bool(args.force),
         dry_run=bool(args.dry_run),
     )

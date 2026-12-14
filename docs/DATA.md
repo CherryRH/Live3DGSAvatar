@@ -2,7 +2,7 @@
 
 `src/live3dgsavatar/data/` 负责"数据长什么样"和"怎么取一批"。
 
-数据构建的 CLI 在 `commands/`，实现在 `data/build/`（视频、抠图、mask、区域、缓存）与 `pipeline/build_dataset.py`（RDF → 烘焙格式）；`scripts/` 只保持薄入口。
+数据构建的 CLI 在 `commands/`，实现在 `data/build/`（视频、抠图、mask、缓存）与 `pipeline/build_dataset.py`（RDF → 烘焙格式）；`scripts/` 只保持薄入口。
 
 ## 1. 数据集格式
 
@@ -140,6 +140,20 @@ K / w2c       [B,...] 可选，逐样本相机
 ```
 
 `mesh_and_weight()` 返回 `(mesh, blend_weight)`；rot6d 归一化后供前向与绑定共用。
+
+### 头区域 mask（`head_masks.npz`）
+
+`data/flame_head.py` 从 FLAME 颈根开放环（ring 0）沿网格 BFS 取顶点环：
+ring 5 是跳过肩胸裙边后的干净单闭合颈部环（26 顶点、组内度数 2）。保留下来的
+三角面 `min(ring) >= 5`，边界就是这条环；不切拓扑、不改 UV/牙齿，眼睛与牙齿
+（独立分量）原样保留。环编号在 `configs/dataset.yaml` 的
+`dataset.masks.head_ring` 固定为 5。
+
+- 生成：`build_dataset` 的轻资产补全自动写 `datasets/<对象>/head_masks.npz`
+  （`masks.json` 记录 ring）；训练/评测缺文件时 `FrameMasks.ensure` 自动补。
+- 训练口径：`profile.masks.fit/repair` 的 `kind=head`，默认 `dilate=0`
+  （不再用 16px 膨胀）；**不覆盖** `surface_masks.npz`。
+- 旧的 `mask.kind=surface` 保留作对照（FLAME 完整表面，含肩胸裙边）。
 
 ## 5. 姿态
 

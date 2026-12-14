@@ -44,7 +44,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rdf-env", default=None,
                    help="RDF 跟踪的 conda 环境（默认 realdenseface）")
     p.add_argument("--no-assets", action="store_true",
-                   help="不自动补全 surface/region mask 与图像缓存")
+                   help="不自动补全 surface/head mask 与图像缓存")
     p.add_argument("--force", action="store_true", default=None)
     return p.parse_args(argv)
 

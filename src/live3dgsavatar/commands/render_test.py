@@ -113,19 +113,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         "需同时给 --subject/--work-name 作为报告名")
     p.add_argument("--profile", action="store_true",
                    help="额外输出 deform / 光栅化分阶段耗时（诊断用）")
-    p.add_argument("--regions", dest="regions", action="store_true",
-                   default=None,
-                   help="额外计算分区域指标（头/颈带/躯干，区别于 --region）；"
-                        "默认取配置的 regions.enabled；未配置时为 false")
-    p.add_argument("--no-regions", dest="regions", action="store_false",
-                   help="关闭分区域指标")
-    p.add_argument("--region-masks", type=Path, default=None,
-                   help="区域掩码路径（默认 <数据集>/region_masks.npz）")
-    p.add_argument("--mask", choices=("full", "surface"), default=None,
-                   help="指标 mask 口径；缺省读模型的 mask.json，"
-                        "复合拓扑没有记录时用 full；纯头缺省 surface")
+    p.add_argument("--mask", choices=("full", "surface", "head"), default=None,
+                   help="指标 mask 口径（full/surface/head）；缺省读模型的 "
+                        "mask.json，复合拓扑没有记录时用 full，纯头缺省 surface")
     p.add_argument("--mask-dilate", type=int, default=None,
-                   help="surface mask 外扩像素（缺省用模型记录里的）")
+                   help="mask 外扩像素（缺省用模型记录里的）")
     p.add_argument("--background", type=float, nargs=3, default=None,
                    metavar=("R", "G", "B"), help="背景色")
     p.add_argument("--tex-size", type=int, default=None)

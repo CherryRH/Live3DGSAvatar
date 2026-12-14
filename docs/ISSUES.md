@@ -24,6 +24,23 @@
 
 ---
 
+## I-2026-12-14-regions-head-mask  **已解决**
+
+- **现象**：`region_masks.npz` 的 `support` 来自逐帧人像解析（衣服/头发 mask +
+  接缝行），user-04 出现三角/矩形边框；`regions` 区域损失与评测指标也依赖它。
+- **判断**：图像空间分割不稳定，不适合作为头层损失 mask；FLAME 网格颈部本身
+  有稳定顶点环结构，但测地距离等值面会切在三角面内部产生锯齿。
+- **结论**：删除全部 `regions` 代码/配置/数据生成/测试/文档（含
+  `core/regions.py`、`data/region_masks.py`、`region_support.py`、`build_regions`）。
+  新增 `mask.kind=head`：按 FLAME 颈部顶点环 `ring=5` 切面集
+  （`dataset.masks.head_ring=5`，`configs/dataset.yaml`），`head_masks.npz`
+  与 `surface_masks.npz` 并存；fit/repair 默认 `head` + `dilate=0`。
+- **2026-12-14 user-01 fit 对照**（200 帧 stratified，head 域）：旧
+  `surface+16` fit = 34.55/0.9524/0.0212（PSNR/SSIM/LPIPS）；head/0 fit
+  默认 `patience=2` 在 7500 步早停 = 32.27/0.9397/0.0312；同 mask 放宽
+  patience 训到 13000 步 = 34.61/0.9539/0.0202。**待定**：head 域验证曲线
+  上默认早停偏早，是否提高 fit 的 patience/min_delta 需要单独决定。
+
 ## I-2026-12-13-repair-quality  **已完成 P0**
 
 - **现象**：crh 的 repair 与 fit 基本持平（29.88 vs 30.03）；修复图 alpha 在下半区

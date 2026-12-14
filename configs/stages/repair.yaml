@@ -95,8 +95,11 @@ split:
   monitor_frames: 64
 test_ratio: 0.3
 mask_weight: 1.0
+# 默认头区域 mask（FLAME 颈部环 ring=5 以上，见 configs/dataset.yaml）；
+# 不外扩：16px 膨胀会把头发/领口成环带进头层损失域。
 mask:
-  dilate: 16
+  kind: head
+  dilate: 0
   outside_alpha: 0.1
 selection:
   ssim: 0

@@ -64,12 +64,14 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--subject", default=None, help="缺省与 dataset 同名")
     ini.add_argument("--config", type=Path, default=None,
                      help="结构 YAML（缺省用 stages/init.yaml 指向的模板）")
-    ini.add_argument("--fit-mask", choices=("surface", "full"), default="surface",
+    ini.add_argument("--fit-mask", choices=("surface", "head", "full"),
+                    default="head",
                      help="fit 阶段的 mask 口径（写进 profile.masks.fit）")
-    ini.add_argument("--fit-mask-dilate", type=int, default=16)
-    ini.add_argument("--repair-mask", choices=("surface", "full"), default="surface",
+    ini.add_argument("--fit-mask-dilate", type=int, default=0)
+    ini.add_argument("--repair-mask", choices=("surface", "head", "full"),
+                    default="head",
                      help="repair 阶段的 mask 口径（写进 profile.masks.repair）")
-    ini.add_argument("--repair-mask-dilate", type=int, default=16)
+    ini.add_argument("--repair-mask-dilate", type=int, default=0)
     ini.add_argument("--device", default="cuda")
     ini.add_argument("--avatars", type=Path, default=None)
 
@@ -113,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--frame-mode", default=None,
                     help="取帧方式（缺省用 render_test 的默认：stratified）")
     ev.add_argument("--frames", type=int, default=None)
-    ev.add_argument("--mask", choices=("surface", "full"), default=None,
+    ev.add_argument("--mask", choices=("surface", "head", "full"), default=None,
                     help="显式覆盖评测 mask（缺省用 profile.masks[该阶段]）")
     ev.add_argument("--mask-dilate", type=int, default=None)
     ev.add_argument("--no-lpips", action="store_true")

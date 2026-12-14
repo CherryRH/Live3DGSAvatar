@@ -1,6 +1,6 @@
 """数据集派生产物的统一读写：**原子写 + 指纹校验**。
 
-`surface_masks.npz`、`region_masks.npz`、`images.npy`、`torso_asset.npz`、
+`surface_masks.npz`、`head_masks.npz`、`images.npy`、`torso_asset.npz`、
 `static_mesh.npz` 都是"从数据集 + 参数算出来的缓存"。它们以前各自手写 save/load，
 没有版本也没有指纹，于是：
 
@@ -141,7 +141,7 @@ def validate_next_to_dataset(path: Path, *, params: dict | None = None,
                              what: str = "缓存") -> None:
     """校验"放在数据集目录里"的产物指纹；老文件（无指纹）直接放行。
 
-    这些产物（`region_masks.npz`、`torso_asset.npz`…）都是 `render_inputs.npz`
+    这些产物（`head_masks.npz`、`torso_asset.npz`…）都是 `render_inputs.npz`
     的函数。重建数据集后如果没有失效判定，它们会被静默复用：帧数变少 →
     `IndexError`；帧数不变 → 用错的分区 mask 训练，指标看起来完全正常。
     """

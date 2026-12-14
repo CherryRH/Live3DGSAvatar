@@ -43,9 +43,6 @@ class RenderSetup:
     nv_alpha_min: float = 0.05
     nv_alpha_max: float = 0.6
     nv_yaws: tuple[float, ...] = ()
-    #: 分层训练时本层负责的区域名（`head`/`torso`）：alpha 目标只在区域内有效。
-    #: 不分层时为 None（alpha 目标就是整张前景 mask）。
-    alpha_region: str | None = None
     #: 损失的地盘：只在 FLAME 网格投影范围内（外扩 `territory_dilate` 像素）算损失。
     #: 网格外（衣服/背景）既不惩罚也不奖励 —— 头层不会再去解释躯干。
     territory: bool = False
@@ -63,10 +60,6 @@ class RenderSetup:
     #: 单独监督的权重：只在 `loss_mask`（E1 的 outside 域）内算。
     torso_l1: float = 0.0
     torso_ssim: float = 0.0
-    #: 逐像素归属的**来源**：`(avatar, rasterizer, mesh, weight, camera) ->
-    #: RegionWeights`。给出时损失用渲染导出的归属（不读数据侧掩码），
-    #: 例如 `unified.ownership` 里的实现。None = 用 batch 带进来的掩码。
-    ownership: object | None = None
 
 
 @dataclass(frozen=True)
@@ -89,7 +82,7 @@ class SurfaceMaskCache:
     几何初始化每步都要在"FLAME 表面内"算 L1；512² 的面 id 光栅化太贵，
     所以半分辨率算一次再最近邻上采样。
 
-    缓存是 **LRU**（`max_frames` 帧上限）且 `surface_masks.npz` 按需解码：
+    缓存是 **LRU**（`max_frames` 帧上限）且 mask 文件按需解码：
     以前一次性把全部帧读进内存（3436 帧 ≈ 874 MiB，10k 帧 ≈ 2.6 GiB），
     现在只在命中上限内驻留。
 
@@ -119,14 +112,17 @@ class SurfaceMaskCache:
     def load(cls, scene, camera, glctx, device,
              path: Path, *, max_frames: int = 512
              ) -> tuple["SurfaceMaskCache", bool]:
-        """打开 `surface_masks.npz`（按需解码）；返回 `(cache, 是否命中)`。"""
+        """打开 mask 文件（`head_masks.npz` / `surface_masks.npz`，按需解码）。"""
         obj = cls(scene, camera, glctx, device, max_frames=max_frames)
         path = Path(path)
         if not path.is_file():
             return obj, False
         import numpy as np
+        from ..data.artifact import ARTIFACT_FINGERPRINT_KEY
         obj._npz = np.load(path)
-        obj._npz_keys = {int(k): k for k in obj._npz.files}
+        # 指纹键不是帧：与 FrameMasks 一样必须跳过，否则 int(k) 直接失败。
+        obj._npz_keys = {int(k): k for k in obj._npz.files
+                         if k != ARTIFACT_FINGERPRINT_KEY}
         return obj, True
 
     def _remember(self, key: int, value: torch.Tensor) -> None:
@@ -295,27 +291,6 @@ def make_render_fn(
                 out, mesh_verts, weight, batch, avatar, rasterizer, device,
                 make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
                 supported_face, setup, fwd.base_train)
-        if setup.ownership is not None:
-            # 归属由**这一帧的渲染**导出：谁在画这块像素，就由谁承担它的损失。
-            # 它不改图像、不禁止任何高斯画任何位置，只决定区域归一化的分母。
-            out.regions = setup.ownership(
-                avatar, rasterizer, mesh,
-                None if weight is None else weight.to(device), cam)
-        if setup.alpha_region is not None:
-            regions = getattr(batch, "regions", None)
-            if regions is not None:
-                # 分层：本层只对"自己的区域"负责。否则头层会因为躯干区
-                # alpha=0 而被 alpha 项处罚，被鼓励向下 splat 去解释衣服。
-                # alpha 用**羽化**权重（交界处淡出）；区域归属仍用二值 support。
-                alpha = getattr(batch, "alpha_regions", None) or regions
-                w = getattr(alpha, setup.alpha_region, None)
-                if w is not None:
-                    # 区域 alpha 以已经解析好的目标为底（territory 下是
-                    # loss_mask）：不能又用整张 GT 前景把网格外的肩/衣服拉回来。
-                    base = getattr(out, "alpha_target", None)
-                    if base is None:
-                        base = getattr(out, "loss_mask", batch.mask)
-                    out.alpha_target = base.to(out.alpha.dtype) * w
         return out
 
     return render_fn

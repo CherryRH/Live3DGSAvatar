@@ -10,7 +10,7 @@
 | 阶段 | 做什么 | 产物 |
 |---|---|---|
 | `init` | 建 UV 绑定 + 按阶段参数初始化 | `stages/01-init/` |
-| `fit` | 稳定头层（surface mask + 新视角监督） | `models/model_fit.ply` |
+| `fit` | 稳定头壳（head mask = FLAME 颈部环以上 + 新视角监督） | `models/model_fit.ply` |
 | `repair` | 在 fit 上补大角度（修复图混采） | `models/model_repair.ply` |
 
 形状（tex/D/K/MLP）在 `init` 时写进 `profile.yaml`，之后所有模型自动按这个形状；
@@ -57,7 +57,7 @@ bash setup_env.sh
 conda activate live3dgs
 
 # 数据：视频 → input/ + images/ + render_inputs.npz，并自动生成
-# surface mask、region mask、images.npy 缓存
+# surface mask、head mask、images.npy 缓存
 bash build_dataset.sh --video videos/<对象> --name <对象>
 # 默认保留上衣；去衣是显式可选项（SegFormer 效果不稳定）
 bash build_dataset.sh --video videos/<对象> --name <对象>
@@ -76,7 +76,7 @@ python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mo
 ```
 
 修复图由 `repair` 阶段用 fit 模型渲染生成，存在 avatar 内（`data/repairs/`），
-不再写 `datasets/<对象>/repair/`。数据集的 surface/region mask 与图像缓存由
+不再写 `datasets/<对象>/repair/`。数据集的 surface/head mask 与图像缓存由
 `build_dataset.py` 自动生成；缺失时训练/评测会自动补全。
 
 ## 入口
@@ -120,7 +120,7 @@ python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mo
 src/live3dgsavatar/
   core/        高斯、形变、绑定、相机、光栅化
   data/        数据集、场景、样本源、拓扑、mask、torso 资产
-  data/build/  数据构建（视频、抠图、mask、区域、缓存）
+  data/build/  数据构建（视频、抠图、mask、缓存）
   training/    训练循环、损失、参数计划、几何正则
   pipeline/    设置、模型家族、数据源组合、render_fn、评测、存档
   commands/    命令行入口（解析参数并调用 src）

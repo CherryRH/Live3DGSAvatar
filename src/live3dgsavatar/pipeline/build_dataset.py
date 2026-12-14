@@ -368,7 +368,7 @@ def _run_video(args, cfg) -> int:
 
 
 #: `--force` 重建时必须一起丢掉的派生缓存（都依赖帧数/分辨率/裁切）。
-DERIVED_ASSETS = ("surface_masks.npz", "region_masks.npz", "images.npy",
+DERIVED_ASSETS = ("surface_masks.npz", "head_masks.npz", "images.npy",
                   "images.npy.json", "masks.json", "torso_asset.npz")
 
 
@@ -395,7 +395,7 @@ def _ensure(args, cfg, out_dir: Path) -> None:
         return
     from live3dgsavatar.data.build.ensure import ensure_dataset_assets
 
-    print("[build_dataset] 补全轻资产（surface/region）", flush=True)
+    print("[build_dataset] 补全轻资产（surface/head）", flush=True)
     # `force` 必须透传：否则 `--force` 重建了数据、派生缓存却照旧复用
     # （帧数变少会让训练在取 mask 时 IndexError）。
     produced = ensure_dataset_assets(

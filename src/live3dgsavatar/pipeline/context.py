@@ -69,11 +69,6 @@ class TrainContext:
     nv_min_px: object = None
     nv_frames: object = None
     nv_yaws: object = None
-    layer: object = None
-    #: None = 未指定（走 YAML）；不要写 bool 默认，否则会覆盖配置。
-    regions: object = None
-    region_masks: object = None
-    region_band_px: object = None
     no_spill: bool = False
     output_dir: object = None
     promote_name: object = None

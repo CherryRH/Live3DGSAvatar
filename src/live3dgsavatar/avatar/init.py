@@ -66,8 +66,8 @@ def run_init(bundle, *, dataset_dir: Path, cfg, structure: dict,
 
 def create_bundle(avatars_root, *, dataset: str, name: str,
                   subject: str | None = None, config=None,
-                  fit_mask: str = "surface", fit_mask_dilate: int = 16,
-                  repair_mask: str = "surface", repair_mask_dilate: int = 16,
+                  fit_mask: str = "head", fit_mask_dilate: int = 0,
+                  repair_mask: str = "head", repair_mask_dilate: int = 0,
                   cfg=None, device: str = "cuda"):
     """建 avatar 包 + 写 profile 表单 + 生成 init 起点模型。
 

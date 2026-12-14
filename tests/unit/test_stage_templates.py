@@ -63,7 +63,7 @@ def test_stage_templates_are_self_sufficient() -> None:
 
 def test_fit_defaults_are_the_head_surface_recipe() -> None:
     settings = _settings("fit")
-    assert settings.mask.kind == "surface" and settings.mask.dilate == 16
+    assert settings.mask.kind == "head" and settings.mask.dilate == 0
     assert settings.iterations == 20000
     assert settings.ssim_weight == pytest.approx(0.1)
     assert settings.nv_enabled, "fit 默认应启用新视角监督（base 效果）"
@@ -75,7 +75,7 @@ def test_rgb_instance_overrides_only_what_it_names() -> None:
         (REPO_ROOT / "configs" / "instances" / "rgb.yaml").read_text(encoding="utf-8"))
     settings = _settings("fit", instance=instance)
     assert settings.mask.kind == "full"
-    assert settings.mask.dilate == 16, "实例只改 kind，外扩半径仍取模板"
+    assert settings.mask.dilate == 0, "实例只改 kind，外扩半径仍取模板"
     assert settings.nv_spill == 0.0 and settings.alpha_weight == 0.0
     assert settings.iterations == 20000, "未覆盖的键要沿用模板"
 

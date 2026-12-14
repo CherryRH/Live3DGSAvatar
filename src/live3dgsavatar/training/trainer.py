@@ -34,7 +34,6 @@ from typing import Callable, Protocol
 
 import torch
 
-from ..core.regions import RegionWeights
 from .objectives import Objective
 from .plans import ParameterPlan
 from .schedule import EarlyStopping, blend_active
@@ -65,9 +64,6 @@ def _to_device(batch, device):
 
         def _move(v):
             if isinstance(v, _torch.Tensor):
-                return v.to(device)
-            # 非张量但在 GPU 上要参与计算的容器（区域权重）：显式搬
-            if isinstance(v, RegionWeights):
                 return v.to(device)
             return v
 
@@ -243,11 +239,6 @@ class Trainer:
             # 修复帧在 MixedHardSource 里换成它自己的几何有效区。
             target_alpha=alpha_target.to(out.color.dtype),
             alpha_sample_weight=getattr(batch, "alpha_weight", None),
-            # 归属优先取**渲染导出**的那份（`render_fn` 挂在 out 上）；
-            # 没有才退回数据侧的掩码。两者语义相同：都是逐像素的区域权重。
-            regions=(getattr(out, "regions", None)
-                     if getattr(out, "regions", None) is not None
-                     else getattr(batch, "regions", None)),
             iteration=iteration,
             extras=self._extras(out),
         )

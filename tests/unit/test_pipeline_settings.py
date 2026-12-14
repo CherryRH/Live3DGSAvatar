@@ -31,8 +31,7 @@ def _args(**kw) -> argparse.Namespace:
         densify_split_jitter=None, init_ply=None, lr_scale=1.0, force=False,
         nv_every=None, nv_hole_weight=None, nv_spill_weight=None,
         nv_spill_margin=None, nv_alpha_min=None, nv_alpha_max=None,
-        nv_min_px=None, nv_frames=None, nv_yaws=None, regions=None,
-        region_masks=None, region_band_px=None, no_spill=False,
+        nv_min_px=None, nv_frames=None, nv_yaws=None, no_spill=False,
         output_dir=None, promote_name=None, dry_run=False,
     )
     base.update(kw)
@@ -46,9 +45,6 @@ def _cfg(tmp_path: Path, **overrides) -> Config:
     cfg = Config({
         "paths": {"data_root": str(tmp_path), "models_dir": str(tmp_path / "models"),
                   "output_dir": str(tmp_path / "output")},
-        "regions": {"enabled": False, "band_px": 20.0,
-                    "loss": {"head": 1.0, "collar": 0.8, "torso": 0.6,
-                             "ssim": "head"}},
     })
     apply_stage(cfg, "fit")
     for key, value in overrides.items():
@@ -100,29 +96,6 @@ def test_lr_scale_must_be_positive(tmp_path) -> None:
 def test_missing_subject_or_work_raises(tmp_path) -> None:
     with pytest.raises(SystemExit):
         build_settings(_args(subject=""), _cfg(tmp_path, subject=""))
-
-
-def test_regions_disabled_by_default(tmp_path) -> None:
-    s = build_settings(_args(), _cfg(tmp_path))
-    assert not s.regions.enabled and s.regions.path is None
-
-
-def test_regions_path_from_dataset(tmp_path) -> None:
-    s = build_settings(_args(regions=True),
-                       _cfg(tmp_path, regions={"enabled": False, "band_px": 24.0,
-                                               "loss": {}}))
-    assert s.regions.enabled
-    assert s.regions.path == tmp_path / "bala" / "region_masks.npz"
-    assert s.regions.band_px == pytest.approx(24.0)
-    # loss 缺键时用兜底
-    assert s.regions.loss == (1.0, 0.8, 0.6)
-
-
-def test_region_band_px_flag_overrides_config(tmp_path) -> None:
-    s = build_settings(_args(regions=True, region_band_px=8.0),
-                       _cfg(tmp_path, regions={"enabled": True, "band_px": 20.0,
-                                               "loss": {}}))
-    assert s.regions.band_px == pytest.approx(8.0)
 
 
 def test_early_stop_after_follows_stage(tmp_path) -> None:
@@ -219,43 +192,6 @@ def test_mixed_source_linear_anneals_sample_weight() -> None:
     assert src._repair_weight() == pytest.approx(0.2)
 
 
-# --------------------------------------------------------------- 分层训练 --
-
-def test_layer_head_sets_its_own_region_profile(tmp_path) -> None:
-    s = build_settings(_args(layer="head", regions=True, iterations=1000),
-                       _cfg(tmp_path))
-    assert s.layer == "head"
-    assert s.regions.loss == (1.0, 0.5, 0.0)      # 只监督头 + 颈带
-    assert s.regions.ssim == "head"
-    assert s.blend_start == 0                      # 头层照常启用形变基
-
-
-def test_layer_torso_is_rejected(tmp_path) -> None:
-    """本入口只做纯头层：独立躯干层已移除（合一走 train_unified.py）。"""
-    with pytest.raises(SystemExit, match="train_unified"):
-        build_settings(_args(layer="torso"), _cfg(tmp_path))
-
-
-def test_default_layer_is_single_model(tmp_path) -> None:
-    """不指定 --layer 时是单模型模式：区域权重仍取配置（旧行为不变）。"""
-    s = build_settings(_args(regions=True), _cfg(tmp_path))
-    assert s.layer == "all"
-    assert s.regions.loss == (1.0, 0.8, 0.6)
-
-
-def test_layer_head_region_profile(tmp_path) -> None:
-    s = build_settings(_args(layer="head", regions=True), _cfg(tmp_path))
-    assert s.layer == "head"
-    assert s.regions.loss == (1.0, 0.5, 0.0)
-    assert s.regions.ssim == "head"
-    assert s.blend_start <= s.iterations
-
-
-def test_unknown_layer_rejected(tmp_path) -> None:
-    with pytest.raises(SystemExit):
-        build_settings(_args(layer="neck"), _cfg(tmp_path))
-
-
 def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
     """躯干层整套（layer=torso / --torso-asset）已从纯头入口移除。"""
     s = build_settings(_args(), _cfg(tmp_path))
@@ -280,13 +216,6 @@ def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert spec.uv_diffuse == pytest.approx(1.0)
     assert spec.uv_diffuse_residual is True
     assert spec.visibility_frames == 96
-
-
-def test_context_regions_defaults_to_unset() -> None:
-    """`regions` 不能有 bool 默认，否则每个 job 都成"显式覆盖"（评审 2.2）。"""
-    from live3dgsavatar.pipeline.context import TrainContext
-
-    assert TrainContext().regions is None
 
 
 def test_densify_can_be_enabled_from_yaml(tmp_path) -> None:

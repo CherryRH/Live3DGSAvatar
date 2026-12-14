@@ -56,12 +56,6 @@ def run_settings(settings, ctx, cfg) -> int:
     nv_min_px, nv_frames = settings.nv_min_px, settings.nv_frames
     nv_yaws = list(settings.nv_yaws)
     max_frames, train_split = settings.max_frames, settings.train_split
-    layer = settings.layer
-    regions_enabled = settings.regions.enabled
-    region_loss_cfg = settings.regions.loss
-    region_ssim = settings.regions.ssim
-    region_path = settings.regions.path
-    region_band_px = settings.regions.band_px
     sel_ssim_weight, sel_lpips_weight = settings.sel_ssim, settings.sel_lpips
     sel_percept_frames = settings.sel_frames
     need_support = nv_enabled and nv_hole > 0
@@ -70,37 +64,17 @@ def run_settings(settings, ctx, cfg) -> int:
     from live3dgsavatar.data.sources import Batch
     from live3dgsavatar.pipeline.sources import MixedHardSource
 
-    # ---- 区域化（头/颈带/躯干）：路径/权重由 settings 解析，这里只加载 ----
-    region_masks = None
-    if regions_enabled:
-        from live3dgsavatar.data.region_masks import RegionMasks
-        try:
-            region_masks = RegionMasks.load(region_path)
-        except FileNotFoundError as exc:
-            raise SystemExit(f"[error] {exc}") from None
-        region_masks.band_px = float(region_band_px)
-        import numpy as _np
-        with _np.load(Path(data_dir) / "render_inputs.npz", allow_pickle=True) as _d:
-            _n_frames = int(_d["mesh"].shape[0])
-        if len(region_masks) < _n_frames:
-            raise SystemExit(
-                f"[error] 区域掩码只有 {len(region_masks)} 帧，少于数据集的 "
-                f"{_n_frames} 帧；请重新运行 scripts/build_dataset.py 或删除 region_masks.npz 后重训")
-        print(f"  区域   : {Path(region_path).name}  过渡带 "
-              f"{region_masks.band_px:g}px  有效帧 {region_masks.valid_ratio:.0%}")
-
     train_src = ManifestSource(data_dir, split=train_split, test_ratio=test_ratio,
                                split_mode=split_mode,
                                monitor_frames=monitor_frames,
                                device="cpu", seed=ctx.seed,
                                max_frames=(None if max_frames is None
                                            else int(max_frames)),
-                               random_bg=bool(ctx.random_bg),
-                               region_masks=region_masks)
+                               random_bg=bool(ctx.random_bg))
     val_src = ManifestSource(data_dir, split="monitor", test_ratio=test_ratio,
                              split_mode=split_mode,
                              monitor_frames=monitor_frames,
-                             device="cpu", region_masks=region_masks)
+                             device="cpu")
 
     print(f"训练 {subject}/{work}")
     print(f"  数据   : {data_dir}")
@@ -210,8 +184,7 @@ def run_settings(settings, ctx, cfg) -> int:
     rasterizer = SimpleRasterizer()
 
     # 头转（pose 驱动）需要 RDF 的 identity/pose；没有就退回相机绕转。
-    # 本入口只训纯头层（`--layer all|head` 都是纯头），两种口径都必须用
-    # **与 GT/修复图一致的头转语义**：`make_repairs.py`、`render_test.py`
+    # 本入口只训纯头层，必须用**与 GT/修复图一致的头转语义**：`make_repairs.py`、`render_test.py`
     # 都走 PoseDriver.turn；这里若退回相机绕转，修复图（头转、相机不动）
     # 会被配到一个"相机绕头转"的网格上，角度/取景对不上，修复图就学不进去。
     # 躯干/复合拓扑走 `scripts/train_unified.py`，不在本入口。
@@ -338,11 +311,14 @@ def run_settings(settings, ctx, cfg) -> int:
                 K=K_data.unsqueeze(0), w2c=view.unsqueeze(0),
                 surface=surf))
         from live3dgsavatar.data.masks import FrameMasks as _FrameMasks
-        from live3dgsavatar.data.masks import MaskSpec as _MaskSpec
-        _FrameMasks.ensure(Path(data_dir), _MaskSpec(kind="surface"))
-        with _np.load(data_dir / "surface_masks.npz") as d:
-            surface_masks = {int(k): torch.from_numpy(d[k].copy()).bool()
-                              for k in d.files}
+        from live3dgsavatar.data.masks import mask_filename
+        _repair_mask_spec = settings.mask
+        _FrameMasks.ensure(Path(data_dir), _repair_mask_spec)
+        from live3dgsavatar.data.artifact import ARTIFACT_FINGERPRINT_KEY
+        with _np.load(Path(data_dir) / mask_filename(_repair_mask_spec.kind)) as d:
+            surface_masks = {
+                int(k): torch.from_numpy(d[k].copy()).bool()
+                for k in d.files if k != ARTIFACT_FINGERPRINT_KEY}
         train_src = MixedHardSource(
             train_src, repair_batches, surface_masks, K_data, w2c_data,
             repair_per_batch=repair_per_batch,
@@ -405,10 +381,6 @@ def run_settings(settings, ctx, cfg) -> int:
     objective.ssim = ssim_weight
     objective.lpips = lpips_weight
     objective.lpips_from = lpips_from
-    # 区域化光度损失：三块各自归一化（见 core.regions / training.objectives）
-    if region_masks is not None:
-        objective.region_l1 = region_loss_cfg
-        objective.region_ssim = region_ssim
     supported_face = None
     effective_mask_weight = (0.0 if territory
                              else mask_weight)
@@ -419,11 +391,6 @@ def run_settings(settings, ctx, cfg) -> int:
         loss_terms.append(f"nv_spill {nv_spill:g}")
     if nv_hole > 0:
         loss_terms.append(f"nv_hole {nv_hole:g}")
-    if region_masks is not None:
-        loss_terms.append(
-            f"regions(头/颈带/躯干 {region_loss_cfg[0]:g}/{region_loss_cfg[1]:g}"
-            f"/{region_loss_cfg[2]:g}，带 {region_masks.band_px:g}px，"
-            f"有效帧 {region_masks.valid_ratio:.0%})")
     if repair_schedule != "none":
         loss_terms.append(f"修复图退火 {repair_schedule}"
                           f"（末权重 {repair_final_weight:g}）")
@@ -451,8 +418,6 @@ def run_settings(settings, ctx, cfg) -> int:
                                                 make_render_fn)
 
     setup = RenderSetup(
-        alpha_region=(layer if (region_masks is not None
-                                and layer == "head") else None),
         nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
         nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
@@ -461,12 +426,13 @@ def run_settings(settings, ctx, cfg) -> int:
         geometry=geo_reg)
     forwards = ForwardBundle.from_setup(setup)
 
+    from live3dgsavatar.data.masks import mask_filename
     surfaces = None
     if territory:
         surfaces, hit = SurfaceMaskCache.load(
-            scene, camera, glctx, device, data_dir / "surface_masks.npz")
+            scene, camera, glctx, device, Path(data_dir) / mask_filename(mask_spec.kind))
         if hit:
-            print("  表面mask: surface_masks.npz 按需加载"
+            print(f"  表面mask: {mask_filename(mask_spec.kind)} 按需加载"
                   f"（LRU {surfaces.max_frames} 帧）")
         else:
             print("  表面mask: 未找到缓存，训练中按需光栅化（可能较慢）",
@@ -479,8 +445,7 @@ def run_settings(settings, ctx, cfg) -> int:
         make_mesh=make_mesh, camera=camera, batch_size=batch_size,
         eval_frames=eval_frames, sel_ssim=sel_ssim_weight,
         sel_lpips=sel_lpips_weight, sel_frames=sel_percept_frames,
-        forwards=forwards, last_eval=last_eval,
-        mask_region=(layer if layer == "head" else None), masker=masker)
+        forwards=forwards, last_eval=last_eval, masker=masker)
 
     out_dir.mkdir(parents=True, exist_ok=True)
 

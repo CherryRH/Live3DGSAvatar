@@ -100,7 +100,7 @@ METRIC_VERSION = "2026-11-20.pose-headturn.mask-ssim"
 
 
 def _provenance(models: list[dict], *, background=(0, 0, 0),
-                region: str = "full", mask_note: str | None = None) -> dict:
+                mask_note: str | None = None) -> dict:
     """报告溯源：commit / 模型哈希 / 口径版本 / mask 与阈值定义。"""
     import hashlib
     import subprocess
@@ -150,7 +150,6 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
         "metric_version": METRIC_VERSION,
         "mask": (f"人像 alpha>0.5 ∩ {mask_note}（masked PSNR/SSIM/LPIPS）"
                  if mask_note else "数据集人像 alpha>0.5（masked PSNR/SSIM）"),
-        "region": region,
         "hole_threshold": __import__(
             "live3dgsavatar.evaluation",
             fromlist=["HOLE_THRESHOLD"]).HOLE_THRESHOLD,
@@ -169,7 +168,7 @@ def _provenance(models: list[dict], *, background=(0, 0, 0),
 
 from live3dgsavatar.core.metrics import psnr  # noqa: E402
 from live3dgsavatar.evaluation import (  # noqa: E402
-    EvaluationReport, summarize_no_reference, summarize_regions)
+    EvaluationReport, summarize_no_reference)
 from live3dgsavatar.evaluation.protocol import (  # noqa: E402
     DEFAULT_YAW_EDGES, evaluate_sequence)
 
@@ -911,8 +910,11 @@ def _metric_mask_spec(args, models, cfg):
     from live3dgsavatar.data.masks import MaskSpec, read_mask_record
 
     if getattr(args, "mask", None) is not None:
-        return MaskSpec(kind=args.mask,
-                        dilate=int(args.mask_dilate or 12))
+        kind = str(args.mask)
+        default = 0 if kind == "head" else 12
+        return MaskSpec(kind=kind,
+                        dilate=int(args.mask_dilate if args.mask_dilate is not None
+                                   else default))
     models_dir = Path(str(cfg.get("paths.models_dir", "models")))
     for m in models:
         work = m.get("work_name")
@@ -935,7 +937,7 @@ def _metric_masker(args, models, cfg):
     `masker=None` 表示退回全图前景（未启用或数据缺 mask）。流式 eval 在
     渲染前建一次，逐批 `_mask_gt`；非流式路径直接用它。
     """
-    from live3dgsavatar.data.masks import FrameMasks, SURFACE_MASKS_FILE
+    from live3dgsavatar.data.masks import FrameMasks, mask_filename
 
     spec = _metric_mask_spec(args, models, cfg)
     if not spec.enabled:
@@ -943,8 +945,9 @@ def _metric_masker(args, models, cfg):
     data_dir = Path(getattr(args, "data", "") or "")
     masker = FrameMasks.open(data_dir, spec)
     if masker is None:
-        print(f"      [warn] 缺 {data_dir / SURFACE_MASKS_FILE}，指标退回全图前景；"
-              f"先跑 python scripts/build_dataset.py --from {data_dir}", flush=True)
+        print(f"      [warn] 缺 {data_dir / mask_filename(spec.kind)}，"
+              f"指标退回全图前景；先跑 python scripts/build_dataset.py "
+              f"--from {data_dir}", flush=True)
         return None, "全图前景"
     return masker, spec.describe()
 
@@ -985,12 +988,9 @@ def _frame_yaws(scene) -> np.ndarray | None:
         return None
 
 
-def _evaluate_images(images: dict[int, np.ndarray], gt, args,
-                     region_masks=None, yaws=None):
+def _evaluate_images(images: dict[int, np.ndarray], gt, args, yaws=None):
     """单个模型：汇总质量 + 逐帧指标（视频标签用）。
 
-    `region_masks` 非空时额外算分区域 PSNR/SSIM（头/颈带/躯干）——全图
-    指标被衣服面积主导，判断"带肩数据是否把头部带坏"必须看分区。
     `yaws` 给出时额外按 |yaw| 分桶（修复图/大角度补全只看得到这一栏）。
     """
     if gt is None:
@@ -999,12 +999,6 @@ def _evaluate_images(images: dict[int, np.ndarray], gt, args,
         images, gt, yaws=yaws,
         no_lpips=bool(getattr(args, "no_lpips", False)),
         lpips_frames=getattr(args, "lpips_frames", None))
-    if region_masks is not None:
-        try:
-            quality["regions"] = summarize_regions(images, gt, region_masks)
-        except Exception as exc:                      # noqa: BLE001
-            print(f"      [warn] 分区域指标跳过：{type(exc).__name__}: {exc}",
-                  flush=True)
     if per_frame:
         quality["per_frame"] = [per_frame[i] for i in sorted(per_frame)]
     if not args.no_lpips and "lpips" not in quality:
@@ -1135,22 +1129,15 @@ def run(args, cfg) -> int:
     if stale:
         print(f"  清理旧产物：{stale} 张", flush=True)
 
-    # `--regions` 必须在加载 region mask 之前解析；否则命令行会被静默忽略。
-    if getattr(args, "regions", None) is None:
-        args._regions = bool((cfg.get("regions", {}) or {}).get("enabled", False))
-    else:
-        args._regions = bool(args.regions)
-
     # 指标 mask 口径与训练同源（模型记录 > 命令行 > 默认 surface）。
     # 提前建一次：流式与非流式共用，`mask_note` 写进报告。
     model_stubs = [{"work_name": w} for w in args.work_names]
     metric_masker, mask_note = _metric_masker(args, model_stubs, cfg)
 
-    # 流式评估（单模型 + 有 GT + 不分区域）：渲染一批 → 解码同批 GT →
-    # 算指标/拼视频 → 丢弃，内存不随帧数增长。多模型要同帧对比、分区指标
-    # 要全量图像，暂时走原来的整段路径。
-    streaming = (not args._multi and args.gt_dir.is_dir()
-                 and not bool(getattr(args, "_regions", False)))
+    # 流式评估（单模型 + 有 GT）：渲染一批 → 解码同批 GT →
+    # 算指标/拼视频 → 丢弃，内存不随帧数增长。多模型要同帧对比，
+    # 仍走全量图像的路径。
+    streaming = (not args._multi and args.gt_dir.is_dir())
     stream_acc = None
     video_sink = None
     gt_files = None
@@ -1253,22 +1240,6 @@ def run(args, cfg) -> int:
         "model_path": m["model_path"],
         "model_config": m["model_config"],
     } for m in models]
-    region_masks = None
-    if bool(getattr(args, "_regions", False)):
-        try:
-            from live3dgsavatar.data.region_masks import RegionMasks
-            _data_dir = Path(getattr(args, "data_dir", "") or
-                             resolve_data_dir(cfg))
-            _rp = (Path(args.region_masks).expanduser() if args.region_masks
-                   else _data_dir / str(
-                       (cfg.get("regions", {}) or {}).get("file",
-                                                          "region_masks.npz")))
-            region_masks = RegionMasks.load(_rp)
-            print(f"  区域掩码：{_rp.name}（有效帧 "
-                  f"{region_masks.valid_ratio:.0%}）", flush=True)
-        except Exception as exc:                      # noqa: BLE001
-            print(f"      [warn] 区域掩码不可用，跳过分区指标："
-                  f"{type(exc).__name__}: {exc}", flush=True)
     params = {
         "command": args._command,
         "model_path": primary["model_path"],
@@ -1282,9 +1253,7 @@ def run(args, cfg) -> int:
              **m["perf"].get("structure", {})} for m in models],
         # 溯源：报告必须能落回具体 commit / 文件 / 口径版本（评审 A3/A4/C）
         "provenance": _provenance(
-            models, background=args.background,
-            region=("regions" if region_masks is not None else "full image"),
-            mask_note=mask_note),
+            models, background=args.background, mask_note=mask_note),
         # 评测口径：留出集同时用于选模型和报数，必须写明（评审 A1）
         "evaluation": {
             "test_split": f"last {args.test_ratio:.0%} (heldout)",
@@ -1372,7 +1341,6 @@ def run(args, cfg) -> int:
 
         for m in models:
             quality, per_frame = _evaluate_images(m["images"], gt, args,
-                                                  region_masks=region_masks,
                                                   yaws=frame_yaws)
             if quality is not None:
                 quality["haze"] = {"median": m["perf"].get("haze")}
@@ -1511,26 +1479,17 @@ def _print_summary(report: dict) -> None:
     print(sep)
 
     q = report.get("quality")
-    region = ((report.get("params") or {}).get("provenance")
-              or {}).get("region", "full image")
-    head_region = "head" in str(region)
     if q:
         print("\n[重建质量]  vs 数据集原图")
-        if head_region:
-            print("  口径：纯头层，mask=FLAME 颈根边界以上（按模型的 "
-                  "edge_offset_px）；全图 PSNR 含主动不渲染的颈下衣服，不作判据")
-        for label, key in (
-                ("PSNR（全图，参考）" if head_region else "PSNR（全图）",
-                 "psnr_full"),
-                ("PSNR（mask 内/头区）" if head_region else "PSNR（mask 内）",
-                 "psnr_masked")):
+        for label, key in (("PSNR（全图，参考）", "psnr_full"),
+                           ("PSNR（mask 内）", "psnr_masked")):
             s = q.get(key)
             if s:
                 print(f"  {label:24s} 中位 {s['median']:.2f} dB  "
                       f"最小 {s['min']:.2f} dB  (n={s['n']})")
         s = q.get("ssim")
         if s:
-            print(f"  {('SSIM（头区）' if head_region else 'SSIM（mask 内）'):24s} 中位 {s['median']:.4f}  "
+            print(f"  {'SSIM（mask 内）':24s} 中位 {s['median']:.4f}  "
                   f"最小 {s['min']:.4f}  (n={s['n']})")
         s = q.get("lpips")
         if s:

@@ -378,8 +378,9 @@ class Session:
         self._mesh_cache.clear()
         self._target_cache = None
         self._psnr_cache = None
-        # mask 口径来自当前阶段的 profile.masks；换模型时重建读取器
-        self._profile_mask = dict(ref.mask_spec or {})
+        # mask 口径来自当前阶段的 profile.masks；换模型时重建读取器。
+        # 用已加载的 Avatar（按 stage 取 mask_for），不要拿 AvatarRef 当 Avatar。
+        self._profile_mask = dict(loaded.mask_spec or {})
         with self._mask_lock:
             self._masker = None
         with self._target_lock:
@@ -964,14 +965,14 @@ class Session:
         import numpy as np
         from PIL import Image
 
-        from ..data.masks import FrameMasks, MaskSpec
+        from ..data.masks import FrameMasks, MaskSpec, mask_filename
 
         if not self._profile_mask or self._active_dataset_dir is None:
             return None
         spec = MaskSpec.from_dict(self._profile_mask)
         if not spec.enabled:
             return None
-        path = Path(self._active_dataset_dir) / "surface_masks.npz"
+        path = Path(self._active_dataset_dir) / mask_filename(spec.kind)
         if not path.is_file():
             return None
         with self._mask_lock:

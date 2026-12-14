@@ -107,10 +107,6 @@ class Batch:
     #: 逐样本"这是修复帧吗" `[B]`。保留给诊断/后续策略用；
     #: 当前 alpha 目标已统一为各样本的 loss_mask。
     is_repair: torch.Tensor | None = None
-    #: 逐帧区域权重（头/颈带/躯干），来自 `region_masks.npz`（区域损失/指标）
-    regions: object | None = None
-    #: alpha 目标专用的羽化权重（交界处淡出）；None = 与 `regions` 相同
-    alpha_regions: object | None = None
 
     def __len__(self) -> int:
         return self.image.shape[0]
@@ -153,7 +149,6 @@ class ManifestSource:
                  exclude: set[int] | None = None,
                  max_frames: int | None = None,
                  random_bg: bool = False,
-                 region_masks=None,
                  static=None) -> None:
         if split not in ("train", "test", "monitor", "all"):
             raise ValueError(
@@ -176,13 +171,10 @@ class ManifestSource:
         self._preload = bool(preload)
         self._use_cache = bool(use_cache)
         self._rng = random.Random(seed)
-        #: 区域掩码（`data.region_masks.RegionMasks`）；None = 不分区
-        self.region_masks = region_masks
         #: 静态子网格（`data.static_layer.StaticLayer`）：给了就把它的顶点接在
         #: 每帧网格后面，与 `load_scene(static_mesh=...)` 的复合拓扑保持一致。
         #: 统一模型（一个高斯集绑"头 + 静态躯干"）训练时必须传。
         self.static = static
-        self._region_width_checked = False
 
         manifest = self.root / "render_inputs.npz"
         if not manifest.is_file():
@@ -255,11 +247,6 @@ class ManifestSource:
                 self._index = [self._index[i] for i in pick]
         if not self._index:
             raise ValueError(f"{self.root} 的 {split} 切分为空")
-        if self.region_masks is not None:
-            if len(self.region_masks) < self._n_all:
-                raise ValueError(
-                    f"region_masks.npz 只有 {len(self.region_masks)} 帧，少于数据集的 "
-                    f"{self._n_all} 帧：请重新运行 scripts/build_dataset.py 或删除后自动补全")
 
     # ------------------------------------------------------------ 基本信息 --
 
@@ -350,23 +337,6 @@ class ManifestSource:
             color = torch.rand(3, dtype=image.dtype, device=image.device)
             image = torch.where(mask, image, color.view(3, 1, 1))
             bg = color.view(1, 3, 1, 1).expand(int(mask.shape[0]), -1, -1, -1)
-        regions = None
-        if self.region_masks is not None:
-            h, w = int(mask.shape[-2]), int(mask.shape[-1])
-            if not self._region_width_checked:
-                if int(self.region_masks.width) != w:
-                    raise ValueError(
-                        f"区域掩码宽度 {self.region_masks.width} 与图像宽度 {w} "
-                        "不一致：数据集分辨率变了，请重新生成 region_masks.npz")
-                self._region_width_checked = True
-            regions = self.region_masks.weights(indices, height=h, width=w)
-            # alpha 目标用**羽化**权重（区域归属仍用二值的 regions）：
-            # 二值目标会让交界处两层都"必须完全不透明"，合并模型单次渲染时
-            # 近的那层直接盖住另一层（脖子被躯干糊掉）。
-            alpha_regions = self.region_masks.alpha_weights(
-                indices, height=h, width=w)
-        else:
-            alpha_regions = None
         return Batch(
             mesh=torch.stack([s.mesh for s in items]),
             blend_weight=torch.stack([s.blend_weight for s in items]),
@@ -374,8 +344,6 @@ class ManifestSource:
             mask=mask,
             indices=torch.tensor(indices, dtype=torch.long),
             bg=bg,
-            regions=regions,
-            alpha_regions=alpha_regions,
         )
 
     # ------------------------------------------------------------ 迭代 --

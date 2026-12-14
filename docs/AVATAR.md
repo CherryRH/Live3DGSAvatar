@@ -36,7 +36,7 @@ avatars/<subject>/<name>-<N>/
 | `profile.yaml` | 唯一契约：**structure / masks / runtime** + models / selected / 数据集指纹 / 阶段参数 / 溯源（不含评测摘要） | init/train/copy/import | 全部命令、GUI | 否 |
 | `models/model_<stage>.ply` | 高斯参数（**只读**；PLY 自描述结构） | 该阶段训练 | `Avatar.load` | 否 |
 | `profile.structure` | 形状（tex/D/K/MLP/SH），init 时定死 | `init` | 训练、`Avatar.load` | 否 |
-| `profile.masks.fit/repair` | 每个训练阶段独立的 mask 口径（当前都是 surface） | `init --fit-mask/--repair-mask` | 训练 job、`avatar eval` | 否 |
+| `profile.masks.fit/repair` | 每个训练阶段独立的 mask 口径（默认 head/0） | `init --fit-mask/--repair-mask` | 训练 job、`avatar eval` | 否 |
 | `profile.runtime` | 驱动维度/切片、默认背景 | `init`/`import` | GUI、实时驱动 | 否 |
 | `stages/01-init/` | UV 绑定初始化（**不可渲染**，只是 fit 的起点） | `avatar init` | `fit` | 否（重训才用） |
 | `stages/<NN>-fit/` | 训练过程：checkpoints、`history.json`、日志 | `fit` | 人、复现 | 是（`gc --keep-checkpoints`） |
@@ -49,7 +49,7 @@ avatars/<subject>/<name>-<N>/
 
 ```bash
 # 建包 + init（UV 绑定；结构在这里确定）
-./avatar.sh init --dataset user1 --name avatar            # 形状取 stages/init.yaml；fit/repair mask 默认 surface/16
+./avatar.sh init --dataset user1 --name avatar            # 形状取 stages/init.yaml；fit/repair mask 默认 head/0
 ./avatar.sh init --dataset user1 --name avatar-full --fit-mask full --repair-mask full
 
 # fit：训练稳定头层，产物进 models/model_fit.ply（训练完只读）
@@ -76,7 +76,7 @@ avatars/<subject>/<name>-<N>/
 # 方式 3：从头训一个新 avatar（换数据集/结构/全新实验）
 ./avatar.sh init --dataset user2 --name avatar && ./avatar.sh train ...
 
-# 评测（写进 eval/<stage>/<run>/，并登记校验和；默认 surface mask 内 + 全图两项）
+# 评测（写进 eval/<stage>/<run>/，并登记校验和；默认 profile 的 head mask 内 + 全图两项）
 ./avatar.sh eval avatars/user1/avatar --stage fit --frames 200 [--no-lpips]
 
 # 查看 / 校验 / 回收

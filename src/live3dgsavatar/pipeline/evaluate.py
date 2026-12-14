@@ -33,7 +33,7 @@ def make_evaluator(
     sel_ssim: float, sel_lpips: float, sel_frames: int,
     forwards: ForwardBundle,
     last_eval: dict | None = None,
-    mask_region: str | None = None, masker=None,
+    masker=None,
 ) -> Callable:
     """构造 `ValidationHook` 用的 `evaluate(source) -> dict[str, float]`。
 
@@ -42,9 +42,6 @@ def make_evaluator(
         sel_ssim / sel_lpips: 组合分系数 `PSNR + w_s·SSIM + w_l·(1−LPIPS)`
         sel_frames: 感知项抽样预算（全量算 LPIPS 太慢）
         last_eval: 最近一次指标的容器（`save_best` 打印用），由调用方持有
-        mask_region: 只在该区域（`head`/`collar`/`torso`）内统计 PSNR。
-            分层训练时必须给：躯干层在头部像素上本来就是"没画"，
-            全前景 PSNR 会把选模带偏。
         masker: 训练用的 `data.masks.FrameMasks`。给出时验证的 mask 与损失**同源**
             （支撑面外扩 ∩ 前景），否则网格外不参与训练却被计入 PSNR，
             会把指标压到 11 dB 这种量级、把选模带偏。
@@ -83,11 +80,6 @@ def make_evaluator(
             mask = batch.mask.to(device)
             if masker is not None and getattr(batch, "indices", None) is not None:
                 mask = mask & masker.stack(batch.indices, device=device)
-            regions = getattr(batch, "regions", None)
-            if mask_region is not None and regions is not None:
-                weight = getattr(regions, mask_region, None)
-                if weight is not None:
-                    mask = mask & (weight.to(mask.device) > 0.5)
             mse = (((pred - tgt) ** 2) * mask).sum() / (mask.sum() * 3).clamp(min=1)
             total += float(10.0 * torch.log10(1.0 / mse.clamp(min=1e-10))) * len(batch)
             n += len(batch)

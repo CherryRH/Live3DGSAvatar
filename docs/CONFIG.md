@@ -32,7 +32,7 @@
 |---|---|
 | `init.init_scaling` / `init.init_opacity` | 球状初始化；盘状改用 `init_scale_tangent/normal` |
 | `iterations` / `batch_size` / `xyz_lr` | 步数、批、位置学习率（`null`=默认） |
-| `mask` | 阶段损失 mask（fit/repair 各一份；`init` 时也可用 `--fit-mask/--repair-mask` 写入 profile.masks） |
+| `mask` | 阶段损失 mask（`kind=surface/head/full`；fit/repair 各一份，默认 `head`/`dilate=0`；`init` 时可用 `--fit-mask/--repair-mask` 写入 profile.masks） |
 | `split` | 训练/监控划分（默认 `all`） |
 | `novel_view` | 新视角 spill/hole 监督 |
 | `geometry` | 近表面 offset / UV 颜色扩散 |

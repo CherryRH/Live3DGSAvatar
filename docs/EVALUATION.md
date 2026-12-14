@@ -9,9 +9,6 @@
 - PSNR：mask 内；SSIM：mask 外置 0 后滤波；LPIPS：full-image；
   锐度：mask 内平均梯度。
 - `summarize_quality`：PSNR（全图/mask）、SSIM、LPIPS、锐度。
-- `summarize_regions`：头/颈带/躯干分别汇总，写进 `quality.regions`。
-  区域掩码是 `前景 ∩ region_masks.npz` 的逐帧权重；全图 PSNR 会被衣服面积主导，
-  判断带肩数据是否伤头要看这里。
 - `summarize_by_yaw`：按 `|yaw|` 分桶（边界 15/30/45/60°，左闭右开）汇总
   PSNR/SSIM，写进 `quality.by_yaw`；同时给出每桶的 `n_pos/n_neg`。
   修复图与其它大角度补全只影响大角度帧，整体中位数会把它平均掉；`n_pos/n_neg`
@@ -40,12 +37,14 @@
 
 ## 2. mask
 
-- 纯头模型：默认 `surface`（FLAME 支撑面 + 外扩）；只对头负责。
+- 纯头模型：默认 `head`（FLAME 颈部顶点环 ring=5 以上，不膨胀）；只对头负责。
+- `surface`：FLAME 完整可见表面（含肩胸裙边），作为旧口径/对照保留。
+- `full`：全图前景。
 - 统一/生长模型：默认 `full`；躯干在 FLAME 外，必须看全图前景。
 - 模型没有 `mask.json` 时，`render_test.py` 按拓扑兜底：有 `static_mesh.npz`
   或 `num_detached>0` 就用 full，否则 surface。
 
-不要在同一个表里混用 surface 与 full 的数字：它们的像素域不同。
+不要在同一个表里混用 head / surface / full 的数字：它们的像素域不同。
 
 ## 3. 大角度
 
@@ -89,7 +88,7 @@
 
 `report.json` 至少包含：
 
-- `quality`：PSNR/SSIM/LPIPS/锐度、`regions`（若有区域掩码）；
+- `quality`：PSNR/SSIM/LPIPS/锐度；
 - `perf`：吞吐/显存/大角度代理。`fps` 只计 `run_batch`（渲染吞吐），
   `end_to_end_fps` 是整次 eval 的 wall-clock（含载入/解码/指标/视频），
   两者差约 50×，不要拿 `fps` 当"评估速度"；
@@ -102,12 +101,12 @@
 
 ### 流式评估（内存不随帧数增长）
 
-单模型 + 有 GT + 未开 `--regions` 时，eval 按 batch 推进：渲染 → 解码同批
+单模型 + 有 GT 时，eval 按 batch 推进：渲染 → 解码同批
 GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`--frame-mode all`
 在 10k 帧上也不会 OOM（实测 100 帧与 3436 帧峰值 RSS 均约 1.5 GiB，
 3436 帧端到端 20.7 帧/s）。
 
-多模型对比（`--work-names`）、`--regions`、以及没有 GT 的三条路径仍整段
+多模型对比（`--work-names`）以及没有 GT 的两条路径仍整段
 驻留 —— 它们需要"同帧跨模型"或全量图像。
 
 `--save-images` 的 PNG 在后台线程写（`compress_level=1`：512² 约 9–12 ms/帧，
@@ -116,10 +115,5 @@ GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`-
 
 ## 6. 区域指标
 
-`region_masks.npz` 由 `build_dataset` 自动生成（缺失时评测会自动补全），用于区域拆分
-（头/颈带/躯干）。训练侧有两套区域语义：
-
-- `growth`：数据侧区域掩码（按图像行），作为区域 L1 的权重；
-- `unified`：渲染导出的 ownership，不读数据侧掩码。
-
-区域权重与接缝参数用代码默认；评测只读 `region_masks.npz`。
+区域掩码/区域损失已整体移除（不再生成 `region_masks.npz`，也没有 `--regions`）。
+头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源。
