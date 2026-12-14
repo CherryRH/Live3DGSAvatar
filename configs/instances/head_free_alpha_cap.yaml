@@ -1,0 +1,21 @@
+# 对照：与 head_frozen_alpha_cap 相同（head 精确 mask、alpha on、scale cap 2/1、
+# 几何项只留 uv_diffuse、3000 步），但不冻结 xyz/rotation。
+# 用法：./avatar.sh train <dir> --stage fit --config configs/instances/head_free_alpha_cap.yaml
+mask:
+  outside_alpha: 0.1
+alpha_weight: 0.2
+freeze_xyz: false
+freeze_rotation: false
+scale_cap_mm: 2.0
+scale_cap_normal_mm: 1.0
+geometry:
+  offset_smooth: 0.0
+  normal_smooth: 0.0
+  normal_align: 0.0
+  scale_smooth: 0.0
+  scale_soft: 0.0
+  basis_offset_smooth: 0.0
+  basis_rotation_smooth: 0.0
+  basis_l2: 0.0
+  uv_diffuse: 1.0
+iterations: 3000
