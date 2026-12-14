@@ -1,0 +1,21 @@
+# 纯头壳纹理：精确 head mask + alpha 开启 + 冻结 xyz/rotation + scale cap。
+# 冻结后 offset/normal/basis 类几何项没有梯度，显式置 0；只保留 UV 颜色扩散。
+# 用法：./avatar.sh train <dir> --stage fit --config configs/instances/head_frozen_alpha_cap.yaml
+mask:
+  outside_alpha: 0.1
+alpha_weight: 0.2
+freeze_xyz: true
+freeze_rotation: true
+scale_cap_mm: 2.0
+scale_cap_normal_mm: 1.0
+geometry:
+  offset_smooth: 0.0
+  normal_smooth: 0.0
+  normal_align: 0.0
+  scale_smooth: 0.0
+  scale_soft: 0.0
+  basis_offset_smooth: 0.0
+  basis_rotation_smooth: 0.0
+  basis_l2: 0.0
+  uv_diffuse: 1.0
+iterations: 3000
