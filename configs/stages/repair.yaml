@@ -5,6 +5,9 @@ recipe: repair
 model_config: configs/model.yaml   # 仅在没有 fit 时兜底；正常继承 fit 的结构
 iterations: 20000
 batch_size: 8
+# 从 fit 末态继续训练；所有参数组沿用全 lr 会把已收敛的外观/颜色带偏
+# （user-01/02 实测 repair 比 fit 低约 1 dB）。0.2 让 repair 只做局部补全。
+lr_scale: 0.2
 xyz_lr: 0.0002
 merge_tex: null
 ssim_weight: 0.1
@@ -49,9 +52,11 @@ repair:
   seed: 42
   # 边缘 2px 内与背景色差 < 该值的像素判为背景（去灰边；0=关）
   edge_key_tol: 16
-  # 只按几何去背景（alpha = base 渲染 alpha）；不做颜色抠图/matte，
-  # 否则白衣领靠近浅灰底时会被色键吃掉，修复图出现锯齿洞。
-  mask: render
+  # SyncFix 只输出 RGB（模型没有 alpha 头），所以透明背景由这里后处理：
+  # auto = BiRefNet matte（头/发轮廓）∪ 背景色键（保留白衣领）。
+  # 旧值 render 用 base 渲染 alpha 做 un-composite，SyncFix 把灰底画回来时
+  # 会在轮廓处留下灰白边。
+  mask: auto
   key_threshold: 18
   inpaint: true
   max_head_black: 0.0

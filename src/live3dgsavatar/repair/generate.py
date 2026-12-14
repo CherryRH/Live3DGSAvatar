@@ -32,8 +32,12 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def parse_args(argv=None):
-    """命令行只留"跑哪个对象/哪一版/输出到哪"；调参项全部走 config。"""
+def parse_args(argv=None, cfg=None):
+    """命令行只留"跑哪个对象/哪一版/输出到哪"；调参项全部走 config。
+
+    `cfg` 由调用方（`avatar/repair.py` 的 `ensure_repairs`）传入时，必须已经合并过
+    阶段模板与实例覆盖（例如 `repair.mask: matte`）；不传才自己 load+apply。
+    """
     p = argparse.ArgumentParser(description="按固定头姿渲染 + SyncFix 生成修复图")
     p.add_argument("--subject", default=None)
     p.add_argument("--work-name", default=None,
@@ -74,11 +78,12 @@ def parse_args(argv=None):
     # 走同一套配置合并：阶段模板 → cfg，于是 `configs/local.yaml` 也能覆盖。
     # ⚠️ 别再读旧配方（`train_avatar.yaml` 等已删），静默回退会让这里全部吃默认值
     # （mask=key、refs_auto=2、无比例判据）。
-    cfg = load_config()
-    try:
-        apply_stage(cfg, "repair")
-    except SystemExit as exc:                     # 模板缺失时不应阻断修复图
-        print(f"[warn] 读不到 repair 阶段模板：{exc}", file=sys.stderr)
+    if cfg is None:
+        cfg = load_config()
+        try:
+            apply_stage(cfg, "repair")
+        except SystemExit as exc:                 # 模板缺失时不应阻断修复图
+            print(f"[warn] 读不到 repair 阶段模板：{exc}", file=sys.stderr)
     rcfg: dict = cfg.get("train.pipeline.repair", {}) or {}
     sxf = cfg.get("syncfix", {}) or {}
     # 调参项：config 为唯一来源（脚本不再挂这些命令）
@@ -521,8 +526,9 @@ def _apply_mask(src_dir: Path, dst_dir: Path, out: Path, args) -> None:
                     import shutil as _shutil
                     _shutil.copyfile(kp, bp)
                     continue
-                b = np.asarray(Image.open(bp).convert("RGBA"))
-                k2 = np.asarray(Image.open(kp).convert("RGBA"))
+                # `np.asarray(PIL)` 在部分 Pillow 版本里是只读视图，下面要改 alpha
+                b = np.array(Image.open(bp).convert("RGBA"), copy=True)
+                k2 = np.array(Image.open(kp).convert("RGBA"), copy=True)
                 b[..., 3] = np.maximum(b[..., 3], k2[..., 3])
                 Image.fromarray(b).save(bp)
 
@@ -554,8 +560,8 @@ def _accept(label: str, matte_dir: Path, out: Path, args) -> tuple[bool, str, di
     return True, "", metrics
 
 
-def main(argv=None) -> int:
-    args = parse_args(argv)
+def main(argv=None, cfg=None) -> int:
+    args = parse_args(argv, cfg)
     import torch
     from PIL import Image
 

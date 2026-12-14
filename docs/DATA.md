@@ -169,9 +169,13 @@ K / w2c       [B,...] 可选，逐样本相机
 
 ## 8. 修复图背景
 
-修复图渲染在灰底（`view_bg`）。SyncFix 输出会保留灰底，因此
-`repair/generate.py` 用**软 alpha + un-composite** 去混色，并在轮廓 2px 环带内
-把近似背景色判成背景（`repair.edge_key_tol`）。不做 matte，避免啃衣领。
+修复图渲染在灰底（`view_bg`），而 **SyncFix 本身只输出 RGB**（`inference.py`
+把输入/输出都转 RGB，模型没有 alpha 头），透明背景只能由后处理做。
+
+`repair.mask: auto`（默认）先跑 BiRefNet matte 取头/发轮廓，再与背景色键
+（`key_threshold`）取并集：matte 负责发丝软边，色键保住靠近浅灰底的白衣领。
+输出是**真 RGBA**（alpha=0 处 RGB=0），训练侧按 alpha 合成，不会再学到灰白边。
+旧值 `mask: render` 用 base 渲染 alpha 反解，SyncFix 把灰底画回来时会留下轮廓灰边。
 
 ## 9. RDF 导出
 

@@ -87,7 +87,7 @@ def ensure_repairs(bundle, *, cfg, dataset_dir: Path, base_stage: str = "fit",
     print(f"[repair] 生成修复图：{base_ply.name} → {root}")
     from ..repair.generate import main as generate_main
 
-    code = generate_main(argv)
+    code = generate_main(argv, cfg=cfg)
     if code != 0:
         raise SystemExit(f"[error] 修复图生成失败（exit {code}）")
     if not any(final.glob("*.png")):

@@ -183,6 +183,10 @@ def _do_repair(args, cfg) -> int:
     dataset_dir = resolve_dataset_dir(cfg, dataset)
     if not bundle.has_model("fit"):
         raise SystemExit("[error] repair 依赖同 avatar 的 fit 模型；先训练 fit")
+    # 显式 repair 命令也走阶段模板（与 train repair 的生成参数一致）；
+    # 否则 generate 会自己再 load 一份默认值，忽略实例覆盖。
+    from ..pipeline.stages import apply_stage
+    apply_stage(cfg, "repair")
     path = ensure_repairs(bundle, cfg=cfg, dataset_dir=dataset_dir,
                           base_stage="fit", force=bool(args.force))
     bundle.write_checksums()

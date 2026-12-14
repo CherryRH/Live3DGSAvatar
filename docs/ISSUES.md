@@ -35,6 +35,9 @@
   再做"软 alpha + un-composite + 边缘去背景"去灰边后 **30.02 dB**（score 31.98）。
 - **下一步**：P1 身份/外观一致性（insightface 已具备）+ 跨视图 CVSC；详见
   [`report/2026-12-13-syncfix-plan.md`](../report/2026-12-13-syncfix-plan.md)。
+- **2026-12-14 更新**：`repair.mask` 默认改 `auto`（BiRefNet matte ∪ 背景色键，
+  SyncFix 只出 RGB，透明背景由后处理给）；repair 模板加 `lr_scale: 0.2`
+  （全 lr 重启会把 fit 外观带偏，user-01 实测 29.65 → 31.80 dB）。
 
 ## I-2026-12-13-extend-integration  **待定**
 

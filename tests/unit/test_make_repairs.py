@@ -177,3 +177,14 @@ def test_render_alpha_removes_background_fringe_on_edges(tmp_path) -> None:
     assert got[6, 10, 3] == 0, "边缘灰带必须去掉"
     assert got[11, 11, 3] == 255, "内部白衣领必须保留"
     assert tuple(got[11, 11, :3]) == (250, 250, 250)
+
+
+def test_parse_args_uses_caller_config(tmp_path) -> None:
+    """实例/阶段合并后的 cfg 必须生效（此前 generate 自己 load，覆盖被丢）。"""
+    from live3dgsavatar.config import load_config
+    from live3dgsavatar.repair.generate import parse_args
+
+    cfg = load_config()
+    cfg.set("train.pipeline.repair.mask", "matte")
+    args = parse_args(["--out", str(tmp_path)], cfg=cfg)
+    assert args.mask_mode == "matte"
