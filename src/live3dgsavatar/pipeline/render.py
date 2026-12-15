@@ -179,6 +179,7 @@ def make_render_fn(
     camera, data_w2c: torch.Tensor, glctx, train_faces: torch.Tensor,
     pose_driver, supported_face, surfaces: SurfaceMaskCache,
     setup: RenderSetup, forwards: ForwardBundle | None = None,
+    post_diffuse: Callable[[], None] | None = None,
 ) -> Callable:
     """构造 `Trainer` 用的 `render_fn(mesh_verts, weight, batch, iteration)`。
 
@@ -197,6 +198,7 @@ def make_render_fn(
         surfaces: 几何初始化的表面 mask 缓存
         setup: 阶段开关与权重
         forwards: 预构造的 ForwardOptions；缺省按 `setup` 生成
+        post_diffuse: 扩散后的硬约束回调（位置/尺度 cap）；None = 无
     """
     fwd = forwards or ForwardBundle.from_setup(setup)
     nv_enabled = bool(setup.nv_enabled)
@@ -214,10 +216,13 @@ def make_render_fn(
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
 
         if setup.geometry is not None and hasattr(setup.geometry, "maybe_diffuse"):
-            # 显式 UV 颜色扩散：在渲染/反传之前原地更新未观测 texel，
-            # 让后脑/侧面从已观测边界获得连续颜色。只影响模型参数，
-            # 不进入 autograd 图。
-            setup.geometry.maybe_diffuse(avatar, int(iteration))
+            # 显式 UV 扩散：在渲染/反传之前原地更新未观测 texel，
+            # 让后脑/侧面从已观测边界获得连续颜色/位置/尺度/不透明度。
+            # 只影响模型参数，不进入 autograd 图。
+            changed = setup.geometry.maybe_diffuse(avatar, int(iteration))
+            if changed and post_diffuse is not None:
+                # 扩散也是参数更新；立刻重投影，别把 cap 外的值送进下一次渲染。
+                post_diffuse()
 
         out = forward_avatar(
             avatar, rasterizer, mesh,

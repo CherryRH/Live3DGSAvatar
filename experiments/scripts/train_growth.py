@@ -156,8 +156,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="E6：UV 邻域法向平滑权重")
     g.add_argument("--geo-color-smooth", type=float, default=None,
                    help="E6：UV 邻域颜色平滑权重")
-    g.add_argument("--geo-basis-l2", type=float, default=None,
-                   help="E6：残差行形变基 L2 权重")
+    g.add_argument("--geo-basis-energy", type=float, default=None,
+                   help="E6：残差能量权重（含颜色基）")
     g.add_argument("--geo-normal-align", type=float, default=None,
                    help="E6：法向对齐 FLAME 面法线的权重")
     g.add_argument("--geo-skin-mm", type=float, default=None,

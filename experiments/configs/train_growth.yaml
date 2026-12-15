@@ -70,7 +70,9 @@ geometry:
   offset_smooth: 0.0
   normal_smooth: 0.0
   scale_smooth: 0.0
-  basis_l2: 0.0
+  basis_energy: 0.0
+  basis_energy_rotation: 0.1
+  basis_energy_color: 1.0
   normal_align: 0.0
   scale_soft: 0.0
   scale_soft_mm: 3.0

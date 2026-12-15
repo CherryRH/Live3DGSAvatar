@@ -4,11 +4,12 @@
 
 - 公共 UV 图：`start` / `neighbors` / `skin_offset_mm` / `visibility_frames`；
   `color_sigma` 是邻域权重（所有邻域平滑项共用），不是参数本身。
-- `position`：偏移平滑（总/法向/切向）与位置基平滑；
+- `position`：偏移平滑（总/法向/切向）、位置基平滑与未观测位置扩散；
 - `rotation`：法向平滑/对齐与旋转基平滑；
-- `scale`：尺度平滑与软上限；
-- `color`：未观测颜色平滑与 unseen mean；`post_step` 是原地扩散，无梯度；
-- `basis`：位置/旋转基的 L2（沿用原 `basis_l2` 组合量纲）。
+- `scale`：尺度平滑、软上限与未观测 log-scale 扩散；
+- `opacity`：未观测 opacity(logit) 扩散；
+- `color`：全局 RGB 邻域平滑与 unseen mean；`post_step` 是原地扩散，无梯度；
+- `basis`：opacity 加权的残差能量（位置/旋转/颜色基；位置按尺度归一化）。
 
 只有各参数域 `.loss.*` 项进入 autograd；
 硬边界在 `param_mask` 的 `constraint` 投影里，`uv_diffuse` 在 render 前
@@ -97,17 +98,21 @@ class GeometrySpec:
     skin_offset_mm: float = 0.0
     # 颜色引导的邻域权重尺度；0 = 不做颜色加权。
     color_sigma: float = 0.0
-    # 未观测 pair 的颜色平滑；只作用在至少一端没被训练帧看到的 pair。
+    # 全局 RGB 邻域平滑；不再限制在 unseen pair。
     color_smooth: float = 0.0
     # 未观测颜色拉向已观测均值；与 uv_diffuse 二选一。
     unseen_color: float = 0.0
     # 显式 UV 颜色扩散强度（1=每次完全取邻域平均）；0=关闭。
     uv_diffuse: float = 0.0
+    # 未观测区域扩散：位置/尺度/不透明度（残差基不扩散）。
+    uv_diffuse_position: float = 0.0
+    uv_diffuse_scale: float = 0.0
+    uv_diffuse_opacity: float = 0.0
     uv_diffuse_every: int = 500
     uv_diffuse_steps: int = 32
     uv_diffuse_start: int = 1000
-    # 同时扩散 pose 颜色残差 color_b；后脑彩色斑块主要来自它。
-    uv_diffuse_residual: bool = True
+    # 同时扩散 pose 颜色残差 color_b；当前默认只扩散 base，残差保留。
+    uv_diffuse_residual: bool = False
     # 可见性统计帧数；24 会误判部分可见 texel。
     visibility_frames: int = 96
     offset_smooth: float = 0.0
@@ -120,17 +125,29 @@ class GeometrySpec:
     normal_align: float = 0.0
     scale_soft: float = 0.0
     scale_soft_mm: float = 4.0
-    basis_l2: float = 0.0
+    # 基残差能量：按 opacity 加权，位置除以尺度；颜色基默认同样受罚。
+    basis_energy: float = 0.0
+    basis_energy_rotation: float = 0.1
+    basis_energy_color: float = 1.0
     start: int = 0
+
+    @property
+    def needs_seen(self) -> bool:
+        """是否需要训练前统计的可见性集合（unseen 先验/扩散）。"""
+        return any(v > 0 for v in (
+            self.unseen_color, self.uv_diffuse, self.uv_diffuse_position,
+            self.uv_diffuse_scale, self.uv_diffuse_opacity))
 
     @property
     def active(self) -> bool:
         return bool(self.enabled) and any(v > 0 for v in (
             self.color_smooth, self.unseen_color, self.uv_diffuse,
+            self.uv_diffuse_position, self.uv_diffuse_scale,
+            self.uv_diffuse_opacity,
             self.offset_smooth, self.offset_smooth_normal,
             self.offset_smooth_tangent, self.normal_smooth, self.scale_smooth,
             self.basis_offset_smooth, self.basis_rotation_smooth,
-            self.normal_align, self.scale_soft, self.basis_l2))
+            self.normal_align, self.scale_soft, self.basis_energy))
 
     def describe(self) -> str:
         parts = [f"UV/{self.neighbors}nn"]
@@ -142,11 +159,16 @@ class GeometrySpec:
             parts.append(f"uv_diffuse={self.uv_diffuse:g}")
             parts.append(f"uv_residual={int(self.uv_diffuse_residual)}")
             parts.append(f"vis={self.visibility_frames}")
+        for name in ("uv_diffuse_position", "uv_diffuse_scale",
+                     "uv_diffuse_opacity"):
+            value = float(getattr(self, name))
+            if value > 0:
+                parts.append(f"{name}={value:g}")
         for name in ("color_smooth", "unseen_color", "offset_smooth",
                      "offset_smooth_normal", "offset_smooth_tangent",
                      "normal_smooth", "scale_smooth", "basis_offset_smooth",
                      "basis_rotation_smooth", "normal_align", "scale_soft",
-                     "basis_l2"):
+                     "basis_energy"):
             value = float(getattr(self, name))
             if value > 0:
                 parts.append(f"{name}={value:g}")
@@ -164,10 +186,13 @@ class GeometrySpec:
             color_smooth=float(block.get("color_smooth", 0.0)),
             unseen_color=float(block.get("unseen_color", 0.0)),
             uv_diffuse=float(block.get("uv_diffuse", 0.0)),
+            uv_diffuse_position=float(block.get("uv_diffuse_position", 0.0)),
+            uv_diffuse_scale=float(block.get("uv_diffuse_scale", 0.0)),
+            uv_diffuse_opacity=float(block.get("uv_diffuse_opacity", 0.0)),
             uv_diffuse_every=int(block.get("uv_diffuse_every", 500)),
             uv_diffuse_steps=int(block.get("uv_diffuse_steps", 32)),
             uv_diffuse_start=int(block.get("uv_diffuse_start", 1000)),
-            uv_diffuse_residual=bool(block.get("uv_diffuse_residual", True)),
+            uv_diffuse_residual=bool(block.get("uv_diffuse_residual", False)),
             visibility_frames=int(block.get("visibility_frames", 96)),
             offset_smooth=float(block.get("offset_smooth", 0.0)),
             offset_smooth_normal=float(block.get("offset_smooth_normal", 0.0)),
@@ -179,18 +204,21 @@ class GeometrySpec:
             normal_align=float(block.get("normal_align", 0.0)),
             scale_soft=float(block.get("scale_soft", 0.0)),
             scale_soft_mm=float(block.get("scale_soft_mm", 4.0)),
-            basis_l2=float(block.get("basis_l2", 0.0)),
+            basis_energy=float(block.get("basis_energy", 0.0)),
+            basis_energy_rotation=float(block.get("basis_energy_rotation", 0.1)),
+            basis_energy_color=float(block.get("basis_energy_color", 1.0)),
             start=int(block.get("start", 0)),
         )
         # 显式 `enabled` 优先：rgb 实例用 geometry.enabled=false 关掉正则，
         # 不能被模板里残留的权重反推回 true（评审 2.2）。
         explicit = "enabled" in block
         if not explicit and any(values[n] > 0 for n in (
-                "color_smooth", "unseen_color", "uv_diffuse", "offset_smooth",
-                "offset_smooth_normal", "offset_smooth_tangent",
-                "normal_smooth", "scale_smooth", "basis_offset_smooth",
-                "basis_rotation_smooth", "normal_align", "scale_soft",
-                "basis_l2")):
+                "color_smooth", "unseen_color", "uv_diffuse",
+                "uv_diffuse_position", "uv_diffuse_scale",
+                "uv_diffuse_opacity", "offset_smooth", "offset_smooth_normal",
+                "offset_smooth_tangent", "normal_smooth", "scale_smooth",
+                "basis_offset_smooth", "basis_rotation_smooth",
+                "normal_align", "scale_soft", "basis_energy")):
             values["enabled"] = True
         return cls(**values)
 
@@ -283,14 +311,22 @@ class GeometryRegularizer:
 
     @torch.no_grad()
     def maybe_diffuse(self, avatar, iteration: int) -> int:
-        """把已观测边界的颜色沿 UV 图扩散到未观测 texel（原地更新）。
+        """把已观测边界沿 UV 图扩散到未观测 texel（原地更新，不进梯度）。
 
         从 ``uv_diffuse_start`` 起每 ``uv_diffuse_every`` 步做
         ``uv_diffuse_steps`` 轮邻域平均；已观测 texel 固定不动。
+        可扩散 base 颜色、位置、尺度、不透明度；基残差默认不扩散。
+        位置/尺度/不透明度是参数变换，不改变 ``seen`` 的定义。
         返回本次更新的 texel 数。
         """
         spec = self.spec
-        if not spec.active or float(spec.uv_diffuse) <= 0:
+        strengths = {
+            "color": float(spec.uv_diffuse),
+            "position": float(spec.uv_diffuse_position),
+            "scale": float(spec.uv_diffuse_scale),
+            "opacity": float(spec.uv_diffuse_opacity),
+        }
+        if not spec.active or not any(v > 0 for v in strengths.values()):
             return 0
         iteration = int(iteration)
         start = int(spec.uv_diffuse_start)
@@ -319,30 +355,52 @@ class GeometryRegularizer:
         nbr_idx = self._nbr_idx.to(device)
         nbr_w = self._nbr_w.to(device=device, dtype=avatar.color.dtype)
         wsum = nbr_w.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        strength = min(max(float(spec.uv_diffuse), 0.0), 1.0)
         n_steps = max(1, int(spec.uv_diffuse_steps))
 
-        def smooth(x: torch.Tensor, *, residual: bool) -> torch.Tensor:
+        def smooth(x: torch.Tensor, strength: float, *,
+                   residual: bool) -> torch.Tensor:
+            s = min(max(float(strength), 0.0), 1.0)
+            if s <= 0:
+                return x
             if residual:
                 w = nbr_w[None, :, :, None]                 # [1,N,k,1]
                 ws = wsum[None, :, :]                       # [1,N,1]
                 for _ in range(n_steps):
                     avg = (x[:, nbr_idx] * w).sum(dim=2) / ws
-                    new = (1.0 - strength) * x + strength * avg
+                    new = (1.0 - s) * x + s * avg
                     x = torch.where(update[None, :, None], new, x)
             else:
                 for _ in range(n_steps):
                     avg = (x[nbr_idx] * nbr_w[..., None]).sum(dim=1) / wsum
-                    new = (1.0 - strength) * x + strength * avg
+                    new = (1.0 - s) * x + s * avg
                     x = torch.where(update[:, None], new, x)
             return x
 
+        def diffuse_base(value: torch.Tensor, strength: float) -> None:
+            if strength <= 0:
+                return
+            x = value.detach().clone()
+            value.data.copy_(smooth(x, strength, residual=False))
+
+        # 位置/尺度/不透明度：原地扩散到与已观测集连通的未观测行。
+        if strengths["position"] > 0:
+            diffuse_base(avatar.xyz, strengths["position"])
+        if strengths["scale"] > 0:
+            diffuse_base(avatar.scaling, strengths["scale"])
+        if strengths["opacity"] > 0:
+            x = avatar.opacity.detach().clone()
+            avatar.opacity.data.copy_(
+                smooth(x, strengths["opacity"], residual=False))
+
         color = avatar.color[:, 0, :].detach().clone()
-        avatar.color.data[:, 0, :].copy_(smooth(color, residual=False))
+        avatar.color[:, 0, :].copy_(
+            smooth(color, strengths["color"], residual=False))
         color_b = getattr(avatar, "color_b", None)
-        if (spec.uv_diffuse_residual and color_b is not None
+        if (spec.uv_diffuse_residual and strengths["color"] > 0
+                and color_b is not None
                 and color_b.numel() > 0):
-            cb = smooth(color_b[:, :, 0, :].detach().clone(), residual=True)
+            cb = smooth(color_b[:, :, 0, :].detach().clone(),
+                        strengths["color"], residual=True)
             color_b.data[:, :, 0, :].copy_(cb)
         self.diffuse_calls += 1
         self.diffuse_texels += n_update
@@ -423,20 +481,13 @@ class GeometryRegularizer:
     # --------------------------------------------------- 参数域分块 --
 
     def _color_parts(self, avatar, frame: _UVFrame, device) -> dict[str, torch.Tensor]:
-        """颜色域：预测侧保梯度；`color_sigma` 权重来自 detach 的颜色差。"""
+        """颜色域：全局 RGB 邻域平滑；预测侧保梯度；`color_sigma` 权重为固定值。"""
         parts: dict[str, torch.Tensor] = {}
         if self.spec.color_smooth > 0:
-            if (self.seen is not None
-                    and self.seen.numel() == int(avatar.num_gaussians)):
-                seen = self.seen.to(device)
-                unseen_pair = ~(seen[frame.i] & seen[frame.j])
-                weights = frame.pw * unseen_pair[None, :].to(frame.pw.dtype)
-            else:
-                weights = frame.pw
-            # 预测侧用当前参数，不再 detach；seen 边界颜色不变。
-            col = avatar.color[:, 0, :]
+            # 平滑所有邻域对，不再只限制在 unseen 边界；RGB 便于按颜色看权重。
+            col = sh0_to_rgb(avatar.color[:, 0, :])
             d = (col[frame.i] - col[frame.j]).pow(2).mean(dim=-1)
-            parts["color_smooth"] = _pair_mean(d[None], weights)
+            parts["color_smooth"] = _pair_mean(d[None], frame.pw)
         if (self.spec.unseen_color > 0 and self.seen is not None
                 and self.seen.numel() == int(avatar.num_gaussians)):
             seen = self.seen.to(device)
@@ -507,8 +558,24 @@ class GeometryRegularizer:
             b = avatar.rotation_b[:, i] - avatar.rotation_b[:, j]
             d = b.pow(2).sum(-1)
             parts["basis_rotation_smooth"] = _pair_mean_k(d, frame.pw)
-        if self.spec.basis_l2 > 0:
-            w = frame.near.to(frame.offset.dtype).mean()
-            parts["basis_l2"] = (avatar.xyz_b.pow(2).mean() * 1e6
-                                 + avatar.rotation_b.pow(2).mean()) * w
+        if self.spec.basis_energy > 0:
+            # 残差能量：按 opacity 加权；位置除以该行尺度（无量纲），颜色基也受罚。
+            if self.rows is not None:
+                keep = self.rows.to(avatar.xyz_b.device).bool()
+            else:
+                keep = torch.ones(int(avatar.num_gaussians),
+                                  dtype=torch.bool, device=avatar.xyz_b.device)
+            op = torch.sigmoid(avatar.opacity[keep, 0].detach()).clamp_min(1e-6)
+            w = op / op.sum()
+            scale_mm = torch.exp(avatar.scaling[keep].detach()).max(
+                dim=-1).values.clamp_min(1e-6) * 1000.0
+            xb = avatar.xyz_b[:, keep] * 1000.0
+            e_xyz = (xb.pow(2).sum(-1) / scale_mm.pow(2).unsqueeze(0)).mean(0)
+            rb = avatar.rotation_b[:, keep]
+            e_rot = rb.pow(2).sum(-1).mean(0)
+            cb = avatar.color_b[:, keep]
+            e_color = cb.pow(2).mean(-1).mean(-1).mean(0)
+            parts["basis_energy"] = (
+                e_xyz + float(self.spec.basis_energy_rotation) * e_rot
+                + float(self.spec.basis_energy_color) * e_color).mul(w).sum()
         return parts

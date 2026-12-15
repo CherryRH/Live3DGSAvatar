@@ -122,9 +122,15 @@ regularization:
     visibility_frames: 96
     # 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0 = 不调制）。
     color_sigma: 0.0
+    # 未观测区域扩散的共享调度；各参数域用 post_step.diffuse 选是否参与。
+    diffusion:
+      every: 500
+      steps: 32
+      start: 1000
 
     position:
       loss:
+        # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
         smooth: 0.0001
         smooth_normal: 0.0
         smooth_tangent: 0.0
@@ -134,6 +140,9 @@ regularization:
         # 局部切空间偏移硬边界（毫米；0 = 不限制）；每步投影 xyz 与 xyz_b。
         normal_mm: 0.0
         tangent_mm: 0.0
+      post_step:
+        # 未观测 texel 的 xyz 扩散（基 xyz_b 不扩散）；0 = 关闭。
+        diffuse: 0.0
 
     rotation:
       loss:
@@ -150,21 +159,28 @@ regularization:
         # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
         tangent_mm: 0.0
         normal_mm: 0.0
+      post_step:
+        # 未观测 texel 的 log-scale 扩散；0 = 关闭。
+        diffuse: 0.0
+
+    opacity:
+      post_step:
+        # 未观测 texel 的 opacity(logit) 扩散；0 = 关闭。
+        diffuse: 0.0
 
     color:
       loss:
-        # 预测量取当前参数（有梯度）；公共 color_sigma 只作为固定的自适应权重。
+        # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
         smooth: 0.0
         unseen: 0.0
       post_step:
-        # 显式 UV 颜色扩散（无梯度）；同时扩散 pose 颜色残差 color_b。
-        uv_diffuse: 1.0
-        every: 500
-        steps: 32
-        start: 1000
-        residual: true
+        # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。
+        diffuse: 1.0
+        residual: false
 
     basis:
       loss:
-        # xyz_b/rotation_b 的 L2（沿用原 basis_l2 的量纲）。
-        l2: 0.0
+        # 残差能量：opacity 加权、位置除以尺度；color_b 默认权重更高。
+        energy: 0.0
+        rotation: 0.1
+        color: 1.0

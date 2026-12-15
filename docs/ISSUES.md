@@ -70,6 +70,23 @@
   多视角/静态颜色基约束。细节见
   [`report/2026-12-14-anisotropy-scatter-root-cause.md`](../report/2026-12-14-anisotropy-scatter-root-cause.md)。
 
+## I-2026-12-15-smooth-reg-tradeoff  **待定**
+
+- **现象**：crh 上同 xyz 自由度/`update_front_only`/mask/caps 的对照
+  （`xyzfront`）与四项新正则（`smooth`）比较，`smooth` 的颜色邻域 MSE
+  0.0084→0.00019、位置邻居差 p50 1.67→1.21 mm、`xyz_b` 残差能量
+  1.32→0.052、`color_b` 0.037→0.010；但 PSNR 中位 28.87→28.79、
+  SSIM 中位 0.9127→0.9067、锐度中位 4.30→4.05，±90 head/neck
+  alpha 覆盖率下降，opacity 中位 0.5→0.204。详见
+  [`report/2026-12-15-smooth-regularizers.md`](../report/2026-12-15-smooth-regularizers.md)。
+- **判断**：四项一起开，尚未逐项消融；颜色平滑 0.05 与残差能量 0.01
+  可能偏强，且 opacity 下降主要发生在 seen 行、不是扩散直接造成。
+  颈部侧面大部分仍在 `head` mask 外，现有正则不能代替 neck mask/growth。
+- **选项**：A 降 color smooth≈0.005–0.01、basis energy≈0.003–0.005 后
+  逐项消融；B 保留当前强平滑，接受 SSIM/锐度代价；C 先单独验证 neck
+  mask 或 growth，再决定 fit 的颜色/透明度先验。
+- **结论**：待定；需要用户确认优先级（保细节 vs 保平滑/覆盖）。
+
 ## I-2026-12-14-regions-head-mask  **已解决**
 
 - **现象**：`region_masks.npz` 的 `support` 来自逐帧人像解析（衣服/头发 mask +

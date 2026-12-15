@@ -330,12 +330,17 @@ _RECIPE_TO_CFG = {
     "regularization.geometry.scale.constraint.normal_mm": "train.pipeline.scale_cap_normal_mm",
     "regularization.geometry.color.loss.smooth": "train.pipeline.geometry.color_smooth",
     "regularization.geometry.color.loss.unseen": "train.pipeline.geometry.unseen_color",
-    "regularization.geometry.color.post_step.uv_diffuse": "train.pipeline.geometry.uv_diffuse",
-    "regularization.geometry.color.post_step.every": "train.pipeline.geometry.uv_diffuse_every",
-    "regularization.geometry.color.post_step.steps": "train.pipeline.geometry.uv_diffuse_steps",
-    "regularization.geometry.color.post_step.start": "train.pipeline.geometry.uv_diffuse_start",
+    "regularization.geometry.diffusion.every": "train.pipeline.geometry.uv_diffuse_every",
+    "regularization.geometry.diffusion.steps": "train.pipeline.geometry.uv_diffuse_steps",
+    "regularization.geometry.diffusion.start": "train.pipeline.geometry.uv_diffuse_start",
+    "regularization.geometry.position.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_position",
+    "regularization.geometry.scale.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_scale",
+    "regularization.geometry.opacity.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_opacity",
+    "regularization.geometry.color.post_step.diffuse": "train.pipeline.geometry.uv_diffuse",
     "regularization.geometry.color.post_step.residual": "train.pipeline.geometry.uv_diffuse_residual",
-    "regularization.geometry.basis.loss.l2": "train.pipeline.geometry.basis_l2",
+    "regularization.geometry.basis.loss.energy": "train.pipeline.geometry.basis_energy",
+    "regularization.geometry.basis.loss.rotation": "train.pipeline.geometry.basis_energy_rotation",
+    "regularization.geometry.basis.loss.color": "train.pipeline.geometry.basis_energy_color",
 }
 
 #: 整块配置：支持实例只覆盖块内自己的键（合并而非替换）。

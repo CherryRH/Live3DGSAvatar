@@ -78,13 +78,13 @@ class _AllTrueSurfaces:
 
 
 def _render_fn(setup, surfaces=None, supported_face=None, *,
-               pose_driver=None, scene=None):
+               pose_driver=None, scene=None, post_diffuse=None):
     return make_render_fn(
         avatar=_avatar(), rasterizer=None, scene=scene or _scene(), device="cpu",
         make_mesh=_make_mesh, camera=_camera(), data_w2c=torch.eye(4),
         glctx=None, train_faces=torch.zeros(1, 3, dtype=torch.long),
         pose_driver=pose_driver, supported_face=supported_face,
-        surfaces=surfaces, setup=setup,
+        surfaces=surfaces, setup=setup, post_diffuse=post_diffuse,
         forwards=ForwardBundle.from_setup(setup))
 
 
@@ -125,6 +125,31 @@ def test_base_stage_renders_with_base_train_options() -> None:
     assert out.color.shape == (1, 3, 8, 8)
     assert calls["options"] is not None          # 走 base_train 选项
     assert calls["target"] is not None           # 训练态要传 target_image
+
+
+def test_diffusion_is_followed_by_constraints() -> None:
+    order = []
+
+    class Geo:
+        def maybe_diffuse(self, avatar, iteration):
+            order.append(("diffuse", int(iteration)))
+            return 1
+
+        def __call__(self, avatar, mesh, weight, iteration):
+            return None
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    def constrain():
+        order.append(("cap", None))
+
+    with patched(R, forward_avatar=fake_forward):
+        setup = RenderSetup(geometry=Geo())
+        _render_fn(setup, post_diffuse=constrain)(
+            torch.zeros(1, 4, 3), torch.zeros(1, 129), _batch(), 1000)
+    assert order == [("diffuse", 1000), ("cap", None)]
 
 
 def test_novel_view_loss_attached_only_on_interval() -> None:

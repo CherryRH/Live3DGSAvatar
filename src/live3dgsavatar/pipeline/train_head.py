@@ -207,8 +207,7 @@ def run_settings(settings, ctx, cfg) -> int:
     geo_reg = None
     if geo_spec.active:
         seen = None
-        if (geo_spec.color_smooth > 0 or geo_spec.unseen_color > 0
-                or geo_spec.uv_diffuse > 0):
+        if geo_spec.needs_seen:
             import numpy as _np
             from live3dgsavatar.core.render.faceid import face_id_map as _fid
             with _np.load(data_dir / "render_inputs.npz",
@@ -665,6 +664,8 @@ def run_settings(settings, ctx, cfg) -> int:
         print(f"  偏移边界: 法向 {cap_on:g} mm / 切向 {cap_ot:g} mm"
               "（constraint，每步硬投影，含位置基，无梯度）")
     post_step = chain(offset_guard, scale_cap, densify_hook)
+    # 扩散发生在 render 前；改完 xyz/scaling 后立刻重投影，和训练后处理同一套 cap。
+    post_diffuse = chain(offset_guard, scale_cap)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
@@ -673,7 +674,7 @@ def run_settings(settings, ctx, cfg) -> int:
         make_mesh=make_mesh, camera=camera, data_w2c=w2c_data, glctx=glctx,
         train_faces=train_faces, pose_driver=pose_driver,
         supported_face=supported_face, surfaces=surfaces, setup=setup,
-        forwards=forwards)
+        forwards=forwards, post_diffuse=post_diffuse)
 
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
                       render_fn=render_fn, params=params_groups,

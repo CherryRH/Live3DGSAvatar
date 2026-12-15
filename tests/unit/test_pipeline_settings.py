@@ -236,7 +236,10 @@ def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert spec.skin_offset_mm == pytest.approx(12.0)
     assert spec.offset_smooth == pytest.approx(0.0001)
     assert spec.uv_diffuse == pytest.approx(1.0)
-    assert spec.uv_diffuse_residual is True
+    assert spec.uv_diffuse_residual is False
+    assert spec.uv_diffuse_position == pytest.approx(0.0)
+    assert spec.uv_diffuse_scale == pytest.approx(0.0)
+    assert spec.uv_diffuse_opacity == pytest.approx(0.0)
     assert spec.visibility_frames == 96
 
 

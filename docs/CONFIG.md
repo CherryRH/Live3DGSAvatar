@@ -42,7 +42,7 @@ supervision                    渲染结果产生的损失（会反传梯度）
 regularization                 参数域正则/约束/后处理
   geometry.<parameter-group>.loss        软正则，进入 autograd
   geometry.<parameter-group>.constraint  硬投影，每步后执行，无梯度
-  geometry.color.post_step              原地更新，无梯度
+  geometry.<parameter-group>.post_step  原地更新，无梯度
 ```
 
 `structure` 是形状契约（tex/D/K/MLP/SH），只允许 fit 声明；`init` 是“怎么起步”
@@ -93,24 +93,28 @@ regularization                 参数域正则/约束/后处理
 |---|---|
 | `geometry.start` / `neighbors` | 起始步、UV 邻接数 |
 | `geometry.skin_offset_mm` | 近表面门限（毫米；只约束离表面近的高斯） |
-| `geometry.visibility_frames` | 可见性统计帧数（color 未观测集） |
+| `geometry.visibility_frames` | 可见性统计帧数（unseen 先验/扩散） |
 | `geometry.color_sigma` | 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0=不调制） |
-| `geometry.position.loss.smooth` / `smooth_normal` / `smooth_tangent` | 偏移平滑（总/法向/切向） |
+| `geometry.diffusion.every` / `steps` / `start` | 未观测区域扩散的共享调度 |
+| `geometry.position.loss.smooth` / `smooth_normal` / `smooth_tangent` | 偏移平滑（总/法向/切向）；抑制凹凸主要用法向 `smooth_normal` |
 | `geometry.position.loss.basis_smooth` | 位置基 `xyz_b` 的 UV 平滑 |
 | `geometry.position.constraint.normal_mm` / `tangent_mm` | 偏移硬边界；每步投影 `xyz` 与 `xyz_b` |
+| `geometry.position.post_step.diffuse` | 未观测 `xyz` 的 UV 扩散（`xyz_b` 不扩散） |
 | `geometry.rotation.loss.normal_smooth` / `normal_align` | 法向平滑/贴合法向 |
 | `geometry.rotation.loss.basis_smooth` | 旋转基 `rotation_b` 的 UV 平滑 |
 | `geometry.scale.loss.smooth` / `soft` / `soft_mm` | 尺度平滑、切向软上限 |
 | `geometry.scale.constraint.tangent_mm` / `normal_mm` | 尺度硬上限；每步投影 |
-| `geometry.color.loss.smooth` / `unseen` | 颜色平滑、未观测颜色拉向已知均值；**预测侧有梯度** |
-| `geometry.color.post_step.uv_diffuse` / `every` / `steps` / `start` / `residual` | UV 颜色扩散；原地更新，无梯度 |
-| `geometry.basis.loss.l2` | `xyz_b`/`rotation_b` 的 L2（沿用原组合量纲） |
+| `geometry.scale.post_step.diffuse` | 未观测 `log(scaling)` 的 UV 扩散 |
+| `geometry.opacity.post_step.diffuse` | 未观测 `opacity(logit)` 的 UV 扩散 |
+| `geometry.color.loss.smooth` / `unseen` | 全局 RGB 邻域平滑、未观测颜色拉向已知均值；**预测侧有梯度** |
+| `geometry.color.post_step.diffuse` / `residual` | 未观测颜色扩散；`residual=false` 时只扩散 base，不扩散 `color_b` |
+| `geometry.basis.loss.energy` / `rotation` / `color` | opacity 加权的残差能量；位置按尺度归一化，`color` 是颜色基权重 |
 
 `loss` 项进入 autograd；`constraint` 由 `ScaleCap` / `OffsetBound` 每步硬投影；
-`color.post_step.uv_diffuse` 在渲染前原地更新 `color/color_b`。后两类不产生梯度，
-但操作的是同一参数域，因此仍放在对应组下。`color_smooth` / `unseen_color` 的
-预测侧不再 `detach`；`unseen_color` 的参照均值按当前已观测颜色计算但作为固定
-参照，梯度只落到未观测颜色。
+各参数域的 `post_step.diffuse` 在渲染前沿 UV 邻接图原地扩散未观测 texel，
+不产生梯度；扩散后立刻重新执行位置/尺度 cap。残差基（`xyz_b/rotation_b/color_b`）
+暂不扩散。`color_smooth` / `unseen_color` 的预测侧不再 `detach`；`unseen_color`
+的参照均值按当前已观测颜色计算但作为固定参照，梯度只落到未观测颜色。
 
 ## 4. repair 额外
 

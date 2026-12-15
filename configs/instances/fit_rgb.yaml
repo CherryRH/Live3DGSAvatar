@@ -91,6 +91,10 @@ regularization:
     skin_offset_mm: 12.0
     visibility_frames: 96
     color_sigma: 0.0
+    diffusion:
+      every: 500
+      steps: 32
+      start: 1000
 
     position:
       loss:
@@ -101,6 +105,8 @@ regularization:
       constraint:
         normal_mm: 0.0
         tangent_mm: 0.0
+      post_step:
+        diffuse: 0.0
 
     rotation:
       loss:
@@ -116,18 +122,23 @@ regularization:
       constraint:
         tangent_mm: 0.0
         normal_mm: 0.0
+      post_step:
+        diffuse: 0.0
+
+    opacity:
+      post_step:
+        diffuse: 0.0
 
     color:
       loss:
         smooth: 0.0
         unseen: 0.0
       post_step:
-        uv_diffuse: 0.0
-        every: 500
-        steps: 32
-        start: 1000
-        residual: true
+        diffuse: 0.0
+        residual: false
 
     basis:
       loss:
-        l2: 0.0
+        energy: 0.0
+        rotation: 0.1
+        color: 1.0

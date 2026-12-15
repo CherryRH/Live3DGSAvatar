@@ -74,11 +74,18 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
         "regularization": {
             "geometry": {
                 "position": {
-                    "loss": {"smooth": 0.002},
+                    "loss": {"smooth": 0.002, "smooth_normal": 3e-4},
                     "constraint": {"normal_mm": 3.0},
+                    "post_step": {"diffuse": 0.8},
                 },
-                "scale": {"loss": {"soft": 0.4}},
-                "color": {"post_step": {"uv_diffuse": 0.5}},
+                "scale": {"loss": {"soft": 0.4},
+                          "post_step": {"diffuse": 0.7}},
+                "opacity": {"post_step": {"diffuse": 0.6}},
+                "color": {"loss": {"smooth": 0.05},
+                          "post_step": {"diffuse": 0.5, "residual": False}},
+                "diffusion": {"every": 400, "steps": 8, "start": 200},
+                "basis": {"loss": {"energy": 0.01, "rotation": 0.2,
+                                   "color": 0.9}},
             },
         },
     })
@@ -96,7 +103,19 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
     assert cfg.get("train.pipeline.mask.kind") == "full"
     assert cfg.get("train.pipeline.mask.outside_alpha") == pytest.approx(0.2)
     assert cfg.get("train.pipeline.geometry.offset_smooth") == pytest.approx(0.002)
+    assert cfg.get("train.pipeline.geometry.offset_smooth_normal") == pytest.approx(3e-4)
     assert cfg.get("train.pipeline.geometry.uv_diffuse") == pytest.approx(0.5)
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_position") == pytest.approx(0.8)
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_scale") == pytest.approx(0.7)
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_opacity") == pytest.approx(0.6)
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_every") == 400
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_steps") == 8
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_start") == 200
+    assert cfg.get("train.pipeline.geometry.uv_diffuse_residual") is False
+    assert cfg.get("train.pipeline.geometry.color_smooth") == pytest.approx(0.05)
+    assert cfg.get("train.pipeline.geometry.basis_energy") == pytest.approx(0.01)
+    assert cfg.get("train.pipeline.geometry.basis_energy_rotation") == pytest.approx(0.2)
+    assert cfg.get("train.pipeline.geometry.basis_energy_color") == pytest.approx(0.9)
     assert cfg.get("train.pipeline.offset_cap_normal_mm") == pytest.approx(3.0)
     assert cfg.get("train.pipeline.geometry.scale_soft") == pytest.approx(0.4)
 

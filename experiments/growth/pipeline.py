@@ -536,7 +536,7 @@ def run(args, cfg) -> int:
                          ("geo_offset_smooth", "offset_smooth"),
                          ("geo_normal_smooth", "normal_smooth"),
                          ("geo_color_smooth", "color_smooth"),
-                         ("geo_basis_l2", "basis_l2"),
+                         ("geo_basis_energy", "basis_energy"),
                          ("geo_normal_align", "normal_align"),
                          ("geo_skin_mm", "skin_offset_mm"),
                          ("geo_start", "start")):
@@ -547,7 +547,7 @@ def run(args, cfg) -> int:
             geo_spec = replace(geo_spec, **overrides)
         if any(float(getattr(geo_spec, k)) > 0 for k in (
                 "scale_soft", "scale_smooth", "offset_smooth",
-                "normal_smooth", "color_smooth", "basis_l2",
+                "normal_smooth", "color_smooth", "basis_energy",
                 "normal_align")):
             geo_spec = replace(geo_spec, enabled=True)
         if geo_spec.active:
