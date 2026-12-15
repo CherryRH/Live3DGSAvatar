@@ -2,6 +2,15 @@
 #   cp configs/fit_template.yaml /tmp/my_fit.yaml
 #   ./avatar.sh train avatars/<subject>/<name> --stage fit --config /tmp/my_fit.yaml
 # 这是第一个阶段：avatar 目录不存在时会自动创建 profile，并按本文件的 structure 初始化。
+#
+# 结构约定：
+#   structure / init                模型形状与初始化（不是损失）
+#   training                        训练循环、优化、划分、选模、加密
+#   supervision                     渲染结果产生的监督（会反传梯度）
+#   regularization                  参数域正则/约束/后处理
+#     - loss        软正则，进入 autograd
+#     - constraint  硬投影，每步后执行，不产生梯度
+#     - post_step   原地更新，不产生梯度
 recipe: fit
 # 模型形状（结构）：只在第一次 fit 初始化时写入 profile；之后不可变。
 structure:
@@ -17,84 +26,143 @@ structure:
 init:
   init_scaling: 0.0008
   init_opacity: 0.5
-iterations: 20000
-batch_size: 8
-xyz_lr: null
-# 几何冻结 / 尺度上限（实验开关；默认都不冻结、不限制）。
-freeze_xyz: false
-freeze_rotation: false
-scale_cap_mm: 0.0
-scale_cap_normal_mm: 0.0
-# 局部偏移硬边界（毫米；0=不限制）；法向/切向分开。
-offset_cap_normal_mm: 0.0
-offset_cap_tangent_mm: 0.0
-merge_tex: null
-ssim_weight: 0.1
-lpips_weight: 0.0
-lpips_from: 5000
-alpha_weight: 0.2
-repair_schedule: none
 
-# 几何正则：base 的"近表面 + UV 颜色"约束
-geometry:
-  enabled: true
-  neighbors: 4
-  skin_offset_mm: 12.0
-  color_sigma: 0.0
-  color_smooth: 0.0
-  unseen_color: 0.0
-  start: 0
-  offset_smooth: 0.0001
-  offset_smooth_normal: 0.0
-  offset_smooth_tangent: 0.0
-  normal_smooth: 0.0
-  scale_smooth: 0.0
-  basis_offset_smooth: 0.0
-  basis_rotation_smooth: 0.0
-  normal_align: 0.0
-  scale_soft: 0.0
-  scale_soft_mm: 4.0
-  basis_l2: 0.0
-  uv_diffuse: 1.0
-  uv_diffuse_every: 500
-  uv_diffuse_steps: 32
-  uv_diffuse_start: 1000
-  uv_diffuse_residual: true
-  visibility_frames: 96
+training:
+  loop:
+    iterations: 20000
+    batch_size: 8
+    eval_every: 500
+    eval_frames: 240
+    save_every: 5000
+    patience: 2
+    min_delta: 0.05
+    prefetch_workers: 4
+    max_frames: null
+  optimization:
+    # 位置类学习率的场景尺度；xyz/xyz_b 的训练计划由 ParameterPlan 给出。
+    scene_extent: 1.0
+    lr_scale: 1.0
+    blend_start: 0
+    # 各组学习率计划。start=初始 lr；final=衰减终点（null=常数）；
+    # steps=指数衰减步数。scene_extent 只缩放 xyz/xyz_b。
+    lr:
+      xyz: {start: 0.0008, final: 0.000008, steps: 30000}
+      xyz_b: {start: 0.00004, final: 0.0000004, steps: 30000}
+      rotation: {start: 0.005}
+      rotation_b: {start: 0.0025}
+      scaling: {start: 0.025}
+      opacity: {start: 0.25}
+      f_dc: {start: 0.0125}
+      f_dc_b: {start: 0.00625}
+      weight_module: {start: 0.001}
+    # 按高斯参数组冻结；true = 该组不进入优化器。
+    # xyz/rotation 只冻结基态，对应 B 基在 xyz_b/rotation_b 单独列出。
+    freeze:
+      xyz: false
+      xyz_b: false
+      rotation: false
+      rotation_b: false
+      scaling: false
+      opacity: false
+      f_dc: false
+      f_dc_b: false
+      weight_module: false
+  split:
+    mode: all
+    monitor_frames: 64
+    test_ratio: 0.3
+  selection:
+    ssim: 0
+    lpips: 0
+    perceptual_frames: 0
+  # 合并/初始化后的 UV 容量；null = 用模型结构里的值。
+  merge_tex: null
 
-# 通用训练默认（阶段模板是**完整默认**，不再依赖任何全局配置）
-blend_start: 0
-scene_extent: 1.0
-split:
-  mode: all
-  monitor_frames: 64
-test_ratio: 0.3
-mask_weight: 1.0
-# 默认头区域 mask（FLAME 颈部环 ring=5 以上，见 configs/dataset.yaml）；
-# 这里的 kind/dilate 是训练 mask 的唯一来源，--config 可覆盖；训练成功后
-# 写入 profile.masks[stage] 作为评测记录。outside_alpha 也在本 block。
-mask:
-  kind: head
-  dilate: 0
-  outside_alpha: 0.1
-selection:
-  ssim: 0
-  lpips: 0
-  perceptual_frames: 0
-eval_every: 500
-eval_frames: 240
-patience: 2
-min_delta: 0.05
-save_every: 5000
-prefetch_workers: 4
-max_frames: null
-novel_view:
-  every: 4
-  spill_weight: 0.05
-  hole_weight: 0.0
-  spill_margin: 12
-  alpha_min: 0.05
-  alpha_max: 0.6
-  min_px: 16
-  frames: 80
-  yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
+supervision:
+  photometric:
+    # 背景是否参与由 mask_weight 决定；mask 内始终参与。
+    l1: 1.0
+    ssim: 0.1
+    lpips: 0.0
+    lpips_from: 5000
+    mask_weight: 1.0
+  # 训练 mask：kind/dilate 只决定“损失算在哪里”；训练成功后写进 profile
+  # 作为评测记录，不是训练时再读 profile。
+  mask:
+    kind: head
+    dilate: 0
+  alpha:
+    weight: 0.2
+    # mask 外 alpha 压到 0 的权重（0 = 不压；只在 mask 语义启用时生效）。
+    outside: 0.1
+  novel_view:
+    every: 4
+    spill_weight: 0.05
+    hole_weight: 0.0
+    spill_margin: 12
+    alpha_min: 0.05
+    alpha_max: 0.6
+    min_px: 16
+    frames: 80
+    yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
+  # fit 不混修复图；repair 模板的完整 block 见 repair_template.yaml。
+  repair:
+    schedule: none
+
+regularization:
+  # 几何正则的公共 UV 邻接/门控参数；各参数域的项在下面分块。
+  geometry:
+    start: 0
+    neighbors: 4
+    # 只正则离 FLAME 表面近的高斯（毫米）；0 = 不做门限。
+    skin_offset_mm: 12.0
+    # 可见性统计帧数；用于 color 域的未观测集。
+    visibility_frames: 96
+    # 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0 = 不调制）。
+    color_sigma: 0.0
+
+    position:
+      loss:
+        smooth: 0.0001
+        smooth_normal: 0.0
+        smooth_tangent: 0.0
+        # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
+        basis_smooth: 0.0
+      constraint:
+        # 局部切空间偏移硬边界（毫米；0 = 不限制）；每步投影 xyz 与 xyz_b。
+        normal_mm: 0.0
+        tangent_mm: 0.0
+
+    rotation:
+      loss:
+        normal_smooth: 0.0
+        normal_align: 0.0
+        basis_smooth: 0.0
+
+    scale:
+      loss:
+        smooth: 0.0
+        soft: 0.0
+        soft_mm: 4.0
+      constraint:
+        # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
+        tangent_mm: 0.0
+        normal_mm: 0.0
+
+    color:
+      loss:
+        # 预测量取当前参数（有梯度）；公共 color_sigma 只作为固定的自适应权重。
+        smooth: 0.0
+        unseen: 0.0
+      post_step:
+        # 显式 UV 颜色扩散（无梯度）；同时扩散 pose 颜色残差 color_b。
+        uv_diffuse: 1.0
+        every: 500
+        steps: 32
+        start: 1000
+        residual: true
+
+    basis:
+      loss:
+        # xyz_b/rotation_b 的 L2（沿用原 basis_l2 的量纲）。
+        l2: 0.0

@@ -40,7 +40,7 @@
 | 改动 | 验证 |
 |---|---|
 | `core/` 数学、PLY | `python tests/run_tests.py tests/unit/test_deform.py tests/unit/test_ply.py` |
-| 训练/损失/数据源 | `python tests/run_tests.py tests/unit`；再 `./avatar.sh train <dir> --stage fit --config <copy with iterations: 1>` |
+| 训练/损失/数据源 | `python tests/run_tests.py tests/unit`；再 `./avatar.sh train <dir> --stage fit --config <copy with training.loop.iterations: 1>` |
 | 评测口径 | `python scripts/render_test.py --subject user1 --work-name avatar --dry-run`；同步 `docs/EVALUATION.md` |
 | avatar 包 | `./avatar.sh verify avatars/<s>/<n>`；`tests/unit/test_avatar_bundle.py` |
 | experiments | `python -m pytest experiments/tests`（独立 conftest） |

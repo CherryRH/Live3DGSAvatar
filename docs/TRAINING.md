@@ -37,6 +37,9 @@ avatar 里；不接受从别的 avatar 借头层（要复用就 `copy` 整个 av
 - 初始化方式（球/盘、尺度、opacity）是 fit 参数：`fit_template.yaml::init`。
 - 形状（tex/D/K/MLP/SH）显式在 `fit_template.yaml::structure`，首次 fit 写进
   `profile.structure`；repair 继承，不自行初始化。
+- 模板按 `training` / `supervision` / `regularization` 分域；正则里再按参数域
+  组织，并区分 `loss`（有梯度）、`constraint`（硬投影）与 `post_step`（原地更新）。
+  字段与默认值见 [`CONFIG.md`](CONFIG.md)。
 - 完整取值顺序见 [`CONFIG.md`](CONFIG.md)。
 
 ## 4. 训练内部

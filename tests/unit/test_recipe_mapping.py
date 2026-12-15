@@ -3,7 +3,7 @@
 这条测试守的是 P1 的成果：参数只剩一条路径（`configs/*.yaml` → `settings`）。
 以前的实现是手写白名单 + shell 展开，出现过的真实故障是：
 
-- 配方里写了 `repair_schedule: ratio`，但映射表没登记 → 直接跑 `train.py`
+- 配方里写了 `supervision.repair.schedule: ratio`，但映射表没登记 → 直接跑 `train.py`
   时静默用 `none`；
 - 拼错键名（`ssim_weigth`）不会报错，只是静默不生效。
 
@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -26,8 +25,7 @@ import live3dgsavatar  # noqa: E402, F401
 
 from live3dgsavatar.config import load_config  # noqa: E402
 from live3dgsavatar.pipeline import apply_recipe  # noqa: E402
-from live3dgsavatar.pipeline.settings import (_RECIPE_META,  # noqa: E402
-                                              _RECIPE_TO_CFG)
+
 
 RECIPES = [REPO_ROOT / "configs" / "fit_template.yaml",
            REPO_ROOT / "configs" / "repair_template.yaml"] + \
@@ -39,15 +37,10 @@ def _recipe(path: Path) -> dict:
 
 
 def test_every_recipe_key_has_a_mapping() -> None:
-    known = set(_RECIPE_TO_CFG) | set(_RECIPE_META)
-    problems: list[str] = []
+    """每个配方都必须能完整走通登记表（未知键会直接 SystemExit）。"""
     for path in RECIPES:
-        unknown = sorted(set(_recipe(path)) - known)
-        if unknown:
-            problems.append(f"{path.name}: {unknown}")
-    assert not problems, (
-        "配方里有未登记的键（新参数要在 _RECIPE_TO_CFG 里加一行）：\n  "
-        + "\n  ".join(problems))
+        cfg = load_config()
+        apply_recipe(cfg, _recipe(path))
 
 
 def test_apply_recipe_rejects_unknown_key() -> None:
@@ -58,25 +51,67 @@ def test_apply_recipe_rejects_unknown_key() -> None:
 
 def test_apply_recipe_lands_values_on_documented_paths() -> None:
     cfg = load_config()
-    apply_recipe(cfg, {"recipe": "probe", "iterations": 1234,
-                       "ssim_weight": 0.33, "spill_weight": 0.07,
-                       "family": "avatar", "repair_schedule": "linear",
-                       "xyz_lr": 2e-4, "merge_tex": 384})
+    apply_recipe(cfg, {
+        "recipe": "probe",
+        "training": {
+            "loop": {"iterations": 1234},
+            "optimization": {
+                "lr": {"xyz": {
+                    "start": 2e-4, "final": 2e-5, "steps": 30000}},
+                "freeze": {"xyz": True},
+            },
+            "split": {"test_ratio": 0.2},
+            "merge_tex": 384,
+        },
+        "supervision": {
+            "photometric": {"l1": 0.5, "ssim": 0.33},
+            "mask": {"kind": "full"},
+            "alpha": {"weight": 0.1, "outside": 0.2},
+            "novel_view": {"spill_weight": 0.07},
+            "repair": {"schedule": "linear"},
+        },
+        "regularization": {
+            "geometry": {
+                "position": {
+                    "loss": {"smooth": 0.002},
+                    "constraint": {"normal_mm": 3.0},
+                },
+                "scale": {"loss": {"soft": 0.4}},
+                "color": {"post_step": {"uv_diffuse": 0.5}},
+            },
+        },
+    })
     assert cfg.get("train.pipeline.iterations") == 1234
+    assert cfg.get("train.pipeline.l1") == pytest.approx(0.5)
     assert cfg.get("train.pipeline.ssim_weight") == pytest.approx(0.33)
     assert cfg.get("train.pipeline.novel_view.spill_weight") == pytest.approx(0.07)
     assert cfg.get("train.pipeline.repair.schedule") == "linear"
-    assert cfg.get("train.pipeline.xyz_lr") == pytest.approx(2e-4)
+    assert cfg.get("train.pipeline.lr.xyz.start") == pytest.approx(2e-4)
+    assert cfg.get("train.pipeline.lr.xyz.final") == pytest.approx(2e-5)
     assert cfg.get("train.pipeline.merge_tex") == 384
-
-
+    assert cfg.get("train.pipeline.freeze.xyz") is True
+    assert cfg.get("train.pipeline.test_ratio") == pytest.approx(0.2)
+    assert cfg.get("train.pipeline.mask.kind") == "full"
+    assert cfg.get("train.pipeline.mask.outside_alpha") == pytest.approx(0.2)
+    assert cfg.get("train.pipeline.geometry.offset_smooth") == pytest.approx(0.002)
+    assert cfg.get("train.pipeline.geometry.uv_diffuse") == pytest.approx(0.5)
+    assert cfg.get("train.pipeline.offset_cap_normal_mm") == pytest.approx(3.0)
+    assert cfg.get("train.pipeline.geometry.scale_soft") == pytest.approx(0.4)
 
 
 def test_nested_block_rejects_unknown_keys() -> None:
     """嵌套块拼错键必须报错（评审 2.2）。"""
     cfg = load_config()
     with pytest.raises(SystemExit, match="未登记的键"):
-        apply_recipe(cfg, {"mask": {"kind": "full", "kindd": "typo"}})
+        apply_recipe(cfg, {"supervision": {
+            "mask": {"kind": "full", "kindd": "typo"}}})
+
+
+def test_unknown_parameter_domain_is_rejected() -> None:
+    cfg = load_config()
+    with pytest.raises(SystemExit, match="未登记的"):
+        apply_recipe(cfg, {"regularization": {
+            "geometry": {"position": {"loss": {"smoth": 1.0}}}}})
 
 
 def test_missing_required_key_stops_early() -> None:

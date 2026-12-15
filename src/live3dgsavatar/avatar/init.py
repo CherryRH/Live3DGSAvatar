@@ -92,7 +92,8 @@ def create_bundle(avatars_root, *, dataset: str, name: str,
     """为第一次 fit 自动建 avatar 包、profile 和内部起点模型。
 
     - 结构来自 fit 模板（或实例的 `structure` 覆盖）；
-    - 训练 mask 来自 fit/repair 模板（fit 实例的 `mask` 可覆盖 fit 的 kind/dilate）；
+    - 训练 mask 来自 fit/repair 模板的 `supervision.mask`（实例可覆盖
+      fit 的 kind/dilate）；
     - 不再生成独立的 `init` profile 阶段；profile.stages 从空开始，随后由 fit 登记。
     """
     import json
@@ -106,6 +107,11 @@ def create_bundle(avatars_root, *, dataset: str, name: str,
     from .profile import SCHEMA, Profile
 
     cfg = cfg or load_config()
+    if instance:
+        # 直接调用 API 时也走同一张登记表：旧平铺实例必须立即报错，
+        # 不能被这里的 mask/init 手工读取静默忽略。
+        from ..pipeline.settings import apply_recipe
+        apply_recipe(cfg, dict(instance))
     dataset_dir = resolve_dataset_dir(cfg, dataset)
     subject = subject or dataset
     bundle = Bundle.create(Path(avatars_root), subject=subject, name=name)
@@ -115,10 +121,12 @@ def create_bundle(avatars_root, *, dataset: str, name: str,
     template = load_stage("fit")
     repair_template = load_stage("repair")
     structure = fit_structure(instance)
-    fit_mask = dict(template.get("mask") or {})
-    if instance and instance.get("mask"):
-        fit_mask.update(dict(instance["mask"] or {}))
-    repair_mask = dict(repair_template.get("mask") or {})
+    fit_mask = dict((template.get("supervision") or {}).get("mask") or {})
+    if instance:
+        override = dict(((instance.get("supervision") or {}).get("mask")) or {})
+        fit_mask.update(override)
+    repair_mask = dict(
+        (repair_template.get("supervision") or {}).get("mask") or {})
     masks = {
         "fit": MaskSpec.from_dict(fit_mask).to_dict(),
         "repair": MaskSpec.from_dict(repair_mask).to_dict(),

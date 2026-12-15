@@ -64,6 +64,68 @@ def _two_cluster_avatar():
     return avatar, uvs, uv_faces
 
 
+def _color_avatar():
+    """3 个高斯 + 可反传的颜色/最小世界空间帧，用来测颜色项梯度。"""
+    color = torch.zeros(3, 1, 3)
+    color[0, 0] = rgb2sh0(torch.tensor([1.0, 0.0, 0.0]))
+    color[1, 0] = rgb2sh0(torch.tensor([0.0, 0.0, 1.0]))
+    color[2, 0] = rgb2sh0(torch.tensor([0.0, 1.0, 0.0]))
+
+    def deform(mesh, weight):
+        return SimpleNamespace(
+            space="world",
+            xyz=torch.zeros(1, 3, 3),
+            rotation=torch.tensor([1.0, 0.0, 0.0, 0.0]).repeat(1, 3, 1),
+            scaling=torch.full((1, 3, 3), 0.001))
+
+    avatar = SimpleNamespace(
+        num_gaussians=3,
+        color=nn.Parameter(color),
+        binding_face_id=torch.arange(3, dtype=torch.long),
+        binding_face_bary=torch.tensor([[1.0, 0.0, 0.0]] * 3),
+        deform=deform)
+    points = torch.tensor([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+    uvs = points.repeat_interleave(3, dim=0)
+    uv_faces = torch.arange(9, dtype=torch.long).reshape(3, 3)
+    verts = torch.tensor([
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+        [[4.0, 0.0, 0.0], [5.0, 0.0, 0.0], [4.0, 1.0, 0.0]],
+    ]).reshape(1, 9, 3)
+    mesh = SimpleNamespace(
+        verts=verts, faces=torch.tensor([[0, 1, 2], [3, 4, 5], [6, 7, 8]]))
+    return avatar, uvs, uv_faces, mesh
+
+
+def test_color_smooth_participates_in_gradient():
+    """颜色平滑不能 detach 预测侧；这里守“真的反传到 color”。"""
+    avatar, uvs, uv_faces, mesh = _color_avatar()
+    spec = GeometrySpec(enabled=True, neighbors=2, color_smooth=1.0)
+    reg = GeometryRegularizer(spec, avatar, uvs, uv_faces)
+    total, parts = reg(avatar, mesh, None, 0)
+    assert total.requires_grad
+    assert parts["color_smooth"] > 0
+    total.backward()
+    assert avatar.color.grad is not None
+    assert float(avatar.color.grad.abs().sum()) > 0
+
+
+def test_unseen_color_participates_in_gradient():
+    """未观测颜色拉向已知均值；梯度落到未观测侧，已观测均值作固定参照。"""
+    avatar, uvs, uv_faces, mesh = _color_avatar()
+    seen = torch.tensor([True, False, True])
+    spec = GeometrySpec(enabled=True, neighbors=2, unseen_color=1.0)
+    reg = GeometryRegularizer(spec, avatar, uvs, uv_faces, seen=seen)
+    total, parts = reg(avatar, mesh, None, 0)
+    assert total.requires_grad
+    assert parts["unseen_color"] > 0
+    total.backward()
+    grad = avatar.color.grad
+    assert grad is not None
+    assert float(grad[~seen].abs().sum()) > 0
+    assert float(grad[seen].abs().sum()) == 0
+
+
 def test_uv_diffusion_respects_schedule_and_disconnected_components():
     spec = GeometrySpec(enabled=True, neighbors=1, uv_diffuse=1.0,
                         uv_diffuse_start=1000, uv_diffuse_steps=1,

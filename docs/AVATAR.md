@@ -57,7 +57,7 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 # 可显式 --dataset <名>（缺省 = avatar 路径里的 subject）；或省略 --stage，
 # 使用 configs/system.yaml 的 avatar.default_stage（当前 fit）。
 # rgb 变体 = 实例覆盖（不是新模板）
-./avatar.sh train avatars/user1/avatar-rgb --stage fit --config configs/instances/rgb.yaml
+./avatar.sh train avatars/user1/avatar-rgb --stage fit --config configs/instances/fit_rgb.yaml
 
 # repair：在 fit 之上补大角度（依赖同 avatar 的 fit；修复图自动生成到 data/repairs/）
 ./avatar.sh train avatars/user1/avatar --stage repair
@@ -71,9 +71,9 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 # 改参数 = 重新训练（没有"步数续训"：步数由早停决定）
 # 方式 1：分叉（保留旧版本）——拷贝后从该阶段重置，再训练
 ./avatar.sh copy avatars/user1/avatar --reset-from fit     # → avatars/user1/avatar-2
-./avatar.sh train avatars/user1/avatar-2 --stage fit --config configs/instances/rgb.yaml
+./avatar.sh train avatars/user1/avatar-2 --stage fit --config configs/instances/fit_rgb.yaml
 # 方式 2：原地重训（不要旧版本）——删掉该阶段模型/评测/过程后重训
-./avatar.sh train avatars/user1/avatar --stage fit --config configs/instances/rgb.yaml --force
+./avatar.sh train avatars/user1/avatar --stage fit --config configs/instances/fit_rgb.yaml --force
 # 方式 3：从头训一个新 avatar（换数据集/结构/全新实验）
 ./avatar.sh train avatars/user2/avatar --stage fit --config ...
 

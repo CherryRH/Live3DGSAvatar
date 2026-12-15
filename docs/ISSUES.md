@@ -39,6 +39,23 @@
   `profile.masks[stage]` 作为评测记录。详见 [`docs/AVATAR.md`](AVATAR.md)、
   [`docs/CONFIG.md`](CONFIG.md)。
 
+## I-2026-12-15-parameter-domain-config  **已解决**
+
+- **现象**：fit/repair 模板把损失、冻结、硬边界和几何正则平铺在同一层；
+  `geometry` 又同时混着位置/旋转/尺度/颜色/基、硬投影与无梯度扩散，且
+  `color_smooth`/`unseen_color` 的预测侧 `detach`，实际没有梯度。
+- **判断**：参数应按“训练控制 / 监督 / 参数正则”分域；正则内部按参数域组织，
+  并显式区分 `loss`、`constraint`、`post_step`，才能一眼看出谁产生梯度。
+- **结论**：模板改为 `training` / `supervision` / `regularization` 三个顶层域；
+  `regularization.geometry` 按 position/rotation/scale/color/basis 分块，
+  `loss` 进入 autograd，`ScaleCap`/`OffsetBound` 归 `constraint`，
+  `uv_diffuse` 归 `color.post_step` 并标注无梯度；几何实现按域拆成
+  `_color_parts` / `_position_parts` / `_rotation_parts` / `_scale_parts` /
+  `_basis_parts`。`color_smooth`/`unseen_color` 预测侧恢复梯度（unseen 的已观测
+  均值作为固定参照）；`l1`、逐组 lr 计划和逐组 freeze 进入配置。内部 cfg 路径仍映射到
+  `train.pipeline.*`，评测/修复图/UI 的现有消费者不变。详见
+  [`docs/CONFIG.md`](CONFIG.md)、[`docs/TRAINING.md`](TRAINING.md)。
+
 ## I-2026-12-15-color-lighting  **待定**
 
 - **现象**：固定单相机、冻结 xyz 时，`color_b` + `weight_module` 的跨 pose 颜色幅度

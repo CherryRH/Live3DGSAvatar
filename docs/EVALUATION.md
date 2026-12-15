@@ -76,7 +76,7 @@
 ## 4. 训练内监控与选模
 
 - 训练用全部帧；训练期验证走 `split="monitor"`：从全量里等间隔抽
-  `train.pipeline.split.monitor_frames` 帧（默认 64）。**这些帧同样参与训练**，
+  `training.split.monitor_frames` 帧（默认 64）。**这些帧同样参与训练**，
   只用于选 checkpoint 与早停，不能当作泛化指标；
 - `model_best` 按组合分 `PSNR + ssim·SSIM + lpips·(1−LPIPS)` 选，
   绝对值偏乐观；跨版本比较必须用同一选择规则、同一步数/LPIPS 启用点；

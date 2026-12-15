@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..data.masks import MaskSpec
+from ..training.plans import ALL_GROUPS, GroupPlan, ParameterPlan
 
 __all__ = ["TrainSettings", "build_settings",
            "resolve_structure_config", "snapshot_structure_config",
@@ -162,6 +163,7 @@ class TrainSettings:
 
     # ---- 损失权重 ----
     mask_weight: float
+    l1_weight: float
     ssim_weight: float
     lpips_weight: float
     lpips_from: int
@@ -171,11 +173,11 @@ class TrainSettings:
     repair_per_batch: int | None
     repair_alpha_weight: float
 
-    # ---- 几何冻结 / 尺度上限 ----
-    #: 冻结高斯位置参数（`xyz` / `xyz_b`）。
-    freeze_xyz: bool
-    #: 冻结高斯旋转参数（`rotation` / `rotation_b`）。
-    freeze_rotation: bool
+    # ---- 参数冻结 / 尺度上限 ----
+    #: 不进入优化器的参数组；按 `ParameterPlan` 的组名，顺序固定。
+    frozen_groups: tuple[str, ...]
+    #: 已按 scene_extent / xyz_lr(CLI) / lr_scale / freeze 解析完成的参数计划。
+    parameter_plan: ParameterPlan
     #: 尺度硬上限（切向 / 法向，毫米）；0 = 不限制。
     scale_cap_mm: float
     scale_cap_normal_mm: float
@@ -260,92 +262,152 @@ def _pick(args, name: str, cfg, key: str, default, cast):
 
 
 
-#: 配方 YAML 的顶层键 → 训练配置点路径。`configs/train_<recipe>.yaml`
-#: 是参数唯一来源；配方里的 `geometry` 整块直接覆盖 `train.pipeline.geometry`。
+#: 新配方（training / supervision / regularization）的叶子 → 内部 cfg 路径。
+#: 内部路径保留旧名，避免把参数重组扩散到所有消费者（评测/修复图/UI 仍读
+#: `train.pipeline.*`）。**对外可写的键只有这里和 `_RECIPE_BLOCKS` 登记的键**。
 _RECIPE_TO_CFG = {
-    "batch_size": "train.pipeline.batch_size",
-    "eval_every": "train.pipeline.eval_every",
-    "densify": "train.pipeline.densify.enabled",
-    "densify_every": "train.pipeline.densify.every",
-    "densify_count": "train.pipeline.densify.budget",
-    "densify_shares": "train.pipeline.densify.shares",
-    "ssim_weight": "train.pipeline.ssim_weight",
-    "lpips_weight": "train.pipeline.lpips_weight",
-    "lpips_from": "train.pipeline.lpips_from",
-    "alpha_weight": "train.pipeline.alpha_weight",
-    "spill_weight": "train.pipeline.novel_view.spill_weight",
-    # avatar 的修复图混采：以前只在 `.sh` 里展开成 CLI，直接跑
-    # 直接构造 job 时会静默用默认值（schedule=none）。
-    "repair_schedule": "train.pipeline.repair.schedule",
-    "repair_final_weight": "train.pipeline.repair.final_weight",
-    "repair_per_batch": "train.pipeline.repair.per_batch",
-    "repair_alpha_weight": "train.pipeline.repair.alpha_weight",
-    "repair": "train.pipeline.repair",
-    # 步数与学习率（以前只有 `.sh` 展开才生效）
-    "iterations": "train.pipeline.iterations",
-    "lr_scale": "train.pipeline.lr_scale",
-    # 结构/资产参数：训练不直接消费，但 shell 的 init/merge 步骤要用，
-    # 所以也必须进 cfg（`show_config --get` 读同一份），不能在 shell 里写死。
-    "merge_tex": "train.pipeline.merge_tex",
-    "xyz_lr": "train.pipeline.xyz_lr",
-    "tex_size": "train.pipeline.tex_size",
-    "model_config": "train.pipeline.model_config",
-    # 整块配置：几何正则 / mask / 划分 / 选模 / 新视角 / 初始化
-    "geometry": "train.pipeline.geometry",
-    "mask": "train.pipeline.mask",
-    "split": "train.pipeline.split",
-    "selection": "train.pipeline.selection",
-    "novel_view": "train.pipeline.novel_view",
-    "init": "train.pipeline.init",
-    # 通用训练键：阶段模板（configs/*_template.yaml）要能完整表达默认值，
-    # 不能依赖 configs/train.yaml 兜底（那是 unified/growth 的遗留全局）。
-    "blend_start": "train.pipeline.blend_start",
-    "scene_extent": "train.pipeline.scene_extent",
-    "test_ratio": "train.pipeline.test_ratio",
-    "mask_weight": "train.pipeline.mask_weight",
-    "freeze_xyz": "train.pipeline.freeze_xyz",
-    "freeze_rotation": "train.pipeline.freeze_rotation",
-    "scale_cap_mm": "train.pipeline.scale_cap_mm",
-    "scale_cap_normal_mm": "train.pipeline.scale_cap_normal_mm",
-    "offset_cap_normal_mm": "train.pipeline.offset_cap_normal_mm",
-    "offset_cap_tangent_mm": "train.pipeline.offset_cap_tangent_mm",
-    "eval_frames": "train.pipeline.eval_frames",
-    "patience": "train.pipeline.patience",
-    "min_delta": "train.pipeline.min_delta",
-    "save_every": "train.pipeline.save_every",
-    "prefetch_workers": "train.pipeline.prefetch_workers",
-    "max_frames": "train.pipeline.max_frames",
-    "train_split": "train.pipeline.train_split",
+    # ---- training ----
+    "training.loop.iterations": "train.pipeline.iterations",
+    "training.loop.batch_size": "train.pipeline.batch_size",
+    "training.loop.eval_every": "train.pipeline.eval_every",
+    "training.loop.eval_frames": "train.pipeline.eval_frames",
+    "training.loop.save_every": "train.pipeline.save_every",
+    "training.loop.patience": "train.pipeline.patience",
+    "training.loop.min_delta": "train.pipeline.min_delta",
+    "training.loop.prefetch_workers": "train.pipeline.prefetch_workers",
+    "training.loop.max_frames": "train.pipeline.max_frames",
+    "training.optimization.scene_extent": "train.pipeline.scene_extent",
+    "training.optimization.lr_scale": "train.pipeline.lr_scale",
+    "training.optimization.blend_start": "train.pipeline.blend_start",
+    "training.optimization.lr.xyz.start": "train.pipeline.lr.xyz.start",
+    "training.optimization.lr.xyz.final": "train.pipeline.lr.xyz.final",
+    "training.optimization.lr.xyz.steps": "train.pipeline.lr.xyz.steps",
+    "training.optimization.lr.xyz_b.start": "train.pipeline.lr.xyz_b.start",
+    "training.optimization.lr.xyz_b.final": "train.pipeline.lr.xyz_b.final",
+    "training.optimization.lr.xyz_b.steps": "train.pipeline.lr.xyz_b.steps",
+    "training.optimization.lr.rotation.start": "train.pipeline.lr.rotation.start",
+    "training.optimization.lr.rotation_b.start": "train.pipeline.lr.rotation_b.start",
+    "training.optimization.lr.scaling.start": "train.pipeline.lr.scaling.start",
+    "training.optimization.lr.opacity.start": "train.pipeline.lr.opacity.start",
+    "training.optimization.lr.f_dc.start": "train.pipeline.lr.f_dc.start",
+    "training.optimization.lr.f_dc_b.start": "train.pipeline.lr.f_dc_b.start",
+    "training.optimization.lr.weight_module.start": "train.pipeline.lr.weight_module.start",
+    "training.split.mode": "train.pipeline.split.mode",
+    "training.split.monitor_frames": "train.pipeline.split.monitor_frames",
+    "training.split.test_ratio": "train.pipeline.test_ratio",
+    "training.merge_tex": "train.pipeline.merge_tex",
+    # ---- supervision ----
+    "supervision.photometric.l1": "train.pipeline.l1",
+    "supervision.photometric.ssim": "train.pipeline.ssim_weight",
+    "supervision.photometric.lpips": "train.pipeline.lpips_weight",
+    "supervision.photometric.lpips_from": "train.pipeline.lpips_from",
+    "supervision.photometric.mask_weight": "train.pipeline.mask_weight",
+    "supervision.alpha.weight": "train.pipeline.alpha_weight",
+    # mask 外的 alpha 权重仍存在旧 mask 块里（MaskSpec 也读它）。
+    "supervision.alpha.outside": "train.pipeline.mask.outside_alpha",
+    # ---- regularization（公共几何图 + 各参数域）----
+    "regularization.geometry.start": "train.pipeline.geometry.start",
+    "regularization.geometry.neighbors": "train.pipeline.geometry.neighbors",
+    "regularization.geometry.skin_offset_mm": "train.pipeline.geometry.skin_offset_mm",
+    "regularization.geometry.visibility_frames": "train.pipeline.geometry.visibility_frames",
+    "regularization.geometry.color_sigma": "train.pipeline.geometry.color_sigma",
+    "regularization.geometry.position.loss.smooth": "train.pipeline.geometry.offset_smooth",
+    "regularization.geometry.position.loss.smooth_normal": "train.pipeline.geometry.offset_smooth_normal",
+    "regularization.geometry.position.loss.smooth_tangent": "train.pipeline.geometry.offset_smooth_tangent",
+    "regularization.geometry.position.loss.basis_smooth": "train.pipeline.geometry.basis_offset_smooth",
+    "regularization.geometry.position.constraint.normal_mm": "train.pipeline.offset_cap_normal_mm",
+    "regularization.geometry.position.constraint.tangent_mm": "train.pipeline.offset_cap_tangent_mm",
+    "regularization.geometry.rotation.loss.normal_smooth": "train.pipeline.geometry.normal_smooth",
+    "regularization.geometry.rotation.loss.normal_align": "train.pipeline.geometry.normal_align",
+    "regularization.geometry.rotation.loss.basis_smooth": "train.pipeline.geometry.basis_rotation_smooth",
+    "regularization.geometry.scale.loss.smooth": "train.pipeline.geometry.scale_smooth",
+    "regularization.geometry.scale.loss.soft": "train.pipeline.geometry.scale_soft",
+    "regularization.geometry.scale.loss.soft_mm": "train.pipeline.geometry.scale_soft_mm",
+    "regularization.geometry.scale.constraint.tangent_mm": "train.pipeline.scale_cap_mm",
+    "regularization.geometry.scale.constraint.normal_mm": "train.pipeline.scale_cap_normal_mm",
+    "regularization.geometry.color.loss.smooth": "train.pipeline.geometry.color_smooth",
+    "regularization.geometry.color.loss.unseen": "train.pipeline.geometry.unseen_color",
+    "regularization.geometry.color.post_step.uv_diffuse": "train.pipeline.geometry.uv_diffuse",
+    "regularization.geometry.color.post_step.every": "train.pipeline.geometry.uv_diffuse_every",
+    "regularization.geometry.color.post_step.steps": "train.pipeline.geometry.uv_diffuse_steps",
+    "regularization.geometry.color.post_step.start": "train.pipeline.geometry.uv_diffuse_start",
+    "regularization.geometry.color.post_step.residual": "train.pipeline.geometry.uv_diffuse_residual",
+    "regularization.geometry.basis.loss.l2": "train.pipeline.geometry.basis_l2",
 }
 
-#: 配方里不落到 cfg 的字段（说明性字段）。
-#: 配方里允许出现、但不落 cfg 的元字段（`family` 已从内核移除，
-#: 继续接受旧配方/experiments 里的这个键）。
-#: `build_settings` 必须有来源的键（阶段模板负责，代码不再给第二套默认值）。
-_REQUIRED = (
-    "iterations", "batch_size", "blend_start", "scene_extent", "test_ratio",
-    "mask_weight", "mask", "split", "selection", "eval_every", "eval_frames",
-    "patience", "min_delta", "save_every", "prefetch_workers", "max_frames",
-    "ssim_weight", "lpips_weight", "lpips_from", "alpha_weight",
-    "novel_view", "geometry", "repair_schedule", "xyz_lr", "merge_tex",
-    "freeze_xyz", "freeze_rotation", "scale_cap_mm", "scale_cap_normal_mm",
-    "offset_cap_normal_mm", "offset_cap_tangent_mm",
-)
-_CFG_PATH = {key: path for key, path in _RECIPE_TO_CFG.items() if key in _REQUIRED}
+#: 整块配置：支持实例只覆盖块内自己的键（合并而非替换）。
+_RECIPE_BLOCKS = {
+    "init": ("train.pipeline.init", {
+        "init_scaling", "init_opacity", "init_scale_tangent",
+        "init_scale_normal"}),
+    "training.optimization.freeze": ("train.pipeline.freeze", {
+        "xyz", "xyz_b", "rotation", "rotation_b", "scaling", "opacity",
+        "f_dc", "f_dc_b", "weight_module"}),
+    "training.selection": ("train.pipeline.selection", {
+        "ssim", "lpips", "perceptual_frames"}),
+    "training.densify": ("train.pipeline.densify", {
+        "enabled", "every", "count", "budget", "shares", "max_gaussians",
+        "prune_opacity", "split_jitter", "split_mode", "split_scale",
+        "split_pattern", "split_hole_weight", "max_offset"}),
+    "supervision.mask": ("train.pipeline.mask", {"kind", "dilate"}),
+    "supervision.novel_view": ("train.pipeline.novel_view", {
+        "every", "spill_weight", "hole_weight", "spill_margin", "alpha_min",
+        "alpha_max", "min_px", "frames", "yaws"}),
+    "supervision.repair": ("train.pipeline.repair", {
+        "schedule", "per_batch", "alpha_weight", "final_weight", "version",
+        "base_expression_weight", "auto_quantile", "auto_extrapolate",
+        "yaw_only", "step", "min_yaw", "view_bg", "refs_auto", "max_hole_px",
+        "max_invented_px", "invented_dilate", "max_consecutive_failures",
+        "min_coverage", "mask", "key_threshold", "inpaint", "max_head_black",
+        "syncfix_batch", "ref_size", "sharpen", "max_hole_ratio",
+        "max_invented_ratio", "edge_key_tol", "retry", "seed"}),
+}
+
+#: 配方里不落到 cfg 的说明性字段（`structure` 第一次 fit 单独读取）。
+_RECIPE_META = ("recipe", "family", "name", "note", "structure")
+
 _MISSING = object()
-#: 这些键允许在 cfg 里缺省（模板里写 null = 用代码默认）。
-_NULLABLE = {"xyz_lr", "merge_tex", "max_frames"}
+#: 这些内部键允许缺省：模板里写 null，或代码本来就有唯一默认。
+_NULLABLE_CFG_PATHS = {
+    "train.pipeline.merge_tex", "train.pipeline.max_frames",
+}
 
 
-def _check_required(args, cfg) -> None:
+def _check_required(cfg) -> None:
+    """阶段模板必须自带这些参数；缺了直接报错，不拿代码默认顶上。"""
     missing = []
-    for name, path in _CFG_PATH.items():
-        if name in _NULLABLE:
-            continue
-        if getattr(args, name, None) is not None:
+    for path in (
+            "train.pipeline.iterations", "train.pipeline.batch_size",
+            "train.pipeline.blend_start", "train.pipeline.scene_extent",
+            "train.pipeline.test_ratio", "train.pipeline.mask_weight",
+            "train.pipeline.l1", "train.pipeline.ssim_weight",
+            "train.pipeline.lpips_weight", "train.pipeline.lpips_from",
+            "train.pipeline.alpha_weight", "train.pipeline.mask",
+            "train.pipeline.split", "train.pipeline.selection",
+            "train.pipeline.eval_every", "train.pipeline.eval_frames",
+            "train.pipeline.patience", "train.pipeline.min_delta",
+            "train.pipeline.save_every", "train.pipeline.prefetch_workers",
+            "train.pipeline.max_frames", "train.pipeline.novel_view",
+            "train.pipeline.geometry", "train.pipeline.repair",
+            "train.pipeline.merge_tex",
+            "train.pipeline.freeze", "train.pipeline.scale_cap_mm",
+            "train.pipeline.scale_cap_normal_mm",
+            "train.pipeline.offset_cap_normal_mm",
+            "train.pipeline.offset_cap_tangent_mm",
+            "train.pipeline.lr.xyz.start", "train.pipeline.lr.xyz.final",
+            "train.pipeline.lr.xyz.steps", "train.pipeline.lr.xyz_b.start",
+            "train.pipeline.lr.xyz_b.final", "train.pipeline.lr.xyz_b.steps",
+            "train.pipeline.lr.rotation.start",
+            "train.pipeline.lr.rotation_b.start",
+            "train.pipeline.lr.scaling.start",
+            "train.pipeline.lr.opacity.start",
+            "train.pipeline.lr.f_dc.start",
+            "train.pipeline.lr.f_dc_b.start",
+            "train.pipeline.lr.weight_module.start"):
+        if path in _NULLABLE_CFG_PATHS:
             continue
         if cfg.get(path, _MISSING) is _MISSING:
-            missing.append(f"{name}（{path}）")
+            missing.append(path)
     if missing:
         raise SystemExit(
             "[error] 训练参数缺失：\n        " + "\n        ".join(missing) +
@@ -353,79 +415,57 @@ def _check_required(args, cfg) -> None:
             "不要依赖 config/ 兜底")
 
 
-#: 嵌套配置块允许的键（拼错直接报错，而不是静默忽略）。
-_BLOCK_KEYS = {
-    "train.pipeline.mask": {"kind", "dilate", "outside_alpha"},
-    "train.pipeline.split": {"mode", "monitor_frames"},
-    "train.pipeline.selection": {"ssim", "lpips", "perceptual_frames"},
-    "train.pipeline.novel_view": {
-        "every", "spill_weight", "hole_weight", "spill_margin", "alpha_min",
-        "alpha_max", "min_px", "frames", "yaws"},
-    "train.pipeline.densify": {
-        "enabled", "every", "count", "budget", "shares", "max_gaussians",
-        "prune_opacity", "split_jitter", "split_mode", "split_scale",
-        "split_pattern", "split_hole_weight", "max_offset"},
-    "train.pipeline.repair": {
-        "schedule", "per_batch", "alpha_weight", "final_weight", "version",
-        "base_expression_weight", "auto_quantile", "auto_extrapolate",
-        "yaw_only", "step", "min_yaw", "view_bg", "refs_auto", "max_hole_px",
-        "max_invented_px", "invented_dilate", "max_consecutive_failures",
-        "min_coverage", "mask", "key_threshold", "inpaint", "max_head_black",
-        "syncfix_batch", "ref_size", "sharpen", "max_hole_ratio",
-        "max_invented_ratio", "edge_key_tol", "retry", "seed"},
-    "train.pipeline.geometry": {
-        "enabled", "neighbors", "skin_offset_mm", "color_sigma", "color_smooth",
-        "unseen_color", "uv_diffuse", "uv_diffuse_every", "uv_diffuse_steps",
-        "uv_diffuse_start", "uv_diffuse_residual", "visibility_frames",
-        "offset_smooth", "offset_smooth_normal", "offset_smooth_tangent",
-        "normal_smooth", "scale_smooth",
-        "basis_offset_smooth", "basis_rotation_smooth", "normal_align",
-        "scale_soft", "scale_soft_mm", "basis_l2", "start"},
-}
-
-_RECIPE_META = ("recipe", "family", "name", "note", "structure")
-
-
 def apply_recipe(cfg, recipe: dict) -> None:
     """把配方 YAML 合并进 cfg；CLI 仍可覆盖具体项。
 
-    配方是**参数唯一来源**：这里必须覆盖 `configs/train_*.yaml` 里出现的每个键，
-    否则加参数时只改 YAML 会静默失灵。未知键直接报错（拼错的键名不会再被忽略），
-    `tests/unit/test_recipe_mapping.py` 会枚举所有配方文件兜住这条。
+    配方是**参数唯一来源**：新配方按 `training` / `supervision` /
+    `regularization` 三个域写；这里只负责把它们投到内部 cfg 路径。未知键、
+    未知块、块内未知键都直接报错（拼错的键名不会再被忽略）。
     """
-    unknown = sorted(set(recipe) - set(_RECIPE_TO_CFG) - set(_RECIPE_META))
-    if unknown:
-        raise SystemExit(
-            f"[error] 配方里有未登记的键：{unknown}\n"
-            "        新参数需要在 pipeline/settings.py 的 _RECIPE_TO_CFG 里加一行"
-            "（或用 _RECIPE_META 声明为不落 cfg 的字段）")
-    for key, path in _RECIPE_TO_CFG.items():
-        if key not in recipe or recipe[key] is None:
-            continue
-        # `densify` 有两种形态：bool（开关）与 dict（avatar 的子配置）。
-        # dict 整块落到 `train.pipeline.densify`，由 settings 解析；
-        # 以前这里直接跳过，于是 YAML 里的 every/count 只有走 `.sh` 才生效。
-        if key == "densify" and isinstance(recipe[key], dict):
-            cfg.set("train.pipeline.densify", dict(recipe[key]))
-            continue
-        # `repair` 是修复图**生成**参数（视角/抠图/阈值），与上面的混采参数
-        # 同属 `train.pipeline.repair`；这样 `make_repairs` 也走 load_config，
-        # 能吃到 `configs/local.yaml` 的覆盖。
-        if isinstance(recipe[key], dict):
-            allowed = _BLOCK_KEYS.get(path)
-            if allowed is not None:
-                unknown = sorted(set(recipe[key]) - allowed)
+    def walk(node: dict, prefix: str) -> None:
+        for key, value in node.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if value is None:
+                # null = “有意的空值”；cfg 里保留键，消费方用 None 表示未设置。
+                if path in _RECIPE_TO_CFG:
+                    cfg.set(_RECIPE_TO_CFG[path], None)
+                continue
+            if path in _RECIPE_BLOCKS:
+                target, allowed = _RECIPE_BLOCKS[path]
+                if not isinstance(value, dict):
+                    raise SystemExit(
+                        f"[error] {path} 必须是 mapping，实际 {type(value).__name__}")
+                unknown = sorted(set(value) - allowed)
                 if unknown:
                     raise SystemExit(
                         f"[error] {path} 里有未登记的键：{unknown}\n"
                         f"        允许：{sorted(allowed)}")
-            # 整块配置**合并**而不是替换：阶段模板 + 实例覆盖（如
-            # `mask: {kind: full}`）只改自己写到的键，其余保持模板值。
-            merged = dict(cfg.get(path, {}) or {})
-            merged.update(recipe[key])
-            cfg.set(path, merged)
+                # 块合并：实例只改自己写到的键，其余保留阶段模板值。
+                merged = dict(cfg.get(target, {}) or {})
+                merged.update(value)
+                cfg.set(target, merged)
+                continue
+            if isinstance(value, dict):
+                if path not in _RECIPE_TO_CFG and not any(
+                        p.startswith(path + ".") for p in
+                        set(_RECIPE_TO_CFG) | set(_RECIPE_BLOCKS)):
+                    raise SystemExit(
+                        f"[error] 配方里有未登记的块：{path}\n"
+                        "        允许的块见 pipeline/settings.py 的 "
+                        "_RECIPE_BLOCKS / _RECIPE_TO_CFG")
+                walk(value, path)
+                continue
+            if path not in _RECIPE_TO_CFG:
+                raise SystemExit(
+                    f"[error] 配方里有未登记的键：{path}\n"
+                    "        新参数需要在 pipeline/settings.py 的 _RECIPE_TO_CFG "
+                    "里加一行")
+            cfg.set(_RECIPE_TO_CFG[path], value)
+
+    for key, value in recipe.items():
+        if key in _RECIPE_META:
             continue
-        cfg.set(path, recipe[key])
+        walk({key: value}, "")
 
 def _optional_int(value) -> int | None:
     """配置里的"可缺省整数"：`None`/空串都当未设置。"""
@@ -434,25 +474,56 @@ def _optional_int(value) -> int | None:
     return int(value)
 
 
-def _resolve_xyz_lr(args, cfg) -> float | None:
-    """xyz 学习率的覆盖值。
-
-    优先级：显式覆盖（`TrainContext.xyz_lr`，即实例 yaml / 调用方设置）>
-    配方里的 `xyz_lr`（`configs/*_template.yaml`，`fit` 为 null、
-    `repair` 用低 lr）。两档在这里合并，调用方不需要自己判断。
-    """
-    explicit = getattr(args, "xyz_lr", None)
-    if explicit is not None:
-        return float(explicit)
-    from_recipe = _optional_float(cfg.get("train.pipeline.xyz_lr"))
-    return from_recipe
-
-
 def _optional_float(value) -> float | None:
     """配置里的"可缺省数值"：`None`/空串都当未设置。"""
     if value is None or value == "":
         return None
     return float(value)
+
+
+def _build_parameter_plan(cfg, args, *, scene_extent: float, lr_scale: float,
+                          frozen_groups: tuple[str, ...]) -> ParameterPlan:
+    """把配置里的逐组学习率计划变成 `ParameterPlan`。
+
+    配置里的 `start`/`final` 是 scene_extent=1 的基准值；位置类（xyz/xyz_b）
+    在这里乘一次 `scene_extent`。CLI 的 `xyz_lr` 仍覆盖 xyz（final=0.1×），
+    最后统一乘 `lr_scale`，顺序与旧实现一致。
+    """
+    groups: dict[str, GroupPlan] = {}
+    for group in ALL_GROUPS:
+        base = f"train.pipeline.lr.{group}"
+        start = cfg.get(base + ".start", _MISSING)
+        if start is _MISSING or start is None:
+            raise SystemExit(
+                f"[error] 缺少学习率：{base}.start（阶段模板必须是完整默认值）")
+        scale = float(scene_extent) if group in ("xyz", "xyz_b") else 1.0
+        final = cfg.get(base + ".final", _MISSING)
+        final = None if final is _MISSING or final is None else float(final)
+        steps = cfg.get(base + ".steps", _MISSING)
+        if final is not None and (steps is _MISSING or steps is None):
+            raise SystemExit(
+                f"[error] {base}.final 已给但缺少 {base}.steps")
+        max_steps = 30000 if steps is _MISSING or steps is None else int(steps)
+        groups[group] = GroupPlan(
+            lr=float(start) * scale,
+            final_lr=None if final is None else final * scale,
+            max_steps=max_steps)
+
+    explicit_xyz = getattr(args, "xyz_lr", None)
+    if explicit_xyz is not None:
+        value = float(explicit_xyz)
+        groups["xyz"] = GroupPlan(
+            lr=value, final_lr=value * 0.1, max_steps=30000)
+
+    plan = ParameterPlan(groups=groups, scene_extent=float(scene_extent))
+    if lr_scale != 1.0:
+        plan = plan.scaled(lr_scale)
+    if frozen_groups:
+        plan = ParameterPlan(
+            groups={name: group for name, group in plan.groups.items()
+                    if name not in frozen_groups},
+            scene_extent=plan.scene_extent)
+    return plan
 
 
 def _parse_densify(args, cfg) -> AvatarDensifySettings:
@@ -495,7 +566,7 @@ def build_settings(args, cfg) -> TrainSettings:
     """
     from live3dgsavatar.config import resolve_data_dir
 
-    _check_required(args, cfg)
+    _check_required(cfg)
     if not bool(cfg.get("train.pipeline.enabled", True)):
         raise SystemExit(
             "[error] train.pipeline.enabled=false：训练入口已关闭（configs/train.yaml）")
@@ -647,6 +718,8 @@ def build_settings(args, cfg) -> TrainSettings:
                            "train.pipeline.lpips_from", 20_000, int))
     alpha_weight = float(_pick(args, "alpha_weight", cfg,
                                "train.pipeline.alpha_weight", 0.0, float))
+    l1_weight = float(_pick(args, "l1_weight", cfg,
+                            "train.pipeline.l1", 1.0, float))
 
     max_frames = cfg.get("train.pipeline.max_frames", None)
     if max_frames is not None and int(max_frames) <= 0:
@@ -654,10 +727,21 @@ def build_settings(args, cfg) -> TrainSettings:
     train_split = str(args.train_split if args.train_split is not None
                       else cfg.get("train.pipeline.train_split", "train"))
 
-    freeze_xyz = bool(_pick(args, "freeze_xyz", cfg,
-                            "train.pipeline.freeze_xyz", False, bool))
-    freeze_rotation = bool(_pick(args, "freeze_rotation", cfg,
-                                 "train.pipeline.freeze_rotation", False, bool))
+    freeze_block = cfg.get("train.pipeline.freeze", {}) or {}
+    frozen = {name for name in ALL_GROUPS if bool(freeze_block.get(name, False))}
+    # 兼容调用方显式给的旧 CLI 开关：true/false 都会覆盖对应两个组；
+    # 未给（None）时完全以配置的逐组开关为准。
+    for arg_name, names in (("freeze_xyz", ("xyz", "xyz_b")),
+                            ("freeze_rotation", ("rotation", "rotation_b"))):
+        value = getattr(args, arg_name, None)
+        if value is None:
+            continue
+        for name in names:
+            if bool(value):
+                frozen.add(name)
+            else:
+                frozen.discard(name)
+    frozen_groups = tuple(name for name in ALL_GROUPS if name in frozen)
     scale_cap_mm = float(_pick(args, "scale_cap_mm", cfg,
                                "train.pipeline.scale_cap_mm", 0.0, float))
     scale_cap_normal_mm = float(_pick(args, "scale_cap_normal_mm", cfg,
@@ -668,6 +752,11 @@ def build_settings(args, cfg) -> TrainSettings:
     offset_cap_tangent_mm = float(_pick(
         args, "offset_cap_tangent_mm", cfg,
         "train.pipeline.offset_cap_tangent_mm", 0.0, float))
+    parameter_plan = _build_parameter_plan(
+        cfg, args, scene_extent=scene_extent, lr_scale=lr_scale,
+        frozen_groups=frozen_groups)
+    xyz_lr = getattr(args, "xyz_lr", None)
+    xyz_lr = None if xyz_lr is None else float(xyz_lr)
 
     return TrainSettings(
         subject=subject, work=work, data_dir=data_dir, out_dir=out_dir,
@@ -683,17 +772,19 @@ def build_settings(args, cfg) -> TrainSettings:
         min_delta=min_delta, workers=workers, lr_scale=lr_scale,
         seed=int(args.seed), early_stop_after=early_stop_after,
         early_metric=args.early_metric,
-        mask_weight=mask_weight, ssim_weight=ssim_weight,
+        mask_weight=mask_weight, l1_weight=l1_weight,
+        ssim_weight=ssim_weight,
         lpips_weight=lpips_weight, lpips_from=lpips_from,
         alpha_weight=alpha_weight, repair_schedule=repair_schedule,
         repair_final_weight=repair_final_weight,
-        freeze_xyz=freeze_xyz, freeze_rotation=freeze_rotation,
+        frozen_groups=frozen_groups,
+        parameter_plan=parameter_plan,
         scale_cap_mm=scale_cap_mm, scale_cap_normal_mm=scale_cap_normal_mm,
         offset_cap_normal_mm=offset_cap_normal_mm,
         offset_cap_tangent_mm=offset_cap_tangent_mm,
         repair_per_batch=repair_per_batch,
         repair_alpha_weight=repair_alpha_weight,
-        xyz_lr=_resolve_xyz_lr(args, cfg),
+        xyz_lr=xyz_lr,
         nv_enabled=nv_enabled, nv_every=nv["every"], nv_hole=nv["hole"],
         nv_spill=nv["spill"], nv_margin=nv["margin"],
         nv_alpha_min=nv["alpha_min"], nv_alpha_max=nv["alpha_max"],

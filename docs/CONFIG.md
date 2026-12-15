@@ -9,14 +9,14 @@
 | `configs/dataset.yaml` | 数据集构建口径 |
 | `configs/fit_template.yaml` | fit 阶段**完整默认参数** + `structure`（首次 fit 写入 profile） |
 | `configs/repair_template.yaml` | repair 阶段**完整默认参数**；结构继承 fit |
-| `configs/instances/*.yaml` | 用户复制模板后的覆盖（`--config`；含 mask/structure/训练参数） |
+| `configs/instances/*.yaml` | 用户变体/覆盖（`--config`） |
 | `configs/local.yaml` | 本机覆盖（不入库） |
 
 `experiments/configs/` 存放已隔离路线的配置，内核不读。
 `configs/system.yaml` 的 `avatar.default_stage` 决定 `avatar train` 未给 `--stage`
 时的默认阶段（当前 `fit`）。
 
-## 2. 取值顺序
+## 2. 取值顺序与合并
 
 ```text
 configs/<stage>_template.yaml（完整默认）
@@ -24,33 +24,97 @@ configs/<stage>_template.yaml（完整默认）
   → pipeline/settings.py（未登记键报错）→ TrainSettings
 ```
 
-- 阶段模板必须自足：清空仓库默认值后仍产出同样的 `TrainSettings`
+- 阶段模板必须自足；清空仓库默认值后仍产出同样的 `TrainSettings`
   （`tests/unit/test_stage_templates.py` 守着）。
-- 整块配置（`mask`/`split`/`novel_view`/`geometry`/`repair`/`densify`/`structure`）
-  按**合并**语义覆盖：实例只改自己写到的键；`structure` 只允许 fit 首次初始化使用。
-- `profile.structure`/`profile.masks` 是首次 fit / 训练成功后写出的记录；训练输入
-  不读它们。`avatar train` 不给 `--stage` 时用 `configs/system.yaml` 的
-  `avatar.default_stage`（当前 fit）。
-- 未登记的键直接报错（`pipeline/settings.py::apply_recipe`）。
+- 实例覆盖是**合并**：只改自己写到的键，其余沿用模板。`structure` 只允许 fit 首次
+  初始化使用；`repair` 声明或覆盖 `structure` 直接报错。
+- `profile.structure` / `profile.masks` 是首次 fit / 训练成功后写出的记录；训练
+  输入不读它们。`avatar train` 不给 `--stage` 时用
+  `configs/system.yaml::avatar.default_stage`。
+- 未登记的键、未登记的块、块拼错的键都直接报错（`pipeline/settings.py::apply_recipe`）。
 
-## 3. 阶段模板字段（fit 为例）
+## 3. 顶层结构
 
-| 键 | 含义 |
+```text
+recipe / structure / init      说明、模型形状、初始化
+training                       训练循环、优化、划分、加密
+supervision                    渲染结果产生的损失（会反传梯度）
+regularization                 参数域正则/约束/后处理
+  geometry.<parameter-group>.loss        软正则，进入 autograd
+  geometry.<parameter-group>.constraint  硬投影，每步后执行，无梯度
+  geometry.color.post_step              原地更新，无梯度
+```
+
+`structure` 是形状契约（tex/D/K/MLP/SH），只允许 fit 声明；`init` 是“怎么起步”
+（球/盘、尺度、opacity），不是模型形状。
+
+`training`：
+
+| 路径 | 含义 |
 |---|---|
-| `init.init_scaling` / `init.init_opacity` | 球状初始化；盘状改用 `init_scale_tangent/normal` |
-| `iterations` / `batch_size` / `xyz_lr` | 步数、批、位置学习率（`null`=默认） |
-| `structure` | 仅 fit：模型形状（tex/D/K/MLP/SH）；首次 fit 自动初始化时写入 `profile.structure`，之后固定；实例可在首次 fit 覆盖 |
-| `mask` | 阶段损失的 mask；`kind/dilate` 与 `outside_alpha` 都由模板/实例决定。训练成功后实际值回写 `profile.masks[stage]`，作为 `avatar eval` 口径；profile 不再是训练输入源 |
-| `freeze_xyz` / `freeze_rotation` | 冻结 `xyz/xyz_b`、`rotation/rotation_b`（几何消融；默认 false） |
-| `scale_cap_mm` / `scale_cap_normal_mm` | 高斯尺度硬上限（切向/法向毫米，0=不限；每步投影） |
-| `offset_cap_normal_mm` / `offset_cap_tangent_mm` | 局部偏移硬边界（法向/切向毫米，0=不限；每步投影 `xyz` 与 `xyz_b`） |
-| `geometry.offset_smooth_normal` / `geometry.offset_smooth_tangent` | 只平滑偏移的法向/切向分量的权重（0/未设为关闭） |
-| `split` | 训练/监控划分（默认 `all`） |
-| `novel_view` | 新视角 spill/hole 监督 |
-| `geometry` | 近表面 offset / UV 颜色扩散 |
-| `ssim_weight` / `lpips_weight` / `alpha_weight` | 损失权重 |
-| `patience` / `min_delta` / `eval_every` / `save_every` | 验证与早停 |
-| `densify` | 可选加密（repair 默认开） |
+| `training.loop.iterations` / `batch_size` | 步数、批大小 |
+| `training.loop.eval_every` / `eval_frames` / `save_every` | 验证/存档节奏 |
+| `training.loop.patience` / `min_delta` | 早停 |
+| `training.loop.prefetch_workers` / `max_frames` | 取数 |
+| `training.optimization.scene_extent` | 位置类学习率的场景尺度 |
+| `training.optimization.lr_scale` / `blend_start` | 全组 lr 缩放、基混合起点 |
+| `training.optimization.lr.<group>.start` / `.final` / `.steps` | 逐组初始 lr、衰减终点、衰减步数（`.final: null`=常数；给了非空 `.final` 必须给 `.steps`） |
+| `training.optimization.freeze.<group>` | 按 `ParameterPlan` 参数组冻结；true=不进优化器 |
+| `training.split.mode` / `monitor_frames` / `test_ratio` | 训练/监控划分 |
+| `training.selection.ssim` / `lpips` / `perceptual_frames` | 选 checkpoint 的权重与帧 |
+| `training.merge_tex` | 合并后的 UV 容量；`null`=结构值 |
+| `training.densify.*` | 可选加密；repair 模板提供参数，`enabled` 默认 false |
 
-repair 模板额外有 `repair.schedule/per_batch/alpha_weight` 与修复图生成参数
-（`version`、`auto_quantile`、`max_invented_px` 等）。
+`freeze` 的组名与 `training/plans.py::ALL_GROUPS` 一致：
+`xyz` / `xyz_b` / `rotation` / `rotation_b` / `scaling` / `opacity` / `f_dc` /
+`f_dc_b` / `weight_module`。旧的 `freeze_xyz` / `freeze_rotation` 是调用方快捷开关：
+显式给 true/false 时分别作用于 `xyz+xyz_b` / `rotation+rotation_b`。
+
+`lr` 覆盖全部 9 个组；`xyz`/`xyz_b` 的模板值按 `scene_extent` 缩放，最后统一乘
+`lr_scale`。调用方仍可用 `--xyz-lr`（`TrainContext.xyz_lr`）临时覆盖 `xyz`
+（final=0.1×，沿用旧行为），它优先于模板的 `lr.xyz`。
+
+`supervision`：
+
+| 路径 | 含义 |
+|---|---|
+| `supervision.photometric.l1` / `ssim` / `lpips` | 像素/感知损失权重 |
+| `supervision.photometric.lpips_from` | 第几步启用 LPIPS |
+| `supervision.photometric.mask_weight` | mask 外的光度权重（0=不看背景） |
+| `supervision.mask.kind` / `dilate` | 训练损失的 mask 域；成功后写 `profile.masks[stage]` |
+| `supervision.alpha.weight` | alpha 监督权重；`outside` 压 mask 外 alpha |
+| `supervision.novel_view.*` | 新视角 spill/hole 监督 |
+| `supervision.repair.*` | 修复图混采（`schedule`/`per_batch`/`final_weight`/`alpha_weight`）与生成参数 |
+
+`regularization.geometry`：
+
+| 路径 | 含义 |
+|---|---|
+| `geometry.start` / `neighbors` | 起始步、UV 邻接数 |
+| `geometry.skin_offset_mm` | 近表面门限（毫米；只约束离表面近的高斯） |
+| `geometry.visibility_frames` | 可见性统计帧数（color 未观测集） |
+| `geometry.color_sigma` | 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0=不调制） |
+| `geometry.position.loss.smooth` / `smooth_normal` / `smooth_tangent` | 偏移平滑（总/法向/切向） |
+| `geometry.position.loss.basis_smooth` | 位置基 `xyz_b` 的 UV 平滑 |
+| `geometry.position.constraint.normal_mm` / `tangent_mm` | 偏移硬边界；每步投影 `xyz` 与 `xyz_b` |
+| `geometry.rotation.loss.normal_smooth` / `normal_align` | 法向平滑/贴合法向 |
+| `geometry.rotation.loss.basis_smooth` | 旋转基 `rotation_b` 的 UV 平滑 |
+| `geometry.scale.loss.smooth` / `soft` / `soft_mm` | 尺度平滑、切向软上限 |
+| `geometry.scale.constraint.tangent_mm` / `normal_mm` | 尺度硬上限；每步投影 |
+| `geometry.color.loss.smooth` / `unseen` | 颜色平滑、未观测颜色拉向已知均值；**预测侧有梯度** |
+| `geometry.color.post_step.uv_diffuse` / `every` / `steps` / `start` / `residual` | UV 颜色扩散；原地更新，无梯度 |
+| `geometry.basis.loss.l2` | `xyz_b`/`rotation_b` 的 L2（沿用原组合量纲） |
+
+`loss` 项进入 autograd；`constraint` 由 `ScaleCap` / `OffsetBound` 每步硬投影；
+`color.post_step.uv_diffuse` 在渲染前原地更新 `color/color_b`。后两类不产生梯度，
+但操作的是同一参数域，因此仍放在对应组下。`color_smooth` / `unseen_color` 的
+预测侧不再 `detach`；`unseen_color` 的参照均值按当前已观测颜色计算但作为固定
+参照，梯度只落到未观测颜色。
+
+## 4. repair 额外
+
+repair 模板额外有 `training.densify`（默认 `enabled: false`）与
+`supervision.repair` 的完整生成/混采 block：
+`schedule`、`per_batch`、`alpha_weight`、`final_weight`、`version`、
+`auto_quantile`、`max_invented_px` 等。`supervision.repair.schedule` 在 fit 里也有
+（默认 `none`），所以阶段模板始终自足。

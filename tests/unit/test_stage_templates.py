@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -69,15 +70,46 @@ def test_fit_defaults_are_the_head_surface_recipe() -> None:
     assert settings.nv_enabled, "fit 默认应启用新视角监督（base 效果）"
 
 
-def test_rgb_instance_overrides_only_what_it_names() -> None:
-    """rgb 变体 = 实例覆盖：全图 mask + 关掉 spill/alpha，其余沿用 fit 模板。"""
-    instance = yaml.safe_load(
-        (REPO_ROOT / "configs" / "instances" / "rgb.yaml").read_text(encoding="utf-8"))
+def test_repair_lr_scale_is_in_the_parsed_plan() -> None:
+    settings = _settings("repair")
+    xyz = settings.parameter_plan.groups["xyz"]
+    assert xyz.lr == pytest.approx(0.0002 * 0.2)
+    assert xyz.final_lr == pytest.approx(0.00002 * 0.2)
+    assert settings.parameter_plan.groups["rotation"].lr == pytest.approx(
+        0.005 * 0.2)
+
+
+def test_instance_overrides_only_what_it_names() -> None:
+    """块覆盖是合并：只改自己写到的键，其余沿用 fit 模板。"""
+    instance = {
+        "supervision": {
+            "mask": {"kind": "full"},
+            "novel_view": {"spill_weight": 0.0},
+        },
+    }
     settings = _settings("fit", instance=instance)
     assert settings.mask.kind == "full"
     assert settings.mask.dilate == 0, "实例只改 kind，外扩半径仍取模板"
-    assert settings.nv_spill == 0.0 and settings.alpha_weight == 0.0
+    assert settings.nv_spill == 0.0
+    assert settings.alpha_weight == pytest.approx(0.2), "未覆盖的键沿用模板"
     assert settings.iterations == 20000, "未覆盖的键要沿用模板"
+
+
+def test_fit_rgb_instance_is_the_full_mask_variant() -> None:
+    """仓库里的 fit_rgb 实例保持全图 mask、关 spill/几何正则。"""
+    from live3dgsavatar.training.geometry_reg import GeometrySpec
+
+    instance = yaml.safe_load(
+        (REPO_ROOT / "configs" / "instances" / "fit_rgb.yaml").read_text(
+            encoding="utf-8"))
+    settings = _settings("fit", instance=instance)
+    assert settings.mask.kind == "full"
+    assert settings.mask.dilate == 0, "实例只改 kind，外扩半径仍取模板"
+    assert settings.nv_spill == 0.0
+    assert settings.alpha_weight == pytest.approx(0.2)
+    cfg = load_config()
+    apply_stage(cfg, "fit", instance)
+    assert GeometrySpec.from_config(cfg).active is False
 
 
 def test_fit_template_declares_structure_and_repair_does_not() -> None:
@@ -92,8 +124,8 @@ def test_stage_template_must_be_complete() -> None:
     """删掉 `iterations` 必须报错，而不是静默落到 50000（评审 2.2）。"""
     from live3dgsavatar.pipeline.stages import _validate
 
-    recipe = dict(load_stage("fit"))
-    recipe.pop("iterations")
+    recipe = copy.deepcopy(load_stage("fit"))
+    recipe["training"]["loop"].pop("iterations")
     try:
         _validate("fit", recipe)
     except SystemExit as exc:

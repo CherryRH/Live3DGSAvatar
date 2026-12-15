@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .settings import REPO_ROOT, apply_recipe
+from .settings import (REPO_ROOT, _RECIPE_BLOCKS, _RECIPE_TO_CFG,
+                       apply_recipe)
 
 __all__ = ["STAGE_FILES", "STAGE_NAMES", "apply_stage", "load_stage",
            "stage_path"]
@@ -48,22 +49,40 @@ def load_stage(stage: str) -> dict:
     return raw
 
 
-#: 阶段模板必须完整覆盖这些键（内核不再有第二套默认值可用）。
+#: 阶段模板必须完整覆盖这些路径（内核不再有第二套默认值可用）。
+#: 叶子路径来自登记表；块路径额外列在下面。fit 不包含 repair 专用的
+#: densify / 修复图生成参数；repair 不包含 fit 的 structure / init。
+_REPAIR_ONLY = tuple(
+    path for path in _RECIPE_TO_CFG
+    if path.startswith("training.densify.")
+    or (path.startswith("supervision.repair.")
+        and path != "supervision.repair.schedule"))
+_FIT_LEAVES = tuple(
+    path for path in _RECIPE_TO_CFG if path not in _REPAIR_ONLY)
+_REPAIR_LEAVES = tuple(
+    path for path in _RECIPE_TO_CFG if not path.startswith("init."))
 _REQUIRED = {
-    "fit": ("structure", "iterations", "batch_size", "blend_start", "scene_extent",
-            "test_ratio", "mask_weight", "mask", "split", "selection",
-            "eval_every", "eval_frames", "patience", "min_delta",
-            "save_every", "prefetch_workers", "max_frames", "ssim_weight",
-            "lpips_weight", "lpips_from", "alpha_weight", "novel_view",
-            "geometry", "init", "xyz_lr", "merge_tex", "repair_schedule"),
-    "repair": ("iterations", "batch_size", "blend_start", "scene_extent",
-               "test_ratio", "mask_weight", "mask", "split", "selection",
-               "eval_every", "eval_frames", "patience", "min_delta",
-               "save_every", "prefetch_workers", "max_frames", "ssim_weight",
-               "lpips_weight", "lpips_from", "alpha_weight", "novel_view",
-               "geometry", "repair_schedule", "repair", "densify", "xyz_lr",
-               "merge_tex"),
+    "fit": ("structure",) + _FIT_LEAVES + tuple(
+        path for path in _RECIPE_BLOCKS if path != "training.densify"),
+    "repair": _REPAIR_LEAVES + tuple(
+        path for path in _RECIPE_BLOCKS if path != "init"),
 }
+
+
+def _missing_paths(recipe: dict, paths) -> list[str]:
+    """按点路径检查键是否存在（块缺键留给 build_settings 再兜一层）。"""
+    missing = []
+    for path in paths:
+        node = recipe
+        ok = True
+        for part in path.split("."):
+            if not isinstance(node, dict) or part not in node:
+                ok = False
+                break
+            node = node[part]
+        if not ok:
+            missing.append(path)
+    return missing
 
 
 def _validate(stage: str, recipe: dict) -> None:
@@ -71,7 +90,7 @@ def _validate(stage: str, recipe: dict) -> None:
         raise SystemExit(
             "[error] 只有 fit 模板可以声明 structure；"
             "repair 必须从 fit 继承结构，不允许自行初始化")
-    missing = [key for key in _REQUIRED.get(stage, ()) if key not in recipe]
+    missing = _missing_paths(recipe, _REQUIRED.get(stage, ()))
     if missing:
         raise SystemExit(
             f"[error] 阶段模板 {stage}.yaml 缺少键：{missing}\n"

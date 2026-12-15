@@ -1,17 +1,18 @@
-"""通用几何正则：UV 邻域平滑 + 未观测颜色扩散。
+"""按参数域拆分的几何正则：UV 邻域平滑 + 未观测颜色先验/扩散。
 
-默认全部关闭。当前只有 `fit` 阶段模板打开
-`skin_offset_mm/offset_smooth/uv_diffuse`，其他项保持 0；`init`/`repair` 不启用。
-参数只从 YAML 读取，训练入口不再显式传 `--geo-*`。
+配置把它们放在 `regularization.geometry` 的对应参数域下：
 
-- `skin_offset_mm`：只正则离 FLAME 表面近的高斯，避免把大体积头发/首饰钉住；
-- `color_sigma`：邻域颜色差越大，平滑权重越低，保护发际线/五官边界；
-- `color_smooth` / `unseen_color`：旧的后脑颜色平滑/均值先验，保留作对照；
-- `uv_diffuse`：显式把已观测边界的颜色沿 UV 图扩散到未观测 texel；
-- `offset_smooth` / `offset_smooth_normal` / `offset_smooth_tangent`：
-  近表面软平滑；后两者分别只平滑世界偏移的法向/切向分量；
-- `basis_offset_smooth` / `basis_rotation_smooth`：pose 残差高频约束；
-- `normal_align` / `scale_soft` / `basis_l2`：保留的软几何项，base 不用。
+- 公共 UV 图：`start` / `neighbors` / `skin_offset_mm` / `visibility_frames`；
+  `color_sigma` 是邻域权重（所有邻域平滑项共用），不是参数本身。
+- `position`：偏移平滑（总/法向/切向）与位置基平滑；
+- `rotation`：法向平滑/对齐与旋转基平滑；
+- `scale`：尺度平滑与软上限；
+- `color`：未观测颜色平滑与 unseen mean；`post_step` 是原地扩散，无梯度；
+- `basis`：位置/旋转基的 L2（沿用原 `basis_l2` 组合量纲）。
+
+只有各参数域 `.loss.*` 项进入 autograd；
+硬边界在 `param_mask` 的 `constraint` 投影里，`uv_diffuse` 在 render 前
+原地更新。`color_smooth` / `unseen_color` 的预测侧不再 detach。
 """
 
 from __future__ import annotations
@@ -59,6 +60,33 @@ def _quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
         torch.stack([2 * (xy + wz), ww - xx + yy - zz, 2 * (yz - wx)], -1),
         torch.stack([2 * (xz - wy), 2 * (yz + wx), ww - xx - yy + zz], -1),
     ], dim=-2)
+
+
+def _pair_mean(value: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    """对最后一维取平均后，再按 `[B,P]` 权重求加权均值。"""
+    v = value.reshape(value.shape[0], value.shape[1], -1).mean(-1)
+    return (v * weights).sum() / weights.sum().clamp_min(1.0)
+
+
+def _pair_mean_k(value: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    """`[K,P]` 先在基轴取平均，再按 `[B,P]` 权重求均值。"""
+    v = value.mean(dim=0)
+    return (v[None, :] * weights).sum() / weights.sum().clamp_min(1.0)
+
+
+@dataclass
+class _UVFrame:
+    """一次前向共享的 UV 邻接图与局部几何量（只读）。"""
+
+    i: torch.Tensor
+    j: torch.Tensor
+    pw: torch.Tensor
+    near: torch.Tensor
+    offset: torch.Tensor
+    fn: torch.Tensor
+    axis: torch.Tensor
+    scale: torch.Tensor
+    tangent_max: torch.Tensor
 
 
 @dataclass(frozen=True)
@@ -355,7 +383,6 @@ class GeometryRegularizer:
         axis_idx = scale.argmin(dim=-1)
         onehot = F.one_hot(axis_idx, 3).to(scale.dtype)
         axis = (rot * onehot[..., None, :]).sum(-1)           # [B,N,3]
-        cos = (axis * fn).sum(-1).abs().clamp(max=1.0)
         tangent = torch.where(onehot.bool(),
                               torch.full_like(scale, -1.0), scale)
         tangent_max = tangent.max(dim=-1).values              # [B,N]
@@ -376,77 +403,15 @@ class GeometryRegularizer:
         else:
             cw = torch.ones(pair.shape[0], dtype=offset.dtype, device=device)
         pw = pair_near.to(offset.dtype) * cw[None, :]         # [B,P]
-        pw_sum = pw.sum().clamp_min(1.0)
 
-        def _pair_mean(value: torch.Tensor,
-                       weights: torch.Tensor | None = None) -> torch.Tensor:
-            v = value.reshape(value.shape[0], value.shape[1], -1).mean(-1)
-            use = pw if weights is None else weights
-            return (v * use).sum() / use.sum().clamp_min(1.0)
-
-        def _pair_mean_k(value: torch.Tensor) -> torch.Tensor:
-            v = value.mean(dim=0)
-            return (v[None, :] * pw).sum() / pw_sum
-
+        frame = _UVFrame(i=i, j=j, pw=pw, near=near, offset=offset, fn=fn,
+                         axis=axis, scale=scale, tangent_max=tangent_max)
         parts: dict[str, torch.Tensor] = {}
-        if self.spec.color_smooth > 0:
-            if (self.seen is not None
-                    and self.seen.numel() == int(avatar.num_gaussians)):
-                seen = self.seen.to(device)
-                unseen_pair = ~(seen[i] & seen[j])
-                cw_unseen = pw * unseen_pair[None, :].to(pw.dtype)
-            else:
-                cw_unseen = pw
-            col = avatar.color.detach()[:, 0, :]
-            d = (col[i] - col[j]).pow(2).mean(dim=-1)
-            parts["color_smooth"] = _pair_mean(d[None], cw_unseen)
-        if (self.spec.unseen_color > 0 and self.seen is not None
-                and self.seen.numel() == int(avatar.num_gaussians)):
-            seen = self.seen.to(device)
-            col = sh0_to_rgb(avatar.color.detach()[:, 0, :]).clamp(0, 1)
-            if bool(seen.any()) and bool((~seen).any()):
-                target = col[seen].mean(dim=0)
-                parts["unseen_color"] = (col[~seen] - target).pow(2).mean()
-            else:
-                parts["unseen_color"] = col.new_zeros(())
-        if self.spec.offset_smooth > 0:
-            d = (offset[:, i] - offset[:, j]) * 1000.0        # mm
-            parts["offset_smooth"] = _pair_mean(d.pow(2).sum(-1))
-        if (self.spec.offset_smooth_normal > 0
-                or self.spec.offset_smooth_tangent > 0):
-            nvec, tvec = split_offset(offset, fn)
-            if self.spec.offset_smooth_normal > 0:
-                d = (nvec[:, i] - nvec[:, j]) * 1000.0
-                parts["offset_smooth_normal"] = _pair_mean(d.pow(2).sum(-1))
-            if self.spec.offset_smooth_tangent > 0:
-                d = (tvec[:, i] - tvec[:, j]) * 1000.0
-                parts["offset_smooth_tangent"] = _pair_mean(d.pow(2).sum(-1))
-        if self.spec.normal_smooth > 0:
-            dots = (axis[:, i] * axis[:, j]).sum(-1).abs().clamp(max=1.0)
-            parts["normal_smooth"] = _pair_mean(1.0 - dots)
-        if self.spec.scale_smooth > 0:
-            ls = torch.log(scale)
-            d = ls[:, i] - ls[:, j]
-            parts["scale_smooth"] = _pair_mean(d.pow(2))
-        if self.spec.basis_offset_smooth > 0:
-            b = avatar.xyz_b[:, i] - avatar.xyz_b[:, j]       # [K,P,3]
-            d = (b * 1000.0).pow(2).sum(-1)                   # [K,P]
-            parts["basis_offset_smooth"] = _pair_mean_k(d)
-        if self.spec.basis_rotation_smooth > 0:
-            b = avatar.rotation_b[:, i] - avatar.rotation_b[:, j]
-            d = b.pow(2).sum(-1)
-            parts["basis_rotation_smooth"] = _pair_mean_k(d)
-        if self.spec.normal_align > 0:
-            w = near.to(offset.dtype)
-            parts["normal_align"] = ((1.0 - cos) * w).sum() / w.sum().clamp_min(1.0)
-        if self.spec.scale_soft > 0:
-            over = torch.relu(tangent_max * 1000.0 - float(self.spec.scale_soft_mm))
-            w = near.to(offset.dtype)
-            parts["scale_soft"] = (over.pow(2) * w).sum() / w.sum().clamp_min(1.0)
-        if self.spec.basis_l2 > 0:
-            w = near.to(offset.dtype).mean() if near.ndim == 2 else 1.0
-            parts["basis_l2"] = (avatar.xyz_b.pow(2).mean() * 1e6
-                                 + avatar.rotation_b.pow(2).mean()) * w
+        parts.update(self._color_parts(avatar, frame, device))
+        parts.update(self._position_parts(frame))
+        parts.update(self._rotation_parts(frame))
+        parts.update(self._scale_parts(frame))
+        parts.update(self._basis_parts(avatar, frame))
 
         total = gs.xyz.new_zeros(())
         for name, value in parts.items():
@@ -454,3 +419,96 @@ class GeometryRegularizer:
         if not parts:
             return None
         return total, {k: float(v.detach()) for k, v in parts.items()}
+
+    # --------------------------------------------------- 参数域分块 --
+
+    def _color_parts(self, avatar, frame: _UVFrame, device) -> dict[str, torch.Tensor]:
+        """颜色域：预测侧保梯度；`color_sigma` 权重来自 detach 的颜色差。"""
+        parts: dict[str, torch.Tensor] = {}
+        if self.spec.color_smooth > 0:
+            if (self.seen is not None
+                    and self.seen.numel() == int(avatar.num_gaussians)):
+                seen = self.seen.to(device)
+                unseen_pair = ~(seen[frame.i] & seen[frame.j])
+                weights = frame.pw * unseen_pair[None, :].to(frame.pw.dtype)
+            else:
+                weights = frame.pw
+            # 预测侧用当前参数，不再 detach；seen 边界颜色不变。
+            col = avatar.color[:, 0, :]
+            d = (col[frame.i] - col[frame.j]).pow(2).mean(dim=-1)
+            parts["color_smooth"] = _pair_mean(d[None], weights)
+        if (self.spec.unseen_color > 0 and self.seen is not None
+                and self.seen.numel() == int(avatar.num_gaussians)):
+            seen = self.seen.to(device)
+            # 不 clamp：饱和色处 clamp 的导数为 0，会让“参与梯度”名不副实。
+            col = sh0_to_rgb(avatar.color[:, 0, :])
+            if bool(seen.any()) and bool((~seen).any()):
+                # 已观测均值作为稳定参照；梯度只更新未观测颜色。
+                target = col.detach()[seen].mean(dim=0)
+                parts["unseen_color"] = (col[~seen] - target).pow(2).mean()
+            else:
+                parts["unseen_color"] = col.new_zeros(())
+        return parts
+
+    def _position_parts(self, frame: _UVFrame) -> dict[str, torch.Tensor]:
+        parts: dict[str, torch.Tensor] = {}
+        i, j = frame.i, frame.j
+        offset, fn = frame.offset, frame.fn
+        if self.spec.offset_smooth > 0:
+            d = (offset[:, i] - offset[:, j]) * 1000.0        # mm
+            parts["offset_smooth"] = _pair_mean(d.pow(2).sum(-1), frame.pw)
+        if (self.spec.offset_smooth_normal > 0
+                or self.spec.offset_smooth_tangent > 0):
+            nvec, tvec = split_offset(offset, fn)
+            if self.spec.offset_smooth_normal > 0:
+                d = (nvec[:, i] - nvec[:, j]) * 1000.0
+                parts["offset_smooth_normal"] = _pair_mean(
+                    d.pow(2).sum(-1), frame.pw)
+            if self.spec.offset_smooth_tangent > 0:
+                d = (tvec[:, i] - tvec[:, j]) * 1000.0
+                parts["offset_smooth_tangent"] = _pair_mean(
+                    d.pow(2).sum(-1), frame.pw)
+        return parts
+
+    def _rotation_parts(self, frame: _UVFrame) -> dict[str, torch.Tensor]:
+        parts: dict[str, torch.Tensor] = {}
+        i, j = frame.i, frame.j
+        if self.spec.normal_smooth > 0:
+            dots = (frame.axis[:, i] * frame.axis[:, j]).sum(-1).abs().clamp(max=1.0)
+            parts["normal_smooth"] = _pair_mean(1.0 - dots, frame.pw)
+        if self.spec.normal_align > 0:
+            cos = (frame.axis * frame.fn).sum(-1).abs().clamp(max=1.0)
+            w = frame.near.to(frame.offset.dtype)
+            parts["normal_align"] = ((1.0 - cos) * w).sum() / w.sum().clamp_min(1.0)
+        return parts
+
+    def _scale_parts(self, frame: _UVFrame) -> dict[str, torch.Tensor]:
+        parts: dict[str, torch.Tensor] = {}
+        i, j = frame.i, frame.j
+        if self.spec.scale_smooth > 0:
+            ls = torch.log(frame.scale)
+            d = ls[:, i] - ls[:, j]
+            parts["scale_smooth"] = _pair_mean(d.pow(2), frame.pw)
+        if self.spec.scale_soft > 0:
+            over = torch.relu(
+                frame.tangent_max * 1000.0 - float(self.spec.scale_soft_mm))
+            w = frame.near.to(frame.offset.dtype)
+            parts["scale_soft"] = (over.pow(2) * w).sum() / w.sum().clamp_min(1.0)
+        return parts
+
+    def _basis_parts(self, avatar, frame: _UVFrame) -> dict[str, torch.Tensor]:
+        parts: dict[str, torch.Tensor] = {}
+        i, j = frame.i, frame.j
+        if self.spec.basis_offset_smooth > 0:
+            b = avatar.xyz_b[:, i] - avatar.xyz_b[:, j]       # [K,P,3]
+            d = (b * 1000.0).pow(2).sum(-1)                   # [K,P]
+            parts["basis_offset_smooth"] = _pair_mean_k(d, frame.pw)
+        if self.spec.basis_rotation_smooth > 0:
+            b = avatar.rotation_b[:, i] - avatar.rotation_b[:, j]
+            d = b.pow(2).sum(-1)
+            parts["basis_rotation_smooth"] = _pair_mean_k(d, frame.pw)
+        if self.spec.basis_l2 > 0:
+            w = frame.near.to(frame.offset.dtype).mean()
+            parts["basis_l2"] = (avatar.xyz_b.pow(2).mean() * 1e6
+                                 + avatar.rotation_b.pow(2).mean()) * w
+        return parts

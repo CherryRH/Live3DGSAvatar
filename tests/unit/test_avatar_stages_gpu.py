@@ -162,7 +162,9 @@ def test_run_stage_fit_registers_readonly_model(tmp_path) -> None:
     from live3dgsavatar.avatar.train import run_stage
 
     target = run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-                       cfg=_cfg(), instance={"iterations": 1}, device="cuda")
+                       cfg=_cfg(),
+                       instance={"training": {"loop": {"iterations": 1}}},
+                       device="cuda")
 
     assert target.is_file() and target.stat().st_mode & 0o777 == 0o444
     entry = bundle.model_entry("fit")
@@ -185,10 +187,14 @@ def test_run_stage_refuses_to_overwrite_existing_model(tmp_path) -> None:
     from live3dgsavatar.avatar.train import run_stage
 
     run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-              cfg=_cfg(), instance={"iterations": 1}, device="cuda")
+              cfg=_cfg(),
+              instance={"training": {"loop": {"iterations": 1}}},
+              device="cuda")
     with pytest.raises(SystemExit, match="已经有 fit 模型"):
         run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-                  cfg=_cfg(), instance={"iterations": 1}, device="cuda")
+                  cfg=_cfg(),
+                  instance={"training": {"loop": {"iterations": 1}}},
+                  device="cuda")
 
 
 def test_run_stage_records_effective_mask_in_profile(tmp_path) -> None:
@@ -197,8 +203,8 @@ def test_run_stage_records_effective_mask_in_profile(tmp_path) -> None:
 
     bundle, dataset = _create(tmp_path)
     run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-              cfg=_cfg(), instance={"iterations": 1,
-                                    "mask": {"kind": "full", "dilate": 7}},
+              cfg=_cfg(), instance={"training": {"loop": {"iterations": 1}},
+                                    "supervision": {"mask": {"kind": "full", "dilate": 7}}},
               device="cuda")
     assert bundle.profile.payload["masks"]["fit"] == {"kind": "full", "dilate": 7}
     stage = next(s for s in bundle.profile.payload["stages"]

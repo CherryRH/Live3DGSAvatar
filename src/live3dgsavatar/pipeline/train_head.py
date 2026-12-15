@@ -40,9 +40,9 @@ def run_settings(settings, ctx, cfg) -> int:
     workers, lr_scale, seed = settings.workers, settings.lr_scale, settings.seed
     early_stop_after, early_metric = (settings.early_stop_after,
                                       settings.early_metric)
-    mask_weight, ssim_weight, lpips_weight = (settings.mask_weight,
-                                              settings.ssim_weight,
-                                              settings.lpips_weight)
+    mask_weight, l1_weight, ssim_weight, lpips_weight = (
+        settings.mask_weight, settings.l1_weight, settings.ssim_weight,
+        settings.lpips_weight)
     lpips_from, alpha_weight = settings.lpips_from, settings.alpha_weight
     repair_schedule, repair_final_weight = (settings.repair_schedule,
                                             settings.repair_final_weight)
@@ -151,7 +151,6 @@ def run_settings(settings, ctx, cfg) -> int:
     from live3dgsavatar.core.types import Camera, Mesh
     from live3dgsavatar.data.scene import load_scene
     from live3dgsavatar.training.objectives import Objective
-    from live3dgsavatar.training.plans import GroupPlan, ParameterPlan
     from live3dgsavatar.training.trainer import Trainer
 
     torch.manual_seed(ctx.seed)
@@ -232,7 +231,7 @@ def run_settings(settings, ctx, cfg) -> int:
                   f"（{n_vis} 帧可见性统计）")
         geo_reg = GeometryRegularizer(geo_spec, avatar, train_uvs,
                                       train_uv_faces, seen=seen)
-        print(f"  base正则 : {geo_spec.describe()}")
+        print(f"  base正则 : {geo_spec.describe()}（loss 有梯度）")
     print(f"  高斯数 : {avatar.num_gaussians}   基 K={avatar.num_basis}")
 
     # 几何初始化时，可把 SyncFix 修复图作为等比例额外观测。
@@ -334,30 +333,17 @@ def run_settings(settings, ctx, cfg) -> int:
     w2c_data = torch.eye(4, dtype=torch.float32)
     w2c_data[:3, :3] = scene.R.detach().cpu()
     w2c_data[:3, 3] = scene.T.detach().cpu()
-    plan = ParameterPlan.rgba_avatar_defaults(
-        scene_extent=float(settings.scene_extent))
-    frozen_groups = []
-    if settings.freeze_xyz:
-        frozen_groups += ["xyz", "xyz_b"]
-    if settings.freeze_rotation:
-        frozen_groups += ["rotation", "rotation_b"]
+    # 学习率计划（逐组 start/final/steps、scene_extent、CLI xyz、lr_scale、
+    # freeze）已在 settings 里合并完成，这里只消费结果。
+    plan = settings.parameter_plan
+    frozen_groups = list(settings.frozen_groups)
     if frozen_groups:
-        plan = ParameterPlan(
-            groups={k: v for k, v in plan.groups.items()
-                    if k not in frozen_groups},
-            scene_extent=plan.scene_extent)
-        print(f"  几何冻结: {', '.join(frozen_groups)}")
-    # 优先级已在 settings 里合并（显式覆盖 > 配方 xyz_lr）。
+        print(f"  参数冻结: {', '.join(frozen_groups)}")
     xyz_lr = settings.xyz_lr
     if xyz_lr is not None:
-        from live3dgsavatar.training.plans import GroupPlan
-        plan.groups["xyz"] = GroupPlan(
-            lr=float(xyz_lr),
-            final_lr=float(xyz_lr) * 0.1,
-            max_steps=30000)
-        print(f"  xyz    : lr {xyz_lr:g}（配方覆盖）")
+        print(f"  xyz    : lr {xyz_lr:g}（调用方覆盖）")
     if lr_scale != 1.0:
-        plan = plan.scaled(lr_scale)
+        print(f"  lr     : 全组 ×{lr_scale:g}（已在计划中）")
     def params_groups():
         return avatar.parameter_groups()
 
@@ -381,6 +367,7 @@ def run_settings(settings, ctx, cfg) -> int:
     objective.mask_out = (float(mask_out) if territory else 0.0)
     objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
+    objective.l1 = l1_weight
     objective.alpha = alpha_weight
     objective.geometry = 1.0 if geo_reg is not None else 0.0
     objective.ssim = ssim_weight
@@ -389,7 +376,7 @@ def run_settings(settings, ctx, cfg) -> int:
     supported_face = None
     effective_mask_weight = (0.0 if territory
                              else mask_weight)
-    loss_terms = [f"L1（背景权重 {effective_mask_weight:.2f}）"]
+    loss_terms = [f"L1×{l1_weight:g}（背景权重 {effective_mask_weight:.2f}）"]
     if territory:
         loss_terms.append(f"地盘=FLAME 支撑面+{territory_dilate}px（网格外不看）")
     if nv_spill > 0:
@@ -665,14 +652,15 @@ def run_settings(settings, ctx, cfg) -> int:
 
     if cap_t > 0 or cap_n > 0:
         scale_cap = ScaleCap(cap_t / 1000.0, cap_n / 1000.0, avatar=avatar)
-        print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm（每步投影）")
+        print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm"
+              "（constraint，每步硬投影，无梯度）")
     cap_on = float(settings.offset_cap_normal_mm or 0.0)
     cap_ot = float(settings.offset_cap_tangent_mm or 0.0)
     if cap_on > 0 or cap_ot > 0:
         offset_guard = OffsetBound(cap_on / 1000.0, cap_ot / 1000.0,
                                    basis=True, avatar=avatar)
         print(f"  偏移边界: 法向 {cap_on:g} mm / 切向 {cap_ot:g} mm"
-              f"（每步投影，含基）")
+              "（constraint，每步硬投影，含位置基，无梯度）")
     post_step = chain(offset_guard, scale_cap, densify_hook)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
@@ -699,7 +687,7 @@ def run_settings(settings, ctx, cfg) -> int:
     save_ply(avatar, final_ply)
     print(f"\n最终模型：{final_ply}（累计 {ckpt.elapsed():.1f}s）")
     if geo_reg is not None and getattr(geo_reg, "diffuse_calls", 0):
-        print(f"  UV扩散 : {geo_reg.diffuse_calls} 次，"
+        print(f"  UV扩散(post_step，无梯度): {geo_reg.diffuse_calls} 次，"
               f"累计更新 {geo_reg.diffuse_texels} 个 texel")
 
     # 摘要 / 报告 / 装入 models/：与其他训练入口共用（pipeline/promote.py）
