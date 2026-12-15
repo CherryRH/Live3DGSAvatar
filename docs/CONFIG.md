@@ -32,7 +32,7 @@
 |---|---|
 | `init.init_scaling` / `init.init_opacity` | 球状初始化；盘状改用 `init_scale_tangent/normal` |
 | `iterations` / `batch_size` / `xyz_lr` | 步数、批、位置学习率（`null`=默认） |
-| `mask` | 阶段损失 mask（`kind=surface/head/full`；fit/repair 各一份，默认 `head`/`dilate=0`；`init` 时可用 `--fit-mask/--repair-mask` 写入 profile.masks） |
+| `mask` | 阶段损失 mask。**`kind/dilate` 的权威来源是 `profile.masks[stage]`**（`init` 的 `--fit-mask/--fit-mask-dilate`、`--repair-mask/--repair-mask-dilate` 写入；fit/repair 各一份）；阶段模板里的 `kind/dilate` 只是旧入口/无 profile 时的 fallback，实例里的 `mask.kind/dilate` 不覆盖 profile。`outside_alpha` 仍是训练超参，可由模板/实例覆盖 |
 | `freeze_xyz` / `freeze_rotation` | 冻结 `xyz/xyz_b`、`rotation/rotation_b`（几何消融；默认 false） |
 | `scale_cap_mm` / `scale_cap_normal_mm` | 高斯尺度硬上限（切向/法向毫米，0=不限；每步投影） |
 | `offset_cap_normal_mm` / `offset_cap_tangent_mm` | 局部偏移硬边界（法向/切向毫米，0=不限；每步投影 `xyz` 与 `xyz_b`） |
