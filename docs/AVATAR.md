@@ -55,6 +55,11 @@ avatars/<subject>/<name>-<N>/
 # fit：训练稳定头层，产物进 models/model_fit.ply（训练完只读）
 # 不给 --config 就用 configs/stages/fit.yaml 的默认值
 ./avatar.sh train avatars/user1/avatar --stage fit
+# 完整预填的 fit 实例模板（所有键 + 当前 crh 冻结实验值，复制后改）：
+cp configs/instances/fit_template.yaml /tmp/my_fit.yaml
+./avatar.sh train avatars/user1/avatar --stage fit --config /tmp/my_fit.yaml
+# 注意：mask.kind/dilate 属于 profile.masks.fit，实例里的这两个值不覆盖；
+# 要改 mask 用 init 的 --fit-mask/--fit-mask-dilate 或改 profile。
 # rgb 变体 = 实例覆盖（不是新模板）
 ./avatar.sh train avatars/user1/avatar-rgb --stage fit --config configs/instances/rgb.yaml
 
