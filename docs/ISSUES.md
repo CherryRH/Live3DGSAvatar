@@ -24,6 +24,20 @@
 
 ---
 
+## I-2026-12-15-color-lighting  **待定**
+
+- **现象**：固定单相机、冻结 xyz 时，`color_b` + `weight_module` 的跨 pose 颜色幅度
+  明显大于几何自由模型；相机绕转后侧脸/头发出现灰白和杂色。把当前模型的
+  `color_b` 清零（不重训）时，5 帧 PSNR 从 31.55→16.55（frozen-alpha-cap）、
+  33.06→21.08（head-long），说明现有解的颜色主要落在 pose 基而不是 base texture。
+- **判断**：模型没有 view-dependent color（SH degree 0，MLP 输入是 blendshape，
+  不是相机）。单相机下 pose 与视角绑定，颜色/光照差异可被 pose 条件颜色基吸收；
+  这是颜色、光照与几何的 3D 可识别性问题，冻结 xyz 保几何时更明显。
+- **结论**：记录为后期重要课题，暂不解决；先保证几何与完整流程跑通。
+  后续优先选光照条件更好的公开数据集（如 NeRSemble）验证，再决定是否需要
+  多视角/静态颜色基约束。细节见
+  [`report/2026-12-14-anisotropy-scatter-root-cause.md`](../report/2026-12-14-anisotropy-scatter-root-cause.md)。
+
 ## I-2026-12-14-regions-head-mask  **已解决**
 
 - **现象**：`region_masks.npz` 的 `support` 来自逐帧人像解析（衣服/头发 mask +

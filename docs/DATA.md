@@ -204,26 +204,74 @@ RDF 仓库（RealDenseFace）现在是 `submodules/RealDenseFace`（git submodul
 `scripts/rdf_dump.py` / `scripts/rdf_bridge.py` 的默认 `--rdf-root` 指向它。
 它需要独立的 `realdenseface` 环境与自己的 CUDA 扩展，**不装进 `live3dgs`**。
 
-## 10. NeRSemble v2（外部测试数据集）
+## 10. NeRSemble（公开多视角数据集）
 
-官方下载器在 `submodules/nersemble-data`（只含代码，不含数据）：
+NeRSemble 需要先在[官网申请访问](https://tobias-kirschstein.github.io/nersemble/)；
+通过后会收到一个 `NERSEMBLE_*` 下载 URL。**主数据不带 FLAME tracking**，
+且全量超过 1.5 TB；按 participant/sequence/camera 选子集。数据许可为
+申请制、教育/研究用途、禁止转发；数据放 `datasets/`（gitignore），不要入库。
+
+### 10.1 官方 v2：下载原始多视角
+
+兼容器在 `submodules/nersemble-data`（代码，不含数据）：
 
 ```bash
-pip install -e submodules/nersemble-data   # 或 pip install submodules/nersemble-data
-# 访问申请通过后，把 URL 写入 ~/.config/nersemble_data/.env
+pip install -e submodules/nersemble-data
+# 申请通过后，把 URL 写入 ~/.config/nersemble_data/.env：
+# NERSEMBLE_DATA_URL = "..."
 nersemble-data list
-nersemble-data download /path/to/nersemble --participant 393 --camera 222200037
+nersemble-data download /path/to/nersemble --participant 393 \
+  --camera 222200037 --sequence EMO-1-shout+laugh --assets images calibration
 ```
 
-数据布局：`<pid>/sequences/<seq>/images/cam_<serial>.mp4`，
-`<pid>/calibration/camera_params.json`（`world_2_cam`，OpenCV 约定），
-以及 color calibration / metadata / 背景图。**主数据集不带 FLAME tracking**；
-只有 Mono FLAME Avatar benchmark 为 5 个人提供 `flame2023_tracking_v2`。
-因此 NeRSemble 测试需要先做"tracking + 视频 → 本仓库数据集"的转换
-（计划放在 `experiments/nersemble/`，不在内核里硬编码 NeRSemble 格式）。
-`submodules/RealDenseFace/preprocess_nersemble_v2.py` 已经能把 raw v2 的
-16 路视频做成共享 FLAME tracking（`flame_tracking/<seq>/tracking_results.npz`），
-可以直接作为转换器的输入。
+布局：`<pid>/sequences/<seq>/images/cam_<serial>.mp4`、
+`<pid>/calibration/camera_params.json`（`world_2_cam`，OpenCV 约定）；
+另有 color calibration、metadata、背景图。`--assets` 可只取
+`images calibration`。主数据无 FLAME tracking；`submodules/RealDenseFace/
+preprocess_nersemble_v2.py` 可对 raw v2 做 16 路共享跟踪，输出
+`flame_tracking/<seq>/tracking_results.npz`，但还要转换成
+`datasets/<subject>/render_inputs.npz` + `images/`，转换器尚未入库
+（计划在 `experiments/nersemble/`）。
 
-数据许可：申请制、教育/研究用途、禁止转发；数据放 `datasets/`（gitignore），
-不要入库。
+### 10.2 GaussianAvatars 预处理数据（9 个 subject）
+
+[GaussianAvatars 的下载说明](https://github.com/ShenhanQian/GaussianAvatars/blob/main/doc/download.md)
+提供 9 个 subject 的**预处理 NeRSemble**：
+
+- LRZ 直链或 OneDrive（OneDrive 需按 README 申请）；
+- 解压到 `data/`；FLAME 2023 资产按他们的说明放到
+  `flame_model/assets/flame/flame2023.pkl` 与 `FLAME_masks.pkl`；
+- 训练目录名形如
+  `data/UNION10_<subject>_EMO1234EXP234589_v16_DS2-0.5x_lmkSTAR_teethV3_SMOOTH_offsetS_whiteBg_maskBelowLine`；
+- 这是 **多视角** 数据集（16 路），FLAME 参数含 `static_offset`，
+  相机/网格组织与我们的单相机 `render_inputs.npz` 不同；要直接用于本仓库
+  需要先做格式转换（计划 `experiments/nersemble/`）。它更适合复现
+  GaussianAvatars 的多视角训练，不适合原样喂给当前单相机 fit。
+
+### 10.3 Mono FLAME Avatar Benchmark（当前单相机管线的首选入口）
+
+[NeRSemble Benchmark](https://github.com/tobias-kirschstein/nersemble-benchmark)
+额外提供 5 个 subject 的**单相机** FLAME tracking benchmark：
+
+- participant：393/404/461/477/486；
+- 训练相机固定 `222200037`；
+- 18 个训练序列 + 4 个测试序列，约 144 MB 总计；训练/测试帧与
+  `flame2023_tracking_v2`（含 shape/expression/rotation/jaw/eyes/neck/translation）
+  均提供；图像 512×512，背景已去除；
+- 申请同一个 NeRSemble 访问后，按 benchmark README 把
+  `NERSEMBLE_BENCHMARK_URL` 写入 `~/.config/nersemble_benchmark/.env`，安装
+  `pip install nersemble_benchmark` 后运行：
+
+```bash
+nersemble-benchmark-download /path/to/benchmark mono_flame_avatar
+```
+
+它与我们当前“单相机 + 逐帧 FLAME mesh/驱动参数”的管线最接近，且数据量小；
+仍需把 benchmark 的 tracking/image 转成我们的 `datasets/<name>/` 格式
+（同一套转换器目标，尚未入库）。
+
+### 10.4 建议顺序
+
+1. 先用 10.3 的 Mono FLAME Benchmark 跑通公开数据集头壳流程（最小改动）；
+2. 若要做 GaussianAvatars 同口径的多视角/大角度对照，再用 10.2；
+3. 10.1 的原始 v2 用于我们自己的跟踪/预处理实验，注意 16 路跟踪成本。
