@@ -27,6 +27,7 @@ training:
     scene_extent: 1.0
     lr_scale: 1.0
     blend_start: 0
+    update_front_only: false
     lr:
       xyz: {start: 0.0008, final: 0.000008, steps: 30000}
       xyz_b: {start: 0.00004, final: 0.0000004, steps: 30000}

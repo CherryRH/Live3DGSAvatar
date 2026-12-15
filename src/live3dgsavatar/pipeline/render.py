@@ -60,6 +60,8 @@ class RenderSetup:
     #: 单独监督的权重：只在 `loss_mask`（E1 的 outside 域）内算。
     torso_l1: float = 0.0
     torso_ssim: float = 0.0
+    #: 训练时只让朝向相机的绑定面高斯接收梯度；渲染仍用全部高斯。
+    update_front_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,8 +73,9 @@ class ForwardBundle:
 
     @classmethod
     def from_setup(cls, setup: RenderSetup) -> "ForwardBundle":
-        del setup                      # 兼容旧调用签名；选项不再依赖 setup
-        return cls(base_train=ForwardOptions(build_graph=True),
+        return cls(base_train=ForwardOptions(
+                       build_graph=True,
+                       update_front_only=setup.update_front_only),
                    base_eval=ForwardOptions())
 
 

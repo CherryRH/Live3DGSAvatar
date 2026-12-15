@@ -20,6 +20,12 @@ from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
 from support import patched
 
 
+def test_forward_bundle_applies_front_only_to_training_only() -> None:
+    bundle = ForwardBundle.from_setup(RenderSetup(update_front_only=True))
+    assert bundle.base_train.update_front_only is True
+    assert bundle.base_eval.update_front_only is False
+
+
 # ----------------------------------------------------------------- 夹具 --
 
 def _camera(w=8, h=8):

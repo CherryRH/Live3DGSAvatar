@@ -300,3 +300,10 @@ def test_l1_comes_from_stage_template(tmp_path) -> None:
     assert s.l1_weight == pytest.approx(1.0)
     cfg = _cfg(tmp_path, **{"train.pipeline.l1": 0.35})
     assert build_settings(_args(), cfg).l1_weight == pytest.approx(0.35)
+
+
+def test_update_front_only_comes_from_config(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.update_front_only is False
+    cfg = _cfg(tmp_path, **{"train.pipeline.update_front_only": True})
+    assert build_settings(_args(), cfg).update_front_only is True

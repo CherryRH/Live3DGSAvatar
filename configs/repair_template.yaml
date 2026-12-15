@@ -22,6 +22,8 @@ training:
     # （user-01/02 实测 repair 比 fit 低约 1 dB）。0.2 让 repair 只做局部补全。
     lr_scale: 0.2
     blend_start: 0
+    # 训练时只让朝向相机的绑定面高斯接收梯度；渲染仍用全部高斯。
+    update_front_only: false
     lr:
       # repair 的 xyz 用低 lr；其余组沿用 fit 的默认计划，再由 lr_scale 统一缩放。
       xyz: {start: 0.0002, final: 0.00002, steps: 30000}

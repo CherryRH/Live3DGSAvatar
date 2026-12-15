@@ -91,3 +91,38 @@ def test_frontface_does_not_use_last_face_for_unbound_rows() -> None:
     # 两行都应保留（fallback 用旋转最扁轴 = +z，正对相机）
     assert torch.allclose(out.opacity, gaussians.opacity), (
         "未绑定行被 -1 索引到了最后一个面（法线 -z），整组被剔除")
+
+
+def test_front_only_gradient_mask_keeps_values_but_filters_back() -> None:
+    """新开关：全部高斯仍参与数值渲染，但背向相机的行不接收梯度。"""
+    from live3dgsavatar.core.render.frontface import (
+        detach_back_gaussians, frontface_mask)
+    from live3dgsavatar.core.types import Camera, GaussianSet, Mesh
+
+    verts = torch.tensor([[
+        [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0],      # tri 0 → +z
+        [-1.0, -1.0, 1.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0],      # tri 1 → -z
+    ]])
+    faces = torch.tensor([[0, 1, 2], [3, 4, 5]])
+    mesh = Mesh(verts=verts, faces=faces, uvs=torch.zeros(6, 2),
+                uv_faces=faces)
+    K = torch.tensor([[[50.0, 0.0, 4.0], [0.0, 50.0, 4.0], [0.0, 0.0, 1.0]]])
+    camera = Camera(K=K, w2c=torch.eye(4)[None], width=8, height=8)
+    xyz = torch.tensor([[[0.0, 0.0, -2.0], [0.0, 0.0, -2.0]]],
+                       requires_grad=True)
+    gaussians = GaussianSet(
+        xyz=xyz,
+        rotation=torch.tensor([[[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]),
+        scaling=torch.tensor([[[0.01, 0.01, 0.0001], [0.01, 0.01, 0.0001]]]),
+        opacity=torch.ones(1, 2, 1),
+        color=torch.zeros(1, 2, 1, 3),
+        space="world")
+
+    front = frontface_mask(gaussians, camera, mesh, torch.tensor([0, 1]))
+    assert front.tolist() == [[True, False]]
+    out = detach_back_gaussians(gaussians, front)
+    assert torch.allclose(out.xyz, xyz)
+    out.xyz.sum().backward()
+    assert xyz.grad is not None
+    assert float(xyz.grad[0, 0].abs().sum()) > 0
+    assert float(xyz.grad[0, 1].abs().sum()) == 0

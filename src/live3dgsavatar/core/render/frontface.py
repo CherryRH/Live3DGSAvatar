@@ -15,6 +15,8 @@ import torch.nn.functional as F
 
 from ..types import Camera, GaussianSet
 
+__all__ = ["frontface_gaussians", "frontface_mask", "detach_back_gaussians"]
+
 
 def _quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     q = F.normalize(q, dim=-1)
@@ -29,15 +31,11 @@ def _quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
     ], dim=-2)
 
 
-def frontface_gaussians(gaussians: GaussianSet, camera: Camera,
-                        mesh=None, face_id=None) -> GaussianSet:
-    """把背向相机的高斯 opacity 置 0（保留参数，不破坏梯度/存储）。
-
-    高斯的旋转轴方向有 ± 二义性；若给出 mesh/face_id，直接用
-    绑定面的几何法线判断朝向，避免把正面一起剔掉。
-    """
+def frontface_mask(gaussians: GaussianSet, camera: Camera,
+                   mesh=None, face_id=None) -> torch.Tensor:
+    """哪些高斯朝向相机；`[B,N]` bool。绑定行用面法线，未绑定行用最扁轴。"""
     if gaussians.space != "world":
-        raise ValueError("frontface_gaussians 需要世界空间高斯")
+        raise ValueError("frontface_mask 需要世界空间高斯")
     if mesh is not None and face_id is not None:
         # `face_id = -1` 是"未绑定/自由行"的哨兵值。负索引会被 PyTorch 当成
         # 从末尾取，静默用**最后一个三角面**的法线剔掉整组行（肩壳会整块消失）。
@@ -61,4 +59,44 @@ def frontface_gaussians(gaussians: GaussianSet, camera: Camera,
         normal = (rot * onehot[..., None, :]).sum(-1)  # [B,N,3]
     view = camera.position.to(normal.device, normal.dtype)[:, None, :] - gaussians.xyz
     front = (normal * view).sum(-1) > 0                 # [B,N]
+    return front
+
+
+def detach_back_gaussians(gaussians: GaussianSet,
+                          front: torch.Tensor) -> GaussianSet:
+    """让 `front=False` 的高斯照常渲染，但其梯度贡献为 0。
+
+    与 `frontface_gaussians`（渲染时把背面 opacity 置 0）不同：这里不改任何
+    数值，只把背面字段 detach，用于"全量渲染、只更新前表面"的训练对照。
+    """
+    if front.shape != gaussians.xyz.shape[:2]:
+        raise ValueError(
+            f"front 形状应为 {tuple(gaussians.xyz.shape[:2])}，"
+            f"实际 {tuple(front.shape)}")
+
+    def masked(value: torch.Tensor) -> torch.Tensor:
+        m = front
+        while m.ndim < value.ndim:
+            m = m.unsqueeze(-1)
+        return torch.where(m, value, value.detach())
+
+    return replace(
+        gaussians,
+        xyz=masked(gaussians.xyz),
+        rotation=masked(gaussians.rotation),
+        scaling=masked(gaussians.scaling),
+        opacity=masked(gaussians.opacity),
+        color=masked(gaussians.color))
+
+
+def frontface_gaussians(gaussians: GaussianSet, camera: Camera,
+                        mesh=None, face_id=None) -> GaussianSet:
+    """把背向相机的高斯 opacity 置 0（保留参数，不破坏梯度/存储）。
+
+    高斯的旋转轴方向有 ± 二义性；若给出 mesh/face_id，直接用
+    绑定面的几何法线判断朝向，避免把正面一起剔掉。
+    """
+    if gaussians.space != "world":
+        raise ValueError("frontface_gaussians 需要世界空间高斯")
+    front = frontface_mask(gaussians, camera, mesh, face_id)
     return replace(gaussians, opacity=gaussians.opacity * front[..., None])

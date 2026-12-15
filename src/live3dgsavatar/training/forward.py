@@ -32,6 +32,8 @@ class ForwardOptions:
     Attributes:
         build_graph: 是否保留计算图（训练 True，验证/评测 False）。
         frontface: 是否剔除背面高斯（几何初始化/排查时可用）。
+        update_front_only: 是否只让朝向相机的绑定面高斯接收梯度
+            （仍然渲染全部高斯；渲染结果不变）。
         clamp_max_scale: 切向尺度硬上限（米）；``None`` 表示不裁。
         rows: 可选 ``[N]`` bool；只把这些行送进光栅化（用于单独监督一部分
             高斯，例如只渲躯干）。``None`` 表示全部。
@@ -39,6 +41,7 @@ class ForwardOptions:
 
     build_graph: bool = False
     frontface: bool = False
+    update_front_only: bool = False
     clamp_max_scale: float | None = None
     rows: object | None = None
 
@@ -64,7 +67,8 @@ def forward_avatar(avatar: "GaussianAvatar", rasterizer: "SimpleRasterizer",
     from ..core.render.frontface import frontface_gaussians
 
     opts = options or ForwardOptions()
-    if (opts.frontface or opts.clamp_max_scale is not None
+    if (opts.frontface or opts.update_front_only
+            or opts.clamp_max_scale is not None
             or opts.rows is not None):
         from ..core.types import GaussianSet
 
@@ -73,6 +77,11 @@ def forward_avatar(avatar: "GaussianAvatar", rasterizer: "SimpleRasterizer",
             gs.scaling = gs.scaling.clamp(max=float(opts.clamp_max_scale))
         if opts.frontface:
             gs = frontface_gaussians(gs, camera, mesh, avatar.binding_face_id)
+        if opts.update_front_only:
+            from ..core.render.frontface import (detach_back_gaussians,
+                                                 frontface_mask)
+            front = frontface_mask(gs, camera, mesh, avatar.binding_face_id)
+            gs = detach_back_gaussians(gs, front)
         if opts.rows is not None:
             rows = opts.rows.to(gs.xyz.device).bool()
             if int(rows.numel()) != int(gs.num_gaussians):

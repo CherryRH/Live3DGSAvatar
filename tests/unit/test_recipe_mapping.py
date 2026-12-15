@@ -59,6 +59,7 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
                 "lr": {"xyz": {
                     "start": 2e-4, "final": 2e-5, "steps": 30000}},
                 "freeze": {"xyz": True},
+                "update_front_only": True,
             },
             "split": {"test_ratio": 0.2},
             "merge_tex": 384,
@@ -90,6 +91,7 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
     assert cfg.get("train.pipeline.lr.xyz.final") == pytest.approx(2e-5)
     assert cfg.get("train.pipeline.merge_tex") == 384
     assert cfg.get("train.pipeline.freeze.xyz") is True
+    assert cfg.get("train.pipeline.update_front_only") is True
     assert cfg.get("train.pipeline.test_ratio") == pytest.approx(0.2)
     assert cfg.get("train.pipeline.mask.kind") == "full"
     assert cfg.get("train.pipeline.mask.outside_alpha") == pytest.approx(0.2)

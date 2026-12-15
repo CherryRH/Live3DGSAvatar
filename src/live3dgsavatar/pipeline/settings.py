@@ -138,6 +138,8 @@ class TrainSettings:
     iterations: int
     batch_size: int
     blend_start: int
+    #: 训练时只更新朝向相机的绑定面高斯（渲染仍用全部高斯）。
+    update_front_only: bool
     #: 位置类学习率的尺度（`ParameterPlan` 用它归一化到场景尺寸）。
     scene_extent: float
     #: 合并/初始化后的 UV 容量（avatar 的 `merge_tex`）；`None` = 用模型结构里的值。
@@ -279,6 +281,7 @@ _RECIPE_TO_CFG = {
     "training.optimization.scene_extent": "train.pipeline.scene_extent",
     "training.optimization.lr_scale": "train.pipeline.lr_scale",
     "training.optimization.blend_start": "train.pipeline.blend_start",
+    "training.optimization.update_front_only": "train.pipeline.update_front_only",
     "training.optimization.lr.xyz.start": "train.pipeline.lr.xyz.start",
     "training.optimization.lr.xyz.final": "train.pipeline.lr.xyz.final",
     "training.optimization.lr.xyz.steps": "train.pipeline.lr.xyz.steps",
@@ -379,6 +382,7 @@ def _check_required(cfg) -> None:
     for path in (
             "train.pipeline.iterations", "train.pipeline.batch_size",
             "train.pipeline.blend_start", "train.pipeline.scene_extent",
+            "train.pipeline.update_front_only",
             "train.pipeline.test_ratio", "train.pipeline.mask_weight",
             "train.pipeline.l1", "train.pipeline.ssim_weight",
             "train.pipeline.lpips_weight", "train.pipeline.lpips_from",
@@ -720,6 +724,9 @@ def build_settings(args, cfg) -> TrainSettings:
                                "train.pipeline.alpha_weight", 0.0, float))
     l1_weight = float(_pick(args, "l1_weight", cfg,
                             "train.pipeline.l1", 1.0, float))
+    update_front_only = bool(_pick(
+        args, "update_front_only", cfg,
+        "train.pipeline.update_front_only", False, bool))
 
     max_frames = cfg.get("train.pipeline.max_frames", None)
     if max_frames is not None and int(max_frames) <= 0:
@@ -764,7 +771,8 @@ def build_settings(args, cfg) -> TrainSettings:
         model_cfg=model_cfg, init_path=init_path,
         mask=mask_spec, outside_alpha=outside_alpha,
         iterations=iterations, batch_size=batch_size,
-        blend_start=blend_start, scene_extent=scene_extent, merge_tex=merge_tex,
+        blend_start=blend_start, scene_extent=scene_extent,
+        update_front_only=update_front_only, merge_tex=merge_tex,
         densify=densify,
         split_mode=split_mode,
         monitor_frames=monitor_frames, test_ratio=test_ratio, eval_every=eval_every,

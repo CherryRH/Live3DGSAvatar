@@ -415,7 +415,10 @@ def run_settings(settings, ctx, cfg) -> int:
         nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
         territory=territory, territory_dilate=territory_dilate,
         mask_out=(mask_out if territory else 0.0),
-        geometry=geo_reg)
+        geometry=geo_reg,
+        update_front_only=bool(settings.update_front_only))
+    if settings.update_front_only:
+        print("  梯度   : 只更新朝向相机的绑定面高斯（渲染仍用全部高斯）")
     forwards = ForwardBundle.from_setup(setup)
 
     from live3dgsavatar.data.masks import mask_filename
