@@ -25,7 +25,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="未训练的 UV 初始化模型")
     p.add_argument("--subject", required=True)
     p.add_argument("--out-dir", required=True)
-    p.add_argument("--model-config", default=str(REPO_ROOT / "configs" / "model.yaml"))
+    p.add_argument("--model-config", default=str(REPO_ROOT / "configs" / "fit_template.yaml"))
     p.add_argument("--device", default="cuda")
     args = p.parse_args(argv)
 

@@ -1,23 +1,24 @@
 # 训练
 
-## 1. 三个阶段
+## 1. 两个阶段
 
 | 阶段 | 输入 | 产物 | 说明 |
 |---|---|---|---|
-| `init` | `profile.structure` + `stages/fit.yaml::init` | `stages/01-init/model.ply` | UV 绑定 + 初始化，不训练 |
-| `fit` | init 模型 + 数据 | `models/model_fit.ply` | 稳定头层（surface mask + 新视角监督） |
+| `fit`（含自动初始化） | fit 模板结构/`init:` + 数据 | `stages/00-init/` 起点 + `models/model_fit.ply` | 自动建包、UV 绑定初始化，再训练稳定头层 |
 | `repair` | fit 模型 + 修复图 | `models/model_repair.ply` | 大角度补全（低 lr + 修复图混采） |
 
-依赖是**填坑式**：`fit → init`、`repair → fit`，都在同一个 avatar 里；
-不接受从别的 avatar 借头层（要复用就 `copy` 整个 avatar）。
+依赖是**填坑式**：`fit` 是第一个阶段（自动初始化），`repair → fit`，都在同一个
+avatar 里；不接受从别的 avatar 借头层（要复用就 `copy` 整个 avatar）。
+`repair` 对不存在的 avatar 不能自行初始化。
 
 ## 2. 命令
 
 ```bash
-./avatar.sh init  --dataset user1 --name avatar [--fit-mask full] [--repair-mask full]
-./avatar.sh train avatars/user1/avatar --stage fit [--config configs/instances/rgb.yaml]
+./avatar.sh train avatars/user1/avatar --stage fit [--config /tmp/my_fit.yaml]
 ./avatar.sh repair avatars/user1/avatar [--force]
-./avatar.sh train avatars/user1/avatar --stage repair [--iterations N]
+./avatar.sh train avatars/user1/avatar --stage repair [--config /tmp/my_repair.yaml]
+# 省略 --stage 时使用 configs/system.yaml 的 avatar.default_stage（当前 fit）
+./avatar.sh train avatars/user1/avatar
 ```
 
 `train` 成功后默认自动评测该阶段一次（`stratified` 200 帧，产物进
@@ -26,13 +27,16 @@
 
 - 阶段已训练时 `train` 会拒绝；重训用 `--force`（删旧）或先
   `copy --reset-from <stage>`（保留旧版本）。**没有步数续训**：步数由早停决定。
-- `--config` 只接受**实例覆盖**（键同阶段模板），不是新模板。
+- `--config` 是用户复制模板后修改的完整参数文件；训练参数只走模板 + 该文件。
+- `fit` 的目标目录不存在时会自动创建 avatar、写入 profile（含 structure/masks）
+  并生成内部起点；`--dataset` 可覆盖默认的数据集名（默认取路径里的 subject）。
 
 ## 3. 参数
 
-- 阶段模板：`configs/stages/{init,fit,repair}.yaml`，是**完整默认值**。
-- 初始化方式（球/盘、尺度、opacity）是 fit 的阶段参数：`fit.yaml::init`。
-- 形状（tex/D/K/MLP/SH）在 `configs/model.yaml`，`init` 时写进 `profile.structure`。
+- 阶段模板：`configs/{fit,repair}_template.yaml`，是**完整默认值**。
+- 初始化方式（球/盘、尺度、opacity）是 fit 参数：`fit_template.yaml::init`。
+- 形状（tex/D/K/MLP/SH）显式在 `fit_template.yaml::structure`，首次 fit 写进
+  `profile.structure`；repair 继承，不自行初始化。
 - 完整取值顺序见 [`CONFIG.md`](CONFIG.md)。
 
 ## 4. 训练内部

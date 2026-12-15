@@ -5,16 +5,15 @@
 
 ## 训练分阶段
 
-头层按 `init → fit → repair` 三个阶段训练，产物是一个 **avatar 包**：
+头层按 `fit → repair` 两个阶段训练，产物是一个 **avatar 包**：
 
 | 阶段 | 做什么 | 产物 |
 |---|---|---|
-| `init` | 建 UV 绑定 + 按阶段参数初始化 | `stages/01-init/` |
-| `fit` | 稳定头壳（head mask = FLAME 颈部环以上 + 新视角监督） | `models/model_fit.ply` |
+| `fit` | 自动初始化 avatar + 稳定头壳（head mask = FLAME 颈部环以上 + 新视角监督） | `models/model_fit.ply` |
 | `repair` | 在 fit 上补大角度（修复图混采） | `models/model_repair.ply` |
 
-形状（tex/D/K/MLP）在 `init` 时写进 `profile.yaml`，之后所有模型自动按这个形状；
-初始化方式（球/盘）属于 fit 的阶段参数（`configs/stages/fit.yaml`）。
+形状（tex/D/K/MLP）来自 `configs/fit_template.yaml` 的 `structure`，在第一次 fit
+自动写进 `profile.yaml`；初始化方式（球/盘）也在 fit 模板里。
 
 两条扩展路线（`unified` 静态躯干、`growth` 自由肩壳）已隔离到 `experiments/`，
 不参与内核重构；需要时再整合。
@@ -27,8 +26,7 @@
 详见 [`docs/AVATAR.md`](docs/AVATAR.md)。
 
 ```bash
-./avatar.sh init  --dataset user1 --name avatar            # 建包 + UV 初始化
-./avatar.sh train avatars/user1/avatar --stage fit         # fit（默认参数）
+./avatar.sh train avatars/user1/avatar --stage fit         # 自动建包 + 初始化 + fit
 ./avatar.sh train avatars/user1/avatar --stage repair       # repair（依赖 fit）
 ./avatar.sh eval  avatars/user1/avatar --stage repair --frames 200
 ./avatar.sh ls                                             # 一行一个模型清单
@@ -63,8 +61,7 @@ bash build_dataset.sh --video videos/<对象> --name <对象>
 bash build_dataset.sh --video videos/<对象> --name <对象>
 bash build_dataset.sh --video videos/<对象> --name <对象> --remove-clothes
 
-# 头层三阶段（产物进 avatars/<对象>/<名字>/）
-./avatar.sh init  --dataset <对象> --name <名字>
+# 头层两阶段（产物进 avatars/<对象>/<名字>/；路径不存在时自动建包）
 ./avatar.sh train avatars/<对象>/<名字> --stage fit
 ./avatar.sh train avatars/<对象>/<名字> --stage repair
 
@@ -83,19 +80,20 @@ python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mo
 
 | 命令 | 作用 |
 |---|---|
-| `./avatar.sh` | 唯一训练/评测入口（init/fit/repair、eval、import、copy、verify、gc） |
+| `./avatar.sh` | 唯一训练/评测入口（fit/repair、eval、import、copy、verify、gc） |
 | `python scripts/render_test.py` | 直接评测某个 PLY（旧模型对照/临时实验） |
 | `python scripts/build_dataset.py` | 构建数据集（视频 → 帧/mask/缓存） |
 
 ## 配置
 
-取值顺序：命令行 > `configs/local.yaml` > 仓库配置 > 代码兜底。
+训练参数：`configs/<stage>_template.yaml` < 用户 `--config` 文件。
+`avatar train` 不给 `--stage` 时用 `configs/system.yaml` 的 `avatar.default_stage`（fit）。
 
 | 文件 | 内容 |
 |---|---|
-| `configs/stages/{init,fit,repair}.yaml` | 三个阶段的**完整默认参数** |
-| `configs/instances/*.yaml` | 实例覆盖（变体实验，如 rgb 效果） |
-| `configs/system.yaml` / `render.yaml` / `model*.yaml` | 路径、设备、渲染、形状模板 |
+| `configs/{fit,repair}_template.yaml` | 两个阶段的**完整默认参数**（fit 含 `structure`） |
+| `configs/instances/*.yaml` | 用户复制模板后的变体/覆盖（--config） |
+| `configs/system.yaml` / `render.yaml` | 路径、设备、渲染、默认训练阶段 |
 
 完整字段说明见 [`docs/CONFIG.md`](docs/CONFIG.md)。
 

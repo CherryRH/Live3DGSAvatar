@@ -29,7 +29,8 @@ from live3dgsavatar.pipeline import apply_recipe  # noqa: E402
 from live3dgsavatar.pipeline.settings import (_RECIPE_META,  # noqa: E402
                                               _RECIPE_TO_CFG)
 
-RECIPES = sorted((REPO_ROOT / "configs" / "stages").glob("*.yaml")) + \
+RECIPES = [REPO_ROOT / "configs" / "fit_template.yaml",
+           REPO_ROOT / "configs" / "repair_template.yaml"] + \
     sorted((REPO_ROOT / "configs" / "instances").glob("*.yaml"))
 
 

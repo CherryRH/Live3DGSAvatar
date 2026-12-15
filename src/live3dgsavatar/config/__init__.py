@@ -105,7 +105,7 @@ _FALLBACK: dict[str, Any] = {
     "test.dump_diff": True,
     "render.video_fps": 30.0,
     "render.test_seed": 0,
-    # ---- 训练（configs/stages/*.yaml 的代码兜底默认值）----
+    # ---- 训练（configs/*_template.yaml 的代码兜底默认值）----
     "train.pipeline.enabled": True,
     # 已删除兜底：train.pipeline.iterations 50_000,
     # 已删除兜底：train.pipeline.batch_size 10,

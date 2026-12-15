@@ -1,6 +1,6 @@
 """一次训练 = 一个 `TrainJob`。
 
-这是内核的参数与产物入口：`init` / `fit` / `repair` 三个阶段都只构造 job，CLI 不再
+这是内核的参数与产物入口：`fit` / `repair` 两个阶段都只构造 job，CLI 不再
 把参数拼成 argv。当前 `run_job` 内部的编排仍复用 `train_head.run`（入口胶水还没拆完，
 B2 会把它换成真正的 `_prepare/_sources/_plan/...`），但**job 这一层的契约已经稳定**：
 
@@ -10,7 +10,7 @@ job = TrainJob(subject=..., dataset_dir=..., out_dir=..., structure=...,
 run_job(job)
 ```
 
-优先级：命令行开关 > `overrides` > `configs/stages/<stage>.yaml` > 代码兜底。
+优先级：命令行开关 > `overrides` > `configs/<stage>_template.yaml` > 代码兜底。
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 # Live3DGSAvatar —— 系统配置
 #
 # 本文件集中存放**路径类与设备类**配置；
-# 渲染参数见 configs/render.yaml，训练参数见 configs/stages/*.yaml。
+# 渲染参数见 configs/render.yaml，训练参数见 configs/*_template.yaml。
 # 字段说明见 docs/CONFIG.md。所有路径支持三种写法：
 #   1. 绝对路径                     /home/you/Datasets/INSTA
 #   2. 以 ~ 开头                     ~/Datasets/INSTA
@@ -15,6 +15,11 @@
 #   LIVE3DGS_DEVICE     → runtime.device
 #
 # 用 `python scripts/show_config.py` 查看**解析后**的最终值。
+
+# avatar：训练阶段入口默认值。
+avatar:
+  # `avatar train` 未显式给 --stage 时训练的阶段（稳定阶段）。
+  default_stage: fit
 
 paths:
   # 数据集根目录：每个子目录是一个数据集（<data_root>/<名字>/）。

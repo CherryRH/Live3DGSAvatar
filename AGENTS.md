@@ -14,13 +14,13 @@
 | `experiments/unified/` | **已隔离** | 原 `src/live3dgsavatar/unified`；3D 对照/复现，不进内核，见 `experiments/docs/UNIFIED.md` |
 | `experiments/growth/` | **已隔离** | 原 `src/live3dgsavatar/growth`；研究代码，见 `experiments/docs/GROWTH_STATUS.md` |
 | `experiments/torso/` | **已隔离** | 原 `data/torso_*` 与 `data/static_layer.py`；复合躯干仅作参考 |
-| `avatar/` | **新（B3）** | `init/fit/repair` 已接通；profile 持形状/mask/runtime，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
+| `avatar/` | **新（B3）** | `fit/repair` 已接通；首次 fit 自动建包/初始化，profile 持形状/mask/runtime 记录，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（subject→name→stage），网格视图保留；见 `docs/APP.md` |
 | `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`；其余入口已进 `src/` 或 `experiments/` |
 | `submodules/` | **git submodules** | `SyncFix`、`RealDenseFace`（RDF）、`nersemble-data`、`nvdiffrast`、`fused-ssim`；`diff-gaussian-rasterization` 仍是 vendored（RGBAvatar 改版无独立上游）。权重/数据不入库，见 `submodules/ATTRIBUTION.md` |
 | `report/` | 入库 | 只入库 `*.md`；图/视频/幻灯片不入库 |
 
-参数**目标**是唯一来源：`configs/stages/<stage>.yaml` + 实例覆盖 →
+参数**目标**是唯一来源：`configs/<stage>_template.yaml` + 用户 `--config` 覆盖 →
 `pipeline/settings.py`（未登记键直接报错）→ `TrainSettings`。
 **已知例外（登记在案，新增不得复制）**：`config/__init__.py` 仍有
 `train.pipeline.*` 兜底、`build_settings` 仍有字面量默认值、`--model-config/--device`
@@ -28,7 +28,7 @@
 
 ## 2. 新东西放哪里
 
-1. **新参数** → `configs/stages/*.yaml` 加键 → `pipeline/settings.py` 解析进
+1. **新参数** → `configs/*_template.yaml` 加键 → `pipeline/settings.py` 解析进
    `TrainSettings` → 消费者 → 测试 → 文档。五处缺一不算加完。
 2. **新算法** → 纯计算进 `core/`，数据集相关进 `data/`，损失/计划进 `training/`。
    `core/` 不做配置解析/文件 IO（已知例外：`AvatarConfig.from_yaml`，待迁）。
@@ -40,7 +40,7 @@
 | 改动 | 验证 |
 |---|---|
 | `core/` 数学、PLY | `python tests/run_tests.py tests/unit/test_deform.py tests/unit/test_ply.py` |
-| 训练/损失/数据源 | `python tests/run_tests.py tests/unit`；再 `./avatar.sh train <dir> --stage fit --iterations 50` |
+| 训练/损失/数据源 | `python tests/run_tests.py tests/unit`；再 `./avatar.sh train <dir> --stage fit --config <copy with iterations: 1>` |
 | 评测口径 | `python scripts/render_test.py --subject user1 --work-name avatar --dry-run`；同步 `docs/EVALUATION.md` |
 | avatar 包 | `./avatar.sh verify avatars/<s>/<n>`；`tests/unit/test_avatar_bundle.py` |
 | experiments | `python -m pytest experiments/tests`（独立 conftest） |
@@ -76,7 +76,7 @@ CUDA 扩展只在 `core/render/{rasterizer,faceid,normals}.py` 与
 - `pipeline/train_head.run_settings` 仍是单函数，拆分前不要往里加新机制。
 
 **已知例外（允许，但要登记）**：入口的 `train.pipeline.enabled` 与 `runtime.device`；
-`core/avatar.py::AvatarConfig.from_yaml`；`commands/avatar.py` 的 `_do_init/_do_eval`（待迁移）。
+`core/avatar.py::AvatarConfig.from_yaml`；`commands/avatar.py` 的 `_do_eval`（待迁移）。
 
 ## 6. 风格与纪律（评审会打回的那一类）
 

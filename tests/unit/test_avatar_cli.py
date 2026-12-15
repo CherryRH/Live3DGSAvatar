@@ -42,6 +42,13 @@ def _cfg(tmp_path: Path):
     return cfg
 
 
+def _profile_path(tmp_path: Path):
+    path = tmp_path / "av"
+    path.mkdir()
+    (path / "profile.yaml").write_text("schema: avatar/2\n", encoding="utf-8")
+    return path
+
+
 def _run_train(tmp_path: Path, *extra: str):
     calls = {"stage": [], "eval": []}
 
@@ -53,8 +60,9 @@ def _run_train(tmp_path: Path, *extra: str):
         calls["eval"].append((stage, frames))
         return {"stage": stage, "exit": 0}
 
+    path = _profile_path(tmp_path)
     args = cli.build_parser().parse_args(
-        ["train", str(tmp_path / "av"), "--stage", "fit", *extra])
+        ["train", str(path), "--stage", "fit", *extra])
     with mock.patch.object(avatar_pkg, "Bundle", _FakeBundle), \
             mock.patch.object(avatar_pkg, "run_stage", fake_stage), \
             mock.patch("live3dgsavatar.data.datasets.resolve_dataset_dir",
@@ -94,8 +102,9 @@ def test_train_eval_failure_keeps_training_success(tmp_path) -> None:
     def boom(*args, **kwargs):
         raise SystemExit("syncfix 炸了")
 
+    path = _profile_path(tmp_path)
     args = cli.build_parser().parse_args(
-        ["train", str(tmp_path / "av"), "--stage", "fit"])
+        ["train", str(path), "--stage", "fit"])
     with mock.patch.object(avatar_pkg, "Bundle", _FakeBundle), \
             mock.patch.object(avatar_pkg, "run_stage",
                               lambda *a, **k: Path("model.ply")), \
@@ -117,34 +126,49 @@ def test_train_rejects_bad_eval_frames(tmp_path) -> None:
 
 
 
-def test_init_has_per_stage_mask_flags() -> None:
-    args = cli.build_parser().parse_args([
-        "init", "--dataset", "u1", "--name", "a",
-        "--fit-mask", "full", "--fit-mask-dilate", "8",
-        "--repair-mask", "surface", "--repair-mask-dilate", "12"])
-    assert (args.fit_mask, args.fit_mask_dilate) == ("full", 8)
-    assert (args.repair_mask, args.repair_mask_dilate) == ("surface", 12)
-
-
 def test_eval_has_explicit_mask_flags() -> None:
     args = cli.build_parser().parse_args(
         ["eval", "av", "--mask", "full", "--mask-dilate", "4"])
     assert (args.mask, args.mask_dilate) == ("full", 4)
 
 
-def test_stage_mask_comes_from_profile() -> None:
-    from live3dgsavatar.avatar.train import stage_mask
-    from live3dgsavatar.data.masks import MaskSpec
+def test_train_defaults_to_fit_stage_from_system_config(tmp_path) -> None:
+    path = _profile_path(tmp_path)
+    calls = {"stage": []}
+    args = cli.build_parser().parse_args(["train", str(path), "--no-eval"])
+    with mock.patch.object(avatar_pkg, "Bundle", _FakeBundle), \
+            mock.patch.object(avatar_pkg, "run_stage",
+                              lambda *a, **k: (calls["stage"].append(k.get("stage")),
+                                               Path("model.ply"))[1]), \
+            mock.patch("live3dgsavatar.data.datasets.resolve_dataset_dir",
+                       lambda cfg, name: tmp_path):
+        assert cli._do_train(args, _cfg(tmp_path)) == 0
+    assert calls["stage"] == ["fit"]
 
-    bundle = SimpleNamespace(profile=SimpleNamespace(
-        mask_for=lambda stage: {"fit": {"kind": "full", "dilate": 8},
-                                "repair": {"kind": "surface", "dilate": 4}}[stage]))
-    assert stage_mask(bundle, "fit") == MaskSpec(kind="full", dilate=8)
-    assert stage_mask(bundle, "repair") == MaskSpec(kind="surface", dilate=4)
+
+def test_train_fit_auto_initializes_missing_avatar(tmp_path) -> None:
+    created = {}
+
+    def fake_create(root, *, dataset, name, subject, instance=None, cfg=None, device="cuda"):
+        created.update(root=root, dataset=dataset, name=name, subject=subject)
+        return _FakeBundle(Path(root) / subject / name)
+
+    path = tmp_path / "avatars" / "ds" / "new"
+    args = cli.build_parser().parse_args(
+        ["train", str(path), "--stage", "fit", "--no-eval"])
+    with mock.patch.object(avatar_pkg, "Bundle", _FakeBundle), \
+            mock.patch.object(avatar_pkg, "create_bundle", fake_create), \
+            mock.patch.object(avatar_pkg, "run_stage",
+                              lambda *a, **k: Path("model.ply")), \
+            mock.patch("live3dgsavatar.data.datasets.resolve_dataset_dir",
+                       lambda cfg, name: tmp_path):
+        assert cli._do_train(args, _cfg(tmp_path)) == 0
+    assert created == {"root": path.parent.parent, "dataset": "ds",
+                       "name": "new", "subject": "ds"}
 
 
-def test_stage_mask_absent_uses_stage_template() -> None:
-    from live3dgsavatar.avatar.train import stage_mask
-
-    bundle = SimpleNamespace(profile=SimpleNamespace(mask_for=lambda stage: {}))
-    assert stage_mask(bundle, "fit") is None
+def test_train_repair_cannot_auto_initialize(tmp_path) -> None:
+    args = cli.build_parser().parse_args(
+        ["train", str(tmp_path / "avatars" / "ds" / "new"), "--stage", "repair"])
+    with pytest.raises(SystemExit, match="不能自行初始化"):
+        cli._do_train(args, _cfg(tmp_path))

@@ -24,6 +24,21 @@
 
 ---
 
+## I-2026-12-15-fit-first-config  **已解决**
+
+- **现象**：avatar 训练参数分散在 `configs/stages/*.yaml`、`configs/model.yaml`、
+  `avatar init` 的 `--fit-mask/--repair-mask` 与 profile，mask/结构可能被
+  profile 或命令行覆盖；`fit` 本可自带初始化却拆出了单独 init。
+- **判断**：参数模板应为唯一默认来源，profile 只记录解析结果；fit 是第一个
+  阶段，结构随首次 fit 固定；repair 不允许自行初始化。
+- **结论**：默认参数迁到 `configs/{fit,repair}_template.yaml`（fit 含 `structure`），
+  用户复制后 `--config` 覆盖；删除 `configs/model.yaml`、`configs/stages/`、
+  `avatar init` 命令和 init 阶段；`avatar train` 的 fit 在目录不存在时自动建包，
+  `repair` 必须已有 fit；未指定 `--stage` 时用 `configs/system.yaml` 的
+  `avatar.default_stage`（fit）。训练 mask 来自模板/实例，成功后回写
+  `profile.masks[stage]` 作为评测记录。详见 [`docs/AVATAR.md`](AVATAR.md)、
+  [`docs/CONFIG.md`](CONFIG.md)。
+
 ## I-2026-12-15-color-lighting  **待定**
 
 - **现象**：固定单相机、冻结 xyz 时，`color_b` + `weight_module` 的跨 pose 颜色幅度

@@ -46,7 +46,7 @@ def resolve_structure_config(models_dir: Path, subject: str, work: str,
     1. `--model-config` 显式给出
     2. `<models_dir>/<subject>/<work>/config.yaml`（续训/复现已有模型）
     3. `<models_dir>/<subject>/*/config.yaml`（同对象下任一版本的结构）
-    4. 仓库模板 `configs/model.yaml`
+    4. 仓库模板 `configs/fit_template.yaml`（`structure` 块）
 
     Raises:
         FileNotFoundError: 以上都没有 —— 明确报错，而不是让人以为"数据没选对"
@@ -297,7 +297,7 @@ _RECIPE_TO_CFG = {
     "selection": "train.pipeline.selection",
     "novel_view": "train.pipeline.novel_view",
     "init": "train.pipeline.init",
-    # 通用训练键：阶段模板（configs/stages/*.yaml）要能完整表达默认值，
+    # 通用训练键：阶段模板（configs/*_template.yaml）要能完整表达默认值，
     # 不能依赖 configs/train.yaml 兜底（那是 unified/growth 的遗留全局）。
     "blend_start": "train.pipeline.blend_start",
     "scene_extent": "train.pipeline.scene_extent",
@@ -383,7 +383,7 @@ _BLOCK_KEYS = {
         "scale_soft", "scale_soft_mm", "basis_l2", "start"},
 }
 
-_RECIPE_META = ("recipe", "family", "name", "note")
+_RECIPE_META = ("recipe", "family", "name", "note", "structure")
 
 
 def apply_recipe(cfg, recipe: dict) -> None:
@@ -438,7 +438,7 @@ def _resolve_xyz_lr(args, cfg) -> float | None:
     """xyz 学习率的覆盖值。
 
     优先级：显式覆盖（`TrainContext.xyz_lr`，即实例 yaml / 调用方设置）>
-    配方里的 `xyz_lr`（`configs/stages/*.yaml`，`fit` 为 null、
+    配方里的 `xyz_lr`（`configs/*_template.yaml`，`fit` 为 null、
     `repair` 用低 lr）。两档在这里合并，调用方不需要自己判断。
     """
     explicit = getattr(args, "xyz_lr", None)
@@ -522,7 +522,7 @@ def build_settings(args, cfg) -> TrainSettings:
 
     model_cfg = resolve_structure_config(
         models_dir, subject, work, explicit=args.model_config,
-        repo_default=REPO_ROOT / "configs" / "model.yaml")
+        repo_default=REPO_ROOT / "configs" / "fit_template.yaml")
     if init_path is not None and args.model_config is None:
         sibling = init_path.parent / "config.yaml"
         if sibling.is_file():

@@ -20,7 +20,7 @@ from .bundle import (AVATARS_ROOT, Bundle, _runtime_doc as runtime_doc,  # noqa:
                      sha256_file, stage_rank, structure_form)
 from .discover import (AvatarRef, avatars_root, default_stage,  # noqa: F401
                        list_avatars, resolve_avatar)
-from .init import create_bundle, run_init  # noqa: F401
+from .init import create_bundle, fit_structure, run_init  # noqa: F401
 from .load import Avatar  # noqa: F401
 from .repair import ensure_repairs, repair_root, repairs_ready  # noqa: F401
 from .train import STAGE_DEPS, check_stage_ready, run_stage  # noqa: F401
@@ -56,6 +56,7 @@ __all__ = [
     "repair_root",
     "repairs_ready",
     "create_bundle",
+    "fit_structure",
     "run_init",
     "write_profile",
 ]

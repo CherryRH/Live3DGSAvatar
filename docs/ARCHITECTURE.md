@@ -23,7 +23,7 @@ commands/      argparse 薄壳（avatar / render_test / build_dataset …）
 
 ```text
 ./avatar.sh train <dir> --stage fit
-  commands/avatar.py        argparse + load_config + 阶段依赖检查
+  commands/avatar.py        argparse + load_config + 自动初始化/阶段依赖检查
   avatar/train.py           起点模型/结构/修复图 → TrainJob
   pipeline/job.py           TrainContext + build_settings
   pipeline/train_head.py    run_settings：场景/样本/计划/损失/hooks/Trainer
@@ -38,8 +38,8 @@ commands/      argparse 薄壳（avatar / render_test / build_dataset …）
 
 ```text
 configs/system.yaml + render.yaml + dataset.yaml + local.yaml
-  → 阶段模板 configs/stages/<stage>.yaml（完整默认）
-  → 实例覆盖 configs/instances/*.yaml
+  → 阶段模板 configs/<stage>_template.yaml（完整默认）
+  → 用户 --config 文件（复制模板后修改）
   → pipeline/settings.py（未登记键直接报错）→ TrainSettings
 ```
 
@@ -54,6 +54,6 @@ configs/system.yaml + render.yaml + dataset.yaml + local.yaml
 | `src/live3dgsavatar/avatar` | avatar 包（阶段、契约、加载） |
 | `src/live3dgsavatar/repair` | 修复图生成 |
 | `src/live3dgsavatar/app` | GUI/实时服务（已接 avatar 目录） |
-| `configs/stages` `configs/instances` | 训练参数模板/实例 |
+| `configs` `configs/instances` | 训练参数模板/用户覆盖 |
 | `experiments/` | 已隔离：unified、growth、torso 及其配置/文档/测试 |
 | `tests/unit` | 内核单测（`tests/run_tests.py`，不是 pytest） |

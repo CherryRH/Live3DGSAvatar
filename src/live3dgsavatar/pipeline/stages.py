@@ -1,11 +1,11 @@
-"""阶段参数模板：`configs/stages/{init,fit,repair}.yaml`。
+"""阶段参数模板：`configs/fit_template.yaml`、`configs/repair_template.yaml`。
 
-设计意图（2026-12-13）：参数模板**按阶段**组织，最多三份，每份都是该阶段的
-**完整默认值**——不再有 `configs/train.yaml` 那种"全局模板 + 配方叠加"的第二层。
-变体（例如"rgb 效果"）是**实例覆盖**，不是新的模板：
+每个文件是该阶段的**完整默认值**；变体（例如"rgb 效果"）由用户复制后通过
+`--config` 传入覆盖。`fit` 是第一个阶段，模板同时携带 `structure`，用于第一次
+自动初始化 avatar；`repair` 继承 fit 的结构，不能自行初始化。
 
 ```text
-代码兜底 < configs/stages/<stage>.yaml < 实例 yaml（--config）< 命令行开关
+configs/<stage>_template.yaml < 用户 --config 文件
 ```
 
 `configs/train.yaml` 保留给 unified/growth 的旧入口，不再参与头层训练。
@@ -22,9 +22,8 @@ __all__ = ["STAGE_FILES", "STAGE_NAMES", "apply_stage", "load_stage",
 
 #: 阶段 → 模板文件（相对仓库根）。
 STAGE_FILES: dict[str, str] = {
-    "init": "configs/stages/init.yaml",
-    "fit": "configs/stages/fit.yaml",
-    "repair": "configs/stages/repair.yaml",
+    "fit": "configs/fit_template.yaml",
+    "repair": "configs/repair_template.yaml",
 }
 STAGE_NAMES = tuple(STAGE_FILES)
 
@@ -51,8 +50,7 @@ def load_stage(stage: str) -> dict:
 
 #: 阶段模板必须完整覆盖这些键（内核不再有第二套默认值可用）。
 _REQUIRED = {
-    "init": ("recipe", "model_config", "tex_size"),
-    "fit": ("iterations", "batch_size", "blend_start", "scene_extent",
+    "fit": ("structure", "iterations", "batch_size", "blend_start", "scene_extent",
             "test_ratio", "mask_weight", "mask", "split", "selection",
             "eval_every", "eval_frames", "patience", "min_delta",
             "save_every", "prefetch_workers", "max_frames", "ssim_weight",
@@ -69,6 +67,10 @@ _REQUIRED = {
 
 
 def _validate(stage: str, recipe: dict) -> None:
+    if stage != "fit" and "structure" in recipe:
+        raise SystemExit(
+            "[error] 只有 fit 模板可以声明 structure；"
+            "repair 必须从 fit 继承结构，不允许自行初始化")
     missing = [key for key in _REQUIRED.get(stage, ()) if key not in recipe]
     if missing:
         raise SystemExit(
@@ -81,11 +83,15 @@ def apply_stage(cfg, stage: str, instance: dict | None = None) -> None:
 
     Args:
         cfg: `load_config()` 的结果（就地修改）
-        stage: `init` / `fit` / `repair`
+        stage: `fit` / `repair`
         instance: 实例覆盖（键与模板相同；`None` = 只用模板）
     """
     recipe = load_stage(stage)
     _validate(stage, recipe)
+    if instance and stage != "fit" and "structure" in instance:
+        raise SystemExit(
+            "[error] 只有 fit 阶段可以声明/覆盖 structure；"
+            "repair 继承同 avatar 的 fit 结构")
     apply_recipe(cfg, recipe)
     if instance:
         apply_recipe(cfg, dict(instance))

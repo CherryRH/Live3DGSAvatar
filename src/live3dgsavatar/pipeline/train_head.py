@@ -131,7 +131,7 @@ def run_settings(settings, ctx, cfg) -> int:
     except FileNotFoundError:
         raise SystemExit(
             f"[error] 结构配置在训练开始前已被删除；"
-            "可用 --model-config configs/model.yaml 指定一份")
+            "可用 --model-config configs/fit_template.yaml 指定一份")
 
     import random
 

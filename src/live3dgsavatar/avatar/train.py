@@ -2,12 +2,12 @@
 
 ## 依赖与"填坑式"设计
 
-同一个 avatar 内的阶段是**填坑式**的：`fit` 补上 `init` 之后的位置，`repair` 补上
-`fit` 之后的位置；每个阶段只训一次，训练完即只读。要改参数就重训（`--force`）
-或拷贝后重训（`copy --reset-from`），不从别的 avatar 借头层。
+`fit` 是第一个阶段：avatar 目录不存在时由 fit 自动初始化（不再有独立 init）。
+`repair` 必须从同一 avatar 的 `fit` 继续；每个阶段只训一次，训练完即只读。
+要改参数就重训（`--force`）或拷贝后重训（`copy --reset-from`），不从别的 avatar 借头层。
 
 ```text
-init ──► fit ──► repair ──► (extend)
+fit ──► repair ──► (extend)
 （填充式，每格一个只读模型；hotfix 例外，可有多份）
 ```
 
@@ -32,7 +32,8 @@ __all__ = ["STAGE_DEPS", "check_stage_ready", "run_stage"]
 
 #: 每个阶段依赖谁（同一 avatar 内）。
 STAGE_DEPS: dict[str, tuple[str, ...]] = {
-    "fit": ("init",),
+    # fit 是第一个阶段，自动初始化；repair 必须从 fit 顺序开始。
+    "fit": (),
     "repair": ("fit",),
 }
 
@@ -43,12 +44,7 @@ def check_stage_ready(bundle, stage: str) -> None:
         raise SystemExit(
             f"[error] 目前只支持 {sorted(STAGE_DEPS)} 阶段，实际 {stage!r}")
     for dep in STAGE_DEPS[stage]:
-        if dep == "init":
-            if not (bundle.stages_dir / "01-init" / "model.ply").is_file():
-                raise SystemExit(
-                    f"[error] {bundle.root} 缺少 init 阶段；先运行 init 子命令"
-                    f"（dataset/name 与这个 avatar 一致）")
-        elif not bundle.has_model(dep):
+        if not bundle.has_model(dep):
             raise SystemExit(
                 f"[error] {stage} 依赖 {dep}，但 {bundle.root} 里没有 "
                 f"models/{dep}。同一 avatar 内按阶段顺序训练（填坑式），"
@@ -60,16 +56,6 @@ def check_stage_ready(bundle, stage: str) -> None:
 def _stage_dir(bundle, stage: str) -> Path:
     count = len(bundle.profile.payload.get("stages") or []) + 1
     return bundle.stages_dir / f"{count:02d}-{stage}"
-
-
-def stage_mask(bundle, stage: str):
-    """阶段 mask：profile.masks[stage] > 旧包 global/resolved；无则 None（走模板）。"""
-    spec = bundle.profile.mask_for(stage)
-    if not spec:
-        return None
-    from ..data.masks import MaskSpec
-
-    return MaskSpec.from_dict(spec)
 
 
 def _settings_doc(job, cfg) -> dict:
@@ -101,30 +87,34 @@ def _settings_doc(job, cfg) -> dict:
 
 def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
               instance: dict | None = None,
-              iterations: int | None = None, device: str = "cuda",
-              force: bool = False) -> Path:
+              device: str = "cuda", force: bool = False) -> Path:
     """训练一个阶段并登记为只读模型，返回 `models/<stage>/`。
 
     Args:
         stage: `fit` / `repair`
         dataset_dir: 数据集目录
         cfg: `load_config()` 的结果（会被就地合并实例参数）
-        instance: 配方格式的覆盖项（`None` = 只用仓库配置）
-        iterations: 覆盖步数（调试用）
+        instance: 配方格式的覆盖项（`None` = 只用模板）
         device: 训练设备
         force: 该阶段已存在时删旧重训（否则拒绝）
     """
     from ..pipeline.job import TrainJob, job_args, run_job
-    from ..pipeline.settings import TrainOverrides
     from ..pipeline.stages import apply_stage
     from .bundle import ply_vertex_count, sha256_file
-    from .init import run_init
+    from .init import fit_structure, run_init
 
     check_stage_ready(bundle, stage)
     # 设备是运行期事实：训练器读 cfg.runtime.device，init 用同一个值。
     cfg.set("runtime.device", str(device))
     # 参数：代码兜底 < 阶段模板 < 实例覆盖（不再读 configs/train.yaml）
     apply_stage(cfg, stage, instance)
+    if stage == "fit":
+        expected = fit_structure(instance)
+        if dict(bundle.profile.structure) != expected:
+            raise SystemExit(
+                f"[error] {bundle.root} 的 structure 与当前 fit 模板/实例不一致。"
+                f"\n        结构只在第一次 fit 初始化时确定；请新建 avatar，"
+                f"或用 copy --reset-from fit 后重新训练")
 
     backup = None
     subject = bundle.profile.subject
@@ -137,7 +127,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
                 f"        2) 原地重训：加 --force（旧模型/评测/过程移到 trash/）")
         backup = bundle.drop_stage(stage, keep_lineage=True, trash=True)
 
-    # 起点与结构：fit 从 init 来，repair 从 fit 来（填坑式）
+    # 起点与结构：fit 自动初始化内部起点，repair 从 fit 来（填坑式）
     if stage == "fit":
         # 形状来自 profile；初始化参数来自 fit 阶段模板
         structure = dict(bundle.profile.structure)
@@ -165,15 +155,12 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     cfg.set("paths.models_dir", str(staging))
 
     out_dir = _stage_dir(bundle, stage)
-    overrides = TrainOverrides({"iterations": iterations}) if iterations else \
-        TrainOverrides()
-    # mask 是阶段参数：profile.masks[stage] 优先，旧包则沿用它记录的
-    # resolved/global；都没有就交给阶段模板（job 里 None）。
-    mask_spec = stage_mask(bundle, stage)
+    # 训练 mask / 结构 / 所有超参都从 阶段模板 + 实例(--config) 解析；
+    # profile.masks 是训练成功后写入的评测记录，不再作为训练输入。
     job = TrainJob(subject=subject, dataset_dir=dataset_dir, out_dir=out_dir,
-                   structure=structure, overrides=overrides, cfg=cfg,
+                   structure=structure, cfg=cfg,
                    start_ply=start_ply, repairs_dir=repairs_dir,
-                   mask=mask_spec, device=device, name=stage)
+                   mask=None, device=device, name=stage)
     try:
         code = run_job(job)
     except BaseException:
@@ -199,6 +186,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
 
 
     profile = bundle.profile
+    resolved = _settings_doc(job, cfg)
     profile.payload["models"] = [m for m in (profile.payload.get("models") or [])
                                 if str(m.get("stage")) != stage]
     profile.payload["models"].append({
@@ -212,10 +200,14 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     stages = [item for item in (profile.payload.get("stages") or [])
               if str(item.get("name")) != stage]
     stages.append({"name": stage, "dir": f"stages/{out_dir.name}",
-                   "from": "init" if stage == "fit" else "fit",
-                   "steps": int(iterations) if iterations else None,
-                   "resolved": _settings_doc(job, cfg)})
+                   "from": None if stage == "fit" else "fit",
+                   "steps": int(resolved["iterations"]),
+                   "resolved": resolved})
     profile.payload["stages"] = stages
+    # 训练实际使用的 mask 才是评测口径；profile.masks 是结果记录，不是输入源。
+    masks = dict(profile.payload.get("masks") or {})
+    masks[stage] = dict(resolved["mask"])
+    profile.payload["masks"] = masks
     bundle.save_profile()
     shutil.rmtree(bundle.root / ".staging", ignore_errors=True)
     if backup is not None:

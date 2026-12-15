@@ -86,7 +86,7 @@ def test_render_yaml_is_last_resort(tmp_path: Path) -> None:
 def test_avatar_config_from_sidecar_matches_template() -> None:
     """仓库模板本身必须可被 `AvatarConfig` 读出（否则兜底路径也是坏的）。"""
     root = Path(__file__).resolve().parents[2]
-    cfg = AvatarConfig.from_yaml(root / "configs" / "model.yaml")
+    cfg = AvatarConfig.from_yaml(root / "configs" / "fit_template.yaml")
     assert cfg.tex_size == 256 and cfg.num_basis_in == 129
     assert cfg.num_basis_blend == 20
 

@@ -1,8 +1,6 @@
-# repair 阶段默认参数：在 fit 头层上补大角度（低 lr + 修复图混采 + 可选加密）。
-# 结构沿用 fit 的 config.yaml（warm start），这里只描述训练与修复图生成参数。
-# 这是三个阶段模板之一，包含完整的训练默认值。
+# repair 阶段默认参数（唯一默认来源）。用户复制后改值，再通过 --config 传入。
+# 结构继承同 avatar 的 fit；repair 不允许自行初始化，必须先有 fit。
 recipe: repair
-model_config: configs/model.yaml   # 仅在没有 fit 时兜底；正常继承 fit 的结构
 iterations: 20000
 batch_size: 8
 # 从 fit 末态继续训练；所有参数组沿用全 lr 会把已收敛的外观/颜色带偏
@@ -78,6 +76,8 @@ geometry:
   neighbors: 4
   skin_offset_mm: 0.0
   color_sigma: 0.0
+  color_smooth: 0.0
+  unseen_color: 0.0
   uv_diffuse: 0.0
   uv_diffuse_every: 500
   uv_diffuse_steps: 32
@@ -87,6 +87,14 @@ geometry:
   offset_smooth: 0.0
   offset_smooth_normal: 0.0
   offset_smooth_tangent: 0.0
+  normal_smooth: 0.0
+  scale_smooth: 0.0
+  basis_offset_smooth: 0.0
+  basis_rotation_smooth: 0.0
+  normal_align: 0.0
+  scale_soft: 0.0
+  scale_soft_mm: 4.0
+  basis_l2: 0.0
   start: 0
 
 # 加密：修复出来的角度需要更多高斯覆盖
@@ -106,10 +114,8 @@ split:
 test_ratio: 0.3
 mask_weight: 1.0
 # 默认头区域 mask（FLAME 颈部环 ring=5 以上，见 configs/dataset.yaml）；
-# 不外扩：16px 膨胀会把头发/领口成环带进头层损失域。
-# avatar 训练的 mask kind/dilate 以 profile.masks[stage] 为准（init 写入）；
-# 这里的 kind/dilate 仅在没有 profile masks 时作 fallback，实例覆盖也不会改它。
-# mask.outside_alpha 仍是训练超参，可被模板/实例覆盖。
+# 这里的 kind/dilate 是训练 mask 的唯一来源，--config 可覆盖；训练成功后
+# 写入 profile.masks[stage] 作为评测记录。outside_alpha 也在本 block。
 mask:
   kind: head
   dilate: 0

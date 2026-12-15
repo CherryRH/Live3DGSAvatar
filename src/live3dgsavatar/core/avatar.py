@@ -92,12 +92,16 @@ class AvatarConfig:
 
         Args:
             path: yaml 路径
-            section: 取哪一节（默认 `model`）
+            section: 取哪一节（默认 `model`；缺省时兼容 `structure`）
         """
         import yaml
 
         raw = yaml.safe_load(Path_type(path).read_text(encoding="utf-8")) or {}
         sec = raw.get(section) or {}
+        # 阶段模板把结构放在 `structure` 下（例如 configs/fit_template.yaml）；
+        # 旧模型 config.yaml 仍使用 `model`。两者只需有一个。
+        if not sec and section == "model":
+            sec = raw.get("structure") or {}
         if not isinstance(sec, dict):
             raise ValueError(f"{path} 的 {section!r} 节不是映射")
 

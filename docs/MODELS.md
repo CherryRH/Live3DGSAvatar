@@ -5,8 +5,9 @@
 - 拓扑：FLAME 头，UV 绑定到 texel 网格；每个 texel 一个高斯。
 - 形状（`profile.structure`）：`tex_size`、`num_basis_in`（D）、
   `num_basis_blend`（K）、`mlp_hidden`、`use_weight_proj`、`sh_degree`。
-  形状在 `init` 时定死，之后该 avatar 的所有模型自动按它训练/加载。
-- 初始化（`configs/stages/fit.yaml::init`）：球状（`init_scaling`）或盘状
+  形状在第一次 `fit` 自动初始化时从 `configs/fit_template.yaml::structure` 写入并定死，
+  之后该 avatar 的所有模型自动按它训练/加载。
+- 初始化（`configs/fit_template.yaml::init`）：球状（`init_scaling`）或盘状
   （`init_scale_tangent/init_scale_normal`）、`init_opacity`。
 - 每个阶段一个模型文件：`models/model_<stage>.ply`（只读）。PLY 自描述结构，
   外部只信 `profile.yaml`。

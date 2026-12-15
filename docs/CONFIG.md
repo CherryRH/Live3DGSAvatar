@@ -4,26 +4,33 @@
 
 | 文件 | 内容 |
 |---|---|
-| `configs/system.yaml` | 路径、设备、SyncFix（submodule + 权重路径）、tracking、GUI |
+| `configs/system.yaml` | 路径、设备、默认训练阶段（`avatar.default_stage`）、SyncFix、tracking、GUI |
 | `configs/render.yaml` | 渲染默认值 |
 | `configs/dataset.yaml` | 数据集构建口径 |
-| `configs/model.yaml` | 模型**形状**（init 时写进 profile） |
-| `configs/stages/{init,fit,repair}.yaml` | 三阶段的**完整默认参数** |
-| `configs/instances/*.yaml` | 实例覆盖（变体实验） |
+| `configs/fit_template.yaml` | fit 阶段**完整默认参数** + `structure`（首次 fit 写入 profile） |
+| `configs/repair_template.yaml` | repair 阶段**完整默认参数**；结构继承 fit |
+| `configs/instances/*.yaml` | 用户复制模板后的覆盖（`--config`；含 mask/structure/训练参数） |
 | `configs/local.yaml` | 本机覆盖（不入库） |
 
 `experiments/configs/` 存放已隔离路线的配置，内核不读。
+`configs/system.yaml` 的 `avatar.default_stage` 决定 `avatar train` 未给 `--stage`
+时的默认阶段（当前 `fit`）。
 
 ## 2. 取值顺序
 
 ```text
-代码兜底 < 阶段模板 < 实例覆盖（--config） < 命令行开关
+configs/<stage>_template.yaml（完整默认）
+  < 用户 --config 文件（复制模板后修改）
+  → pipeline/settings.py（未登记键报错）→ TrainSettings
 ```
 
 - 阶段模板必须自足：清空仓库默认值后仍产出同样的 `TrainSettings`
   （`tests/unit/test_stage_templates.py` 守着）。
-- 整块配置（`mask`/`split`/`novel_view`/`geometry`/`repair`/`densify`）按**合并**
-  语义覆盖：实例只改自己写到的键。
+- 整块配置（`mask`/`split`/`novel_view`/`geometry`/`repair`/`densify`/`structure`）
+  按**合并**语义覆盖：实例只改自己写到的键；`structure` 只允许 fit 首次初始化使用。
+- `profile.structure`/`profile.masks` 是首次 fit / 训练成功后写出的记录；训练输入
+  不读它们。`avatar train` 不给 `--stage` 时用 `configs/system.yaml` 的
+  `avatar.default_stage`（当前 fit）。
 - 未登记的键直接报错（`pipeline/settings.py::apply_recipe`）。
 
 ## 3. 阶段模板字段（fit 为例）
@@ -32,7 +39,8 @@
 |---|---|
 | `init.init_scaling` / `init.init_opacity` | 球状初始化；盘状改用 `init_scale_tangent/normal` |
 | `iterations` / `batch_size` / `xyz_lr` | 步数、批、位置学习率（`null`=默认） |
-| `mask` | 阶段损失 mask。**`kind/dilate` 的权威来源是 `profile.masks[stage]`**（`init` 的 `--fit-mask/--fit-mask-dilate`、`--repair-mask/--repair-mask-dilate` 写入；fit/repair 各一份）；阶段模板里的 `kind/dilate` 只是旧入口/无 profile 时的 fallback，实例里的 `mask.kind/dilate` 不覆盖 profile。`outside_alpha` 仍是训练超参，可由模板/实例覆盖 |
+| `structure` | 仅 fit：模型形状（tex/D/K/MLP/SH）；首次 fit 自动初始化时写入 `profile.structure`，之后固定；实例可在首次 fit 覆盖 |
+| `mask` | 阶段损失的 mask；`kind/dilate` 与 `outside_alpha` 都由模板/实例决定。训练成功后实际值回写 `profile.masks[stage]`，作为 `avatar eval` 口径；profile 不再是训练输入源 |
 | `freeze_xyz` / `freeze_rotation` | 冻结 `xyz/xyz_b`、`rotation/rotation_b`（几何消融；默认 false） |
 | `scale_cap_mm` / `scale_cap_normal_mm` | 高斯尺度硬上限（切向/法向毫米，0=不限；每步投影） |
 | `offset_cap_normal_mm` / `offset_cap_tangent_mm` | 局部偏移硬边界（法向/切向毫米，0=不限；每步投影 `xyz` 与 `xyz_b`） |

@@ -11,7 +11,8 @@ avatar gc <dir>              # 回收（阶段的旧模型 / data 缓存）
 avatar eval <dir>            # 评测并写进 <dir>/eval/<run>/
 ```
 
-训练入口：`init` → `fit` → `repair`；`extend/hotfix` 尚未接入。
+训练入口：`fit` → `repair`；`fit` 自动初始化 avatar（不再有独立 `init`）；
+`extend/hotfix` 尚未接入。
 """
 
 from __future__ import annotations
@@ -58,31 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="每个阶段只留最近 N 个 checkpoint")
     gc.add_argument("--drop-cache", action="store_true")
 
-    ini = sub.add_parser("init", help="建 avatar 包并生成 init 阶段（UV 绑定）")
-    ini.add_argument("--dataset", required=True)
-    ini.add_argument("--name", required=True)
-    ini.add_argument("--subject", default=None, help="缺省与 dataset 同名")
-    ini.add_argument("--config", type=Path, default=None,
-                     help="结构 YAML（缺省用 stages/init.yaml 指向的模板）")
-    ini.add_argument("--fit-mask", choices=("surface", "head", "full"),
-                    default="head",
-                     help="fit 阶段的 mask 口径（写进 profile.masks.fit）")
-    ini.add_argument("--fit-mask-dilate", type=int, default=0)
-    ini.add_argument("--repair-mask", choices=("surface", "head", "full"),
-                    default="head",
-                     help="repair 阶段的 mask 口径（写进 profile.masks.repair）")
-    ini.add_argument("--repair-mask-dilate", type=int, default=0)
-    ini.add_argument("--device", default="cuda")
-    ini.add_argument("--avatars", type=Path, default=None)
-
     tr = sub.add_parser("train", help="训练一个阶段并登记为可渲染模型")
-    tr.add_argument("dir", type=Path, help="avatar 目录")
-    tr.add_argument("--stage", required=True, choices=("fit", "repair"),
-                    help="fit=稳定头层；repair=大角度补全（依赖同 avatar 的 fit）")
+    tr.add_argument("dir", type=Path,
+                    help="avatar 目录；fit 时目录不存在会自动初始化")
+    tr.add_argument("--stage", default=None, choices=("fit", "repair"),
+                    help="缺省用 configs/system.yaml 里 avatar 的 default_stage；"
+                         "repair 依赖同 avatar 的 fit，不能自行初始化")
     tr.add_argument("--config", type=Path, default=None,
-                    help="实例覆盖 yaml（键同 configs/stages/*.yaml；不给就用"
-                         "该阶段的模板默认）")
-    tr.add_argument("--iterations", type=int, default=None, help="覆盖步数（调试）")
+                    help="用户复制并修改的参数文件（默认 configs/fit_template.yaml "
+                         "或 repair_template.yaml；所有训练参数从这里覆盖）")
+    tr.add_argument("--dataset", default=None,
+                    help="自动初始化时的数据集名；缺省用 avatar 路径里的 subject")
     tr.add_argument("--device", default="cuda")
     tr.add_argument("--force", action="store_true",
                     help="该阶段已训练时原地重训（删除旧模型/评测/过程；"
@@ -166,24 +153,6 @@ def _summary(profile, path: Path) -> dict:
 
 # ---------------------------------------------------------------- 子命令 --
 
-def _do_init(args, cfg) -> int:
-    """建包 + 表单 + init 起点（编排在 `avatar/init.py::create_bundle`）。"""
-    from ..avatar import create_bundle
-
-    bundle, structure_path = create_bundle(
-        _avatars_root(args, cfg), dataset=args.dataset, name=args.name,
-        subject=args.subject, config=args.config,
-        fit_mask=args.fit_mask, fit_mask_dilate=args.fit_mask_dilate,
-        repair_mask=args.repair_mask, repair_mask_dilate=args.repair_mask_dilate,
-        cfg=cfg, device=args.device)
-    fit_mask = bundle.profile.mask_for("fit")
-    repair_mask = bundle.profile.mask_for("repair")
-    print(f"[init] {bundle.root}（{structure_path.name}，"
-          f"fit {fit_mask['kind']}/{fit_mask['dilate']}，"
-          f"repair {repair_mask['kind']}/{repair_mask['dilate']}）")
-    return 0
-
-
 def _do_repair(args, cfg) -> int:
     """只生成修复图（不训练），产物固定在 `<dir>/data/repairs/`。"""
     from ..avatar import Bundle, ensure_repairs
@@ -235,25 +204,66 @@ def _do_copy(args, cfg) -> int:
 def _do_train(args, cfg) -> int:
     import yaml
 
-    from ..avatar import Bundle, run_stage
+    from ..avatar import Bundle, create_bundle, run_stage
     from ..data.datasets import resolve_dataset_dir
 
-    bundle = Bundle.open(args.dir)
-    dataset = (bundle.profile.payload.get("dataset") or {}).get("name") or \
-        bundle.profile.subject
-    dataset_dir = resolve_dataset_dir(cfg, dataset)
-    instance = None
     if args.config is not None:
         if not args.config.is_file():
             raise SystemExit(f"[error] 找不到实例配置：{args.config}")
         instance = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
+    else:
+        instance = None
     if args.eval_frames is not None and args.eval_frames != -1 and \
             args.eval_frames <= 0:
         raise SystemExit("[error] --eval-frames 应为 -1 或正整数")
 
-    run_stage(bundle, stage=args.stage, dataset_dir=dataset_dir, cfg=cfg,
-              instance=instance, iterations=args.iterations,
-              device=args.device,
+    stage = args.stage or str((cfg.get("avatar") or {}).get("default_stage") or "")
+    if stage not in ("fit", "repair"):
+        raise SystemExit(
+            "[error] 缺少默认训练阶段：请在 configs/system.yaml 的 avatar 配置里"
+            "设置 default_stage（fit/repair），或显式 --stage")
+
+    # 先验证模板 + --config，避免非法配置在自动初始化后留下半成品目录。
+    from ..pipeline.stages import apply_stage
+
+    apply_stage(cfg, stage, instance)
+
+    path = Path(args.dir).expanduser()
+    if path.exists() and (path / "profile.yaml").is_file():
+        bundle = Bundle.open(path)
+        existing = (bundle.profile.payload.get("dataset") or {}).get("name") or \
+            bundle.profile.subject
+        if args.dataset and args.dataset != existing:
+            raise SystemExit(
+                f"[error] --dataset={args.dataset!r} 与已有 avatar 的数据集 "
+                f"{existing!r} 不一致")
+    elif path.exists():
+        raise SystemExit(
+            f"[error] {path} 已存在但不是 avatar 包（缺 profile.yaml）；"
+            "请换一个目录，避免覆盖已有文件")
+    else:
+        if stage != "fit":
+            raise SystemExit(
+                "[error] repair 必须从同 avatar 的 fit 开始，不能自行初始化；"
+                "请先用相同路径训练 fit")
+        subject = path.parent.name
+        name = path.name
+        if not subject or not name:
+            raise SystemExit(
+                "[error] 自动初始化需要 avatars/<subject>/<name> 形式的目标路径；"
+                f"实际 {path}")
+        dataset = args.dataset or subject
+        bundle = create_bundle(
+            path.parent.parent, dataset=dataset, name=name, subject=subject,
+            instance=instance, cfg=cfg, device=args.device)
+        print(f"[train] 自动初始化 avatar：{bundle.root}（{stage}）")
+
+    dataset = (bundle.profile.payload.get("dataset") or {}).get("name") or \
+        bundle.profile.subject
+    dataset_dir = resolve_dataset_dir(cfg, dataset)
+
+    run_stage(bundle, stage=stage, dataset_dir=dataset_dir, cfg=cfg,
+              instance=instance, device=args.device,
               force=bool(args.force))
 
     # 训练完成即评测一次：模型/阶段参数已经登记，评测产物进 eval/<stage>/。
@@ -261,19 +271,19 @@ def _do_train(args, cfg) -> int:
     if not args.no_eval:
         from ..avatar.eval import evaluate_bundle
 
-        print(f"\n[train] 自动评测 {args.stage}（--no-eval 可关闭）…", flush=True)
+        print(f"\n[train] 自动评测 {stage}（--no-eval 可关闭）…", flush=True)
         try:
-            result = evaluate_bundle(bundle, stage=args.stage,
+            result = evaluate_bundle(bundle, stage=stage,
                                      frames=args.eval_frames)
         except (Exception, SystemExit) as exc:                 # noqa: BLE001
             print(f"[warn] 自动评测失败：{type(exc).__name__}: {exc}\n"
                   f"        模型已登记；可手动重跑："
-                  f"eval {args.dir} --stage {args.stage}",
+                  f"eval {args.dir} --stage {stage}",
                   file=sys.stderr)
             return 0
         if int(result.get("exit", 0)) != 0:
             print(f"[warn] 自动评测退出码 {result['exit']}；模型已登记，"
-                  f"可手动重跑 eval：{args.dir} --stage {args.stage}",
+                  f"可手动重跑 eval：{args.dir} --stage {stage}",
                   file=sys.stderr)
     return 0
 
@@ -402,7 +412,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = load_config()
     handler = {
-        "init": _do_init,
         "repair": _do_repair,
         "copy": _do_copy,
         "train": _do_train,
@@ -414,8 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         "eval": _do_eval,
     }[args.verb]
     try:
-        if args.verb in ("init", "repair", "copy", "train", "import", "ls",
-                         "eval"):
+        if args.verb in ("repair", "copy", "train", "import", "ls", "eval"):
             return handler(args, cfg)
         return handler(args)
     except (FileNotFoundError, ValueError) as exc:

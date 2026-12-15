@@ -1,4 +1,4 @@
-"""阶段参数模板：`configs/stages/{init,fit,repair}.yaml` 必须**自足**。
+"""阶段参数模板：`configs/{fit,repair}_template.yaml` 必须**自足**。
 
 设计约束（2026-12-13）：
 - 头层训练只读阶段模板 + 实例覆盖，不再把 `configs/train.yaml` 当可覆盖模板；
@@ -41,7 +41,7 @@ def _settings(stage: str, *, instance: dict | None = None, bare: bool = False):
 
 
 def test_stage_files_exist_and_parse() -> None:
-    assert set(STAGE_NAMES) == {"init", "fit", "repair"}
+    assert set(STAGE_NAMES) == {"fit", "repair"}
     for stage in STAGE_NAMES:
         assert stage_path(stage).is_file(), stage
         payload = load_stage(stage)
@@ -80,11 +80,12 @@ def test_rgb_instance_overrides_only_what_it_names() -> None:
     assert settings.iterations == 20000, "未覆盖的键要沿用模板"
 
 
-def test_init_template_points_at_a_real_structure() -> None:
-    payload = load_stage("init")
-    structure = Path(str(payload["model_config"]))
-    assert (REPO_ROOT / structure).is_file(), structure
-    assert int(payload["tex_size"]) > 0
+def test_fit_template_declares_structure_and_repair_does_not() -> None:
+    fit = load_stage("fit")
+    assert "structure" in fit and "model_config" not in fit
+    assert int(fit["structure"]["tex_size"]) > 0
+    repair = load_stage("repair")
+    assert "structure" not in repair and "model_config" not in repair
 
 
 def test_stage_template_must_be_complete() -> None:
@@ -100,3 +101,22 @@ def test_stage_template_must_be_complete() -> None:
     else:  # pragma: no cover - 防回归
         raise AssertionError("缺键必须报错")
     _validate("fit", load_stage("fit"))          # 完整模板应通过
+
+
+def test_fit_structure_comes_from_template_and_instance() -> None:
+    from live3dgsavatar.avatar import fit_structure
+
+    base = fit_structure()
+    assert int(base["tex_size"]) > 0
+    overridden = fit_structure({"structure": {"tex_size": 128}})
+    assert overridden["tex_size"] == 128
+    assert overridden["num_basis_in"] == base["num_basis_in"]
+
+
+def test_repair_cannot_declare_or_override_structure(tmp_path) -> None:
+    from live3dgsavatar.avatar import fit_structure
+    from live3dgsavatar.pipeline.stages import apply_stage
+
+    cfg = load_config()
+    with pytest.raises(SystemExit, match="structure"):
+        apply_stage(cfg, "repair", {"structure": fit_structure()})

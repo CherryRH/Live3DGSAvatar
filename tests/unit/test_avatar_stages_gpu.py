@@ -54,21 +54,21 @@ def _create(tmp_path: Path):
     from live3dgsavatar.avatar.init import create_bundle
 
     dataset = _dataset()
-    bundle, structure_path = create_bundle(
+    bundle = create_bundle(
         tmp_path / "avatars", dataset=dataset, name="probe",
         cfg=_cfg(), device="cuda")
-    return bundle, dataset, structure_path
+    return bundle, dataset
 
 
 def _register_init_as_model(bundle, stage: str = "fit") -> Path:
-    """把 `stages/01-init/model.ply` 登记成某个阶段的只读模型。
+    """把内部起点 `stages/00-init/model.ply` 登记成某个阶段的只读模型。
 
     `evaluate_bundle` 只需要"profile 里登记过、文件存在且 sha 对得上"的模型；
     初始化 PLY 本身可渲染（opacity/颜色有默认值），不需要真训练。
     """
     from live3dgsavatar.avatar.bundle import ply_vertex_count, sha256_file
 
-    source = bundle.stages_dir / "01-init" / "model.ply"
+    source = bundle.stages_dir / "00-init" / "model.ply"
     target = bundle.model_path(stage)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
@@ -90,7 +90,7 @@ def _register_init_as_model(bundle, stage: str = "fit") -> Path:
 
 def test_create_bundle_initialises_profile_and_init_stage(tmp_path) -> None:
     """建包会写 profile/mask/dataset 指纹，并真的产出 init 起点 PLY。"""
-    bundle, dataset, structure_path = _create(tmp_path)
+    bundle, dataset = _create(tmp_path)
 
     assert bundle.root.is_dir()
     assert bundle.profile.payload["masks"] == {
@@ -99,13 +99,14 @@ def test_create_bundle_initialises_profile_and_init_stage(tmp_path) -> None:
     }
     assert bundle.profile.payload["dataset"]["name"] == dataset
     assert bundle.profile.payload["dataset"]["fingerprint"]
-    assert bundle.profile.structure.get("tex_size"), structure_path
+    assert bundle.profile.structure.get("tex_size")
     assert bundle.profile.payload["selected"] == ""
     assert bundle.profile.payload["models"] == []
+    assert bundle.profile.payload["stages"] == []
 
-    ply = bundle.stages_dir / "01-init" / "model.ply"
+    ply = bundle.stages_dir / "00-init" / "model.ply"
     assert ply.is_file() and ply.stat().st_size > 0
-    init = json.loads((bundle.stages_dir / "01-init" / "init.json")
+    init = json.loads((bundle.stages_dir / "00-init" / "init.json")
                       .read_text(encoding="utf-8"))
     assert int(init["gaussians"]) > 0
     assert init["structure"] == dict(bundle.profile.structure)
@@ -115,8 +116,8 @@ def test_create_bundle_initialises_profile_and_init_stage(tmp_path) -> None:
 
 def test_create_bundle_init_is_idempotent(tmp_path) -> None:
     """`run_init` 已有 PLY 时直接返回，不重写（重跑不改变 mtime）。"""
-    bundle, _, _ = _create(tmp_path)
-    ply = bundle.stages_dir / "01-init" / "model.ply"
+    bundle, _ = _create(tmp_path)
+    ply = bundle.stages_dir / "00-init" / "model.ply"
     before = ply.stat().st_mtime_ns
 
     from live3dgsavatar.avatar.init import run_init
@@ -131,7 +132,7 @@ def test_create_bundle_init_is_idempotent(tmp_path) -> None:
 
 def test_evaluate_bundle_writes_report_and_checksums(tmp_path) -> None:
     """评测走真实 render_test：写 `eval/<stage>/<run>/`、登记校验和、不改 profile。"""
-    bundle, _, _ = _create(tmp_path)
+    bundle, _ = _create(tmp_path)
     _register_init_as_model(bundle)
     selected_before = bundle.profile.payload["selected"]
 
@@ -156,12 +157,12 @@ def test_evaluate_bundle_writes_report_and_checksums(tmp_path) -> None:
 
 def test_run_stage_fit_registers_readonly_model(tmp_path) -> None:
     """`fit` 训一步就登记只读模型、写阶段参数，并让 verify 通过。"""
-    bundle, dataset, _ = _create(tmp_path)
+    bundle, dataset = _create(tmp_path)
 
     from live3dgsavatar.avatar.train import run_stage
 
     target = run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-                       cfg=_cfg(), iterations=1, device="cuda")
+                       cfg=_cfg(), instance={"iterations": 1}, device="cuda")
 
     assert target.is_file() and target.stat().st_mode & 0o777 == 0o444
     entry = bundle.model_entry("fit")
@@ -170,7 +171,7 @@ def test_run_stage_fit_registers_readonly_model(tmp_path) -> None:
     assert bundle.profile.payload["selected"] == "fit"
     stage = next(s for s in bundle.profile.payload["stages"]
                  if s.get("name") == "fit")
-    assert stage["from"] == "init"
+    assert stage["from"] is None
     assert stage["steps"] == 1
     assert stage["resolved"]["iterations"] == 1
     assert (bundle.root / stage["dir"] / "model_000001.ply").is_file()
@@ -179,12 +180,27 @@ def test_run_stage_fit_registers_readonly_model(tmp_path) -> None:
 
 def test_run_stage_refuses_to_overwrite_existing_model(tmp_path) -> None:
     """训练完即只读：同阶段再训必须报错（改参数要 copy 或 --force）。"""
-    bundle, dataset, _ = _create(tmp_path)
+    bundle, dataset = _create(tmp_path)
 
     from live3dgsavatar.avatar.train import run_stage
 
     run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-              cfg=_cfg(), iterations=1, device="cuda")
+              cfg=_cfg(), instance={"iterations": 1}, device="cuda")
     with pytest.raises(SystemExit, match="已经有 fit 模型"):
         run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
-                  cfg=_cfg(), iterations=1, device="cuda")
+                  cfg=_cfg(), instance={"iterations": 1}, device="cuda")
+
+
+def test_run_stage_records_effective_mask_in_profile(tmp_path) -> None:
+    """训练 mask 来自实例/模板；成功后写入 profile.masks 作为评测记录。"""
+    from live3dgsavatar.avatar.train import run_stage
+
+    bundle, dataset = _create(tmp_path)
+    run_stage(bundle, stage="fit", dataset_dir=DATASETS / dataset,
+              cfg=_cfg(), instance={"iterations": 1,
+                                    "mask": {"kind": "full", "dilate": 7}},
+              device="cuda")
+    assert bundle.profile.payload["masks"]["fit"] == {"kind": "full", "dilate": 7}
+    stage = next(s for s in bundle.profile.payload["stages"]
+                 if s.get("name") == "fit")
+    assert stage["resolved"]["mask"] == {"kind": "full", "dilate": 7}

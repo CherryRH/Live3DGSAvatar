@@ -166,7 +166,7 @@ class Profile:
         # 形状 / 口径 / 驱动约定：init 时写定，之后只读。
         structure = self.payload.get("structure")
         _require(isinstance(structure, dict) and bool(structure),
-                 "structure 不能为空（形状在 init 阶段写进 profile）")
+                 "structure 不能为空（形状在第一次 fit 自动初始化时写进 profile）")
         _require(int(structure.get("tex_size", 0) or 0) > 0,
                  "structure.tex_size 必须为正")
         masks = self.payload.get("masks")

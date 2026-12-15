@@ -105,12 +105,11 @@ def test_snapshot_structure_config_reports_missing_source(tmp_path) -> None:
 
 
 def test_repo_template_is_valid() -> None:
-    """`configs/model.yaml` 必须能被 `AvatarConfig` 读出来。"""
+    """`configs/fit_template.yaml::structure` 必须能被 `AvatarConfig` 读出来。"""
     from live3dgsavatar.core.avatar import AvatarConfig
 
-    path = REPO_ROOT / "configs" / "model.yaml"
-    if not path.is_file():
-        pytest.skip("没有仓库模板")
+    path = REPO_ROOT / "configs" / "fit_template.yaml"
+    assert path.is_file()
     cfg = AvatarConfig.from_yaml(path)
     assert cfg.tex_size > 0 and cfg.num_basis_in > 0 and cfg.num_basis_blend > 0
 

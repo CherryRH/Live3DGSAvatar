@@ -111,7 +111,7 @@ def test_early_stop_after_follows_stage(tmp_path) -> None:
 
 def test_model_config_falls_back_to_repo_template(tmp_path) -> None:
     s = build_settings(_args(), _cfg(tmp_path))
-    assert s.model_cfg == REPO_ROOT / "configs" / "model.yaml"
+    assert s.model_cfg == REPO_ROOT / "configs" / "fit_template.yaml"
 
 
 def test_out_dir_and_target_name(tmp_path) -> None:
@@ -202,7 +202,7 @@ def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
 
 
 def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
-    """旧 `base` 配方已被 `configs/stages/fit.yaml` 取代（默认 = 旧 base 效果）。"""
+    """旧 `base` 配方已被 `configs/fit_template.yaml` 取代（默认 = 旧 base 效果）。"""
     from live3dgsavatar.pipeline.stages import load_stage
 
     recipe = load_stage("fit")
