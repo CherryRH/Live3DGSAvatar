@@ -282,14 +282,16 @@ nersemble-benchmark-download /path/to/benchmark mono_flame_avatar
 本地把 074 FREE 拆成：
 
 ```text
-datasets/074/                 训练：camera 8，timestep 0–245（246 帧）
-datasets/074/test/            测试：16 台相机，timestep 246–350（每台 105 帧）
+datasets/074/                 训练：camera 8，全 timestep 0–350（351 帧）
+datasets/074/test/            测试：16 台相机，各自全 0–350（每台 351 帧）
   manifest.json
   cam_00/  ...  cam_15/       每台是标准单相机数据集
 ```
 
-- 训练 root 与测试帧不重叠；测试集不参与训练。
+- 这是“单目输入、看其他角度”的协议：训练只用 camera 8；测试集包含全部 16 台。
+- camera 8 在训练和测试中都出现（且都是全 0–350），所以 `cam_08` 的数值会偏高，
+  只作同相机对照；其余 15 台相机训练时未见，是做泛化对比的重点。
 - 相机 8 是原 val 相机（最正脸）；074 的 15 个相机全在正面弧，**没有后脑视角**。
-- 单相机转换与拆分用本地临时脚本（`tmp/convert_nersemble074.py`、
-  `tmp/convert_nersemble074_split.py`），与 `build_dataset` 的 RDF 路径分开。
+- 单相机转换与全量测试集转换用本地临时脚本（`tmp/convert_nersemble074.py`、
+  `tmp/convert_nersemble074_fulltest.py`），与 `build_dataset` 的 RDF 路径分开。
 - 图像保持原始 550×802；mask builder 已按 x/y 分别缩放 K（非方图修复）。
