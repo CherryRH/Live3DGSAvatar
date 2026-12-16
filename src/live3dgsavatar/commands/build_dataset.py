@@ -12,7 +12,7 @@ from pathlib import Path
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="构建标准数据集")
-    p.add_argument("source", nargs="?", default=None,
+    p.add_argument("source_dir", nargs="?", default=None,
                    help="已跟踪目录（等价 --from）")
     p.add_argument("--from", dest="source", default=None,
                    help="含 images/ 与 render_inputs.npz 的目录")
@@ -46,7 +46,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-assets", action="store_true",
                    help="不自动补全 surface/head mask 与图像缓存")
     p.add_argument("--force", action="store_true", default=None)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.source is None:
+        args.source = args.source_dir
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

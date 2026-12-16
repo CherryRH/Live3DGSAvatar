@@ -238,7 +238,7 @@ class FrameMasks:
                     f"[error] {self.path.name} 与当前数据集不一致：{diff}\n"
                     f"        这是重建数据集后的旧缓存。删除后重跑：\n"
                     f"        rm {self.path} && python scripts/build_dataset.py "
-                    f"--from {self.path.parent} --name {self.path.parent.name}")
+                    f"--from {self.path.parent} --out {self.path.parent} --force")
 
     def __len__(self) -> int:
         return len(self.keys)

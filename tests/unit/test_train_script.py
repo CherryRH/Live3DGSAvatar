@@ -210,6 +210,14 @@ def test_build_dataset_new_dataset_from_baked_source(tmp_path) -> None:
         assert int(d["mesh"].shape[0]) == n
 
 
+def test_build_dataset_cli_from_alias_is_not_shadowed() -> None:
+    """位置参数与 --from 共用 destination 时，argparse 会把 --from 覆盖成 None。"""
+    from live3dgsavatar.commands.build_dataset import parse_args
+
+    assert parse_args(["--from", "/src", "--out", "/out"]).source == "/src"
+    assert parse_args(["/src"]).source == "/src"
+
+
 def test_build_dataset_refuses_to_overwrite(tmp_path) -> None:
     from live3dgsavatar.pipeline import build_dataset as m
     out = tmp_path / "ds"

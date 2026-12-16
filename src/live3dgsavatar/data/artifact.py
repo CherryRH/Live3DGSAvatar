@@ -156,7 +156,7 @@ def validate_next_to_dataset(path: Path, *, params: dict | None = None,
             f"[error] {path.name} 与当前数据集不一致（{what}）：{diff}\n"
             f"        删掉它后重跑：rm {path} && "
             f"python scripts/build_dataset.py --from {data_dir} "
-            f"--name {data_dir.name} --force")
+            f"--out {data_dir} --force")
 
 
 def describe_mismatch(stored: dict | None, expected: dict) -> str | None:

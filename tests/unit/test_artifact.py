@@ -127,5 +127,7 @@ def test_frame_masks_skips_fingerprint_and_validates(tmp_path) -> None:
 
     # 帧数变了 → 明确报错，而不是 IndexError / 静默用错 mask
     _write_dataset(root, frames=4)
-    with pytest.raises(SystemExit, match="不一致"):
+    with pytest.raises(SystemExit, match="不一致") as exc:
         FrameMasks(root / "surface_masks.npz", MaskSpec(kind="surface", dilate=0))
+    # 修复命令必须原地重建，不能把同名数据集写到另一个根目录。
+    assert "--out" in str(exc.value) and "--force" in str(exc.value)
