@@ -102,15 +102,19 @@ regularization                 参数域正则/约束/后处理
 | `geometry.position.post_step.diffuse` | 未观测 `xyz` 的 UV 扩散（`xyz_b` 不扩散） |
 | `geometry.rotation.loss.normal_smooth` / `normal_align` | 法向平滑/贴合法向 |
 | `geometry.rotation.loss.basis_smooth` | 旋转基 `rotation_b` 的 UV 平滑 |
-| `geometry.scale.loss.smooth` / `soft` / `soft_mm` | 尺度平滑、切向软上限 |
-| `geometry.scale.constraint.tangent_mm` / `normal_mm` | 尺度硬上限；每步投影 |
+| `geometry.scale.loss.smooth` | UV 邻域 `log(scaling)` 平滑权重；只要求相邻接近，不设绝对大小居中 |
+| `geometry.scale.loss.soft` / `soft_mm` | 切向尺度的**软**上界：`soft` 是权重，`soft_mm` 是阈值（mm）；只罚超过阈值的部分，`soft=0` 时 `soft_mm` 无作用 |
+| `geometry.scale.constraint.tangent_mm` / `normal_mm` | 尺度硬上限（毫米）；每步投影 |
+| `geometry.scale.constraint.min_tangent_mm` / `min_normal_mm` | 尺度硬下限（毫米；0=不限）；每步投影 |
 | `geometry.scale.post_step.diffuse` | 未观测 `log(scaling)` 的 UV 扩散 |
+| `geometry.opacity.constraint.min` | opacity 硬下限（sigmoid 后的概率；0=不限）；每步投影 |
 | `geometry.opacity.post_step.diffuse` | 未观测 `opacity(logit)` 的 UV 扩散 |
 | `geometry.color.loss.smooth` / `unseen` | 全局 RGB 邻域平滑、未观测颜色拉向已知均值；**预测侧有梯度** |
 | `geometry.color.post_step.diffuse` / `residual` | 未观测颜色扩散；`residual=false` 时只扩散 base，不扩散 `color_b` |
 | `geometry.basis.loss.energy` / `rotation` / `color` | opacity 加权的残差能量；位置按尺度归一化，`color` 是颜色基权重 |
 
-`loss` 项进入 autograd；`constraint` 由 `ScaleCap` / `OffsetBound` 每步硬投影；
+`loss` 项进入 autograd；`constraint` 由 `ScaleCap` / `OffsetBound` / `OpacityFloor`
+每步硬投影；
 各参数域的 `post_step.diffuse` 在渲染前沿 UV 邻接图原地扩散未观测 texel，
 不产生梯度；扩散后立刻重新执行位置/尺度 cap。残差基（`xyz_b/rotation_b/color_b`）
 暂不扩散。`color_smooth` / `unseen_color` 的预测侧不再 `detach`；`unseen_color`

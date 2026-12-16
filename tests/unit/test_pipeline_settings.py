@@ -268,6 +268,9 @@ def test_freeze_and_scale_cap_are_stage_defaults(tmp_path) -> None:
     assert s.frozen_groups == ()
     assert s.scale_cap_mm == pytest.approx(0.0)
     assert s.scale_cap_normal_mm == pytest.approx(0.0)
+    assert s.scale_min_mm == pytest.approx(0.0)
+    assert s.scale_min_normal_mm == pytest.approx(0.0)
+    assert s.opacity_min == pytest.approx(0.0)
     assert s.offset_cap_normal_mm == pytest.approx(0.0)
     assert s.offset_cap_tangent_mm == pytest.approx(0.0)
 
@@ -278,6 +281,8 @@ def test_freeze_and_scale_cap_can_be_overridden(tmp_path) -> None:
     cfg = _cfg(tmp_path, train={"pipeline": {
         "freeze": {"xyz": True, "rotation_b": True},
         "scale_cap_mm": 2.0, "scale_cap_normal_mm": 1.0,
+        "scale_min_mm": 0.05, "scale_min_normal_mm": 0.04,
+        "opacity_min": 0.01,
         "offset_cap_normal_mm": 2.0, "offset_cap_tangent_mm": 1.5}})
     s = build_settings(_args(), cfg)
     assert s.frozen_groups == ("xyz", "rotation_b")
@@ -286,6 +291,9 @@ def test_freeze_and_scale_cap_can_be_overridden(tmp_path) -> None:
     assert set(s.parameter_plan.groups) == set(ALL_GROUPS) - {"xyz", "rotation_b"}
     assert s.scale_cap_mm == pytest.approx(2.0)
     assert s.scale_cap_normal_mm == pytest.approx(1.0)
+    assert s.scale_min_mm == pytest.approx(0.05)
+    assert s.scale_min_normal_mm == pytest.approx(0.04)
+    assert s.opacity_min == pytest.approx(0.01)
     assert s.offset_cap_normal_mm == pytest.approx(2.0)
     assert s.offset_cap_tangent_mm == pytest.approx(1.5)
 

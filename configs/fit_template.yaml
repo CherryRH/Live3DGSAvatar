@@ -157,13 +157,19 @@ regularization:
         soft_mm: 4.0
       constraint:
         # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
+        # min_* 是下界（毫米；0 = 不限制），用于防止轴被压到 0。
         tangent_mm: 0.0
         normal_mm: 0.0
+        min_tangent_mm: 0.0
+        min_normal_mm: 0.0
       post_step:
         # 未观测 texel 的 log-scale 扩散；0 = 关闭。
         diffuse: 0.0
 
     opacity:
+      constraint:
+        # opacity 下限（sigmoid 后的概率；0 = 不限制）；每步把更低的行拉回。
+        min: 0.0
       post_step:
         # 未观测 texel 的 opacity(logit) 扩散；0 = 关闭。
         diffuse: 0.0

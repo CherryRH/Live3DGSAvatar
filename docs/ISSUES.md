@@ -87,6 +87,24 @@
   mask 或 growth，再决定 fit 的颜色/透明度先验。
 - **结论**：待定；需要用户确认优先级（保细节 vs 保平滑/覆盖）。
 
+## I-2026-12-16-scale-opacity-floor  **待定**
+
+- **现象**：当前默认 fresh 训练 `default_base`（10000 步）PSNR 中位 31.26 /
+  SSIM 0.9482 / LPIPS 0.0168；最薄 scale 轴 <0.05 mm 的行 1847 个
+  （1839 在 head、8 在 neck），opacity<0.001 的行 6081 个，opacity<0.01 的
+  head 25321 / neck 6832。加硬下限（scale 0.05 mm、opacity 0.001）后
+  `default_floor` 早停 6000 步，PSNR 30.02 / SSIM 0.9349 / LPIPS 0.0210；
+  只加法向平滑 `smooth_normal=3e-4` 的 `default_norm` 也降到 30.21 /
+  0.9377 / 0.0225，但 offset 邻域差 p90 24.55→19.01 mm。详见
+  [`report/2026-12-16-scale-opacity-floor.md`](../report/2026-12-16-scale-opacity-floor.md)。
+- **判断**：scale 的低值主要是头部五官的最薄轴各向异性，不是整体尺度；
+  opacity 才是大面积趋零（尤其 neck，几乎全部）。硬下限和法向平滑都
+  改善几何指标，但当前权重下牺牲重建指标，尚未找到两者都改善的配置。
+- **选项**：A 下限降到更低或只对 neck/特定方向；B 先降 `smooth_normal`
+  权重或只作用侧脸；C 把下限/正则留给 growth 阶段，默认 fit 保持原样。
+- **结论**：待定；需要用户确认要优先 `offset` 平滑/novel-view 覆盖，
+  还是训练帧 PSNR/SSIM。
+
 ## I-2026-12-14-regions-head-mask  **已解决**
 
 - **现象**：`region_masks.npz` 的 `support` 来自逐帧人像解析（衣服/头发 mask +

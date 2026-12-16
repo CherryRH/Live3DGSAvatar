@@ -11,7 +11,8 @@ import torch
 
 from live3dgsavatar.core.avatar import AvatarConfig, GaussianAvatar
 from live3dgsavatar.core.deform.bind import Binding
-from live3dgsavatar.training.param_mask import (OffsetCap, RowFreezer, chain,
+from live3dgsavatar.training.param_mask import (OffsetCap, OpacityFloor,
+                                                RowFreezer, ScaleCap, chain,
                                                 freeze_rows, static_rows,
                                                 zero_column_grads,
                                                 zero_row_grads)
@@ -127,6 +128,40 @@ def test_chain_skips_none_and_keeps_order() -> None:
     both = chain(lambda: seen.append("b"), None, lambda: seen.append("c"))
     both()
     assert seen == ["a", "b", "c"]
+
+
+def test_scale_cap_clamps_lower_and_upper() -> None:
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.scaling.data.copy_(torch.log(torch.tensor([
+            [0.0002, 0.0002, 0.001],     # 切向下界
+            [0.003, 0.003, 0.0002],      # 切向上界 + 法向下界
+            [0.001, 0.001, 0.001],       # 范围内
+        ])))
+    cap = ScaleCap(0.002, 0.001, min_tangent=0.0005, min_normal=0.0004)
+    cap(avatar)
+    scale = avatar.scaling.detach().exp()
+    assert torch.allclose(scale[0].cpu(),
+                          torch.tensor([0.0005, 0.0005, 0.001]), atol=1e-6)
+    assert torch.allclose(scale[1].cpu(),
+                          torch.tensor([0.002, 0.002, 0.0004]), atol=1e-6)
+    assert torch.allclose(scale[2].cpu(),
+                          torch.tensor([0.001, 0.001, 0.001]), atol=1e-6)
+    assert cap.clipped == 1
+    assert cap.floor_clipped == 2
+
+
+def test_opacity_floor_clamps_only_low_rows() -> None:
+    avatar = _avatar([0, 0, 1])
+    with torch.no_grad():
+        avatar.opacity.data.copy_(torch.tensor([[-10.0], [0.0], [2.0]]))
+    floor = OpacityFloor(0.01)
+    floor(avatar)
+    p = torch.sigmoid(avatar.opacity.detach()[:, 0])
+    assert float(p[0]) == pytest.approx(0.01, abs=1e-6)
+    assert float(p[1]) == pytest.approx(0.5)
+    assert float(torch.sigmoid(torch.tensor(2.0))) == pytest.approx(float(p[2]))
+    assert floor.clipped == 1
 
 
 def test_offset_cap_projects_back_into_radius() -> None:

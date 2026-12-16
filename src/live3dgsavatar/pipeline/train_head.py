@@ -648,14 +648,26 @@ def run_settings(settings, ctx, cfg) -> int:
     # 复合拓扑上的"静态段只学颜色"属于统一模型路线，走 scripts/train_unified.py；
     # 这里（纯头层 / 独立躯干层）只有一个可选的后处理钩子。
     scale_cap = None
+    opacity_floor = None
     cap_t = float(settings.scale_cap_mm or 0.0)
     cap_n = float(settings.scale_cap_normal_mm or 0.0)
-    from live3dgsavatar.training.param_mask import OffsetBound, ScaleCap, chain
+    min_t = float(settings.scale_min_mm or 0.0)
+    min_n = float(settings.scale_min_normal_mm or 0.0)
+    from live3dgsavatar.training.param_mask import (OffsetBound, OpacityFloor,
+                                                    ScaleCap, chain)
 
-    if cap_t > 0 or cap_n > 0:
-        scale_cap = ScaleCap(cap_t / 1000.0, cap_n / 1000.0, avatar=avatar)
-        print(f"  尺度上限: 切向 {cap_t:g} mm / 法向 {cap_n:g} mm"
+    if cap_t > 0 or cap_n > 0 or min_t > 0 or min_n > 0:
+        scale_cap = ScaleCap(
+            cap_t / 1000.0, cap_n / 1000.0, avatar=avatar,
+            min_tangent=min_t / 1000.0, min_normal=min_n / 1000.0)
+        print(f"  尺度约束: 切向下界 {min_t:g} / 上界 {cap_t:g} mm，"
+              f"法向下界 {min_n:g} / 上界 {cap_n:g} mm（0=不限制）"
               "（constraint，每步硬投影，无梯度）")
+    opacity_min = float(settings.opacity_min or 0.0)
+    if opacity_min > 0:
+        opacity_floor = OpacityFloor(opacity_min, avatar=avatar)
+        print(f"  opacity 下限: {opacity_min:g}（probability，"
+              "constraint，每步硬投影，无梯度）")
     cap_on = float(settings.offset_cap_normal_mm or 0.0)
     cap_ot = float(settings.offset_cap_tangent_mm or 0.0)
     if cap_on > 0 or cap_ot > 0:
@@ -663,9 +675,9 @@ def run_settings(settings, ctx, cfg) -> int:
                                    basis=True, avatar=avatar)
         print(f"  偏移边界: 法向 {cap_on:g} mm / 切向 {cap_ot:g} mm"
               "（constraint，每步硬投影，含位置基，无梯度）")
-    post_step = chain(offset_guard, scale_cap, densify_hook)
+    post_step = chain(offset_guard, scale_cap, opacity_floor, densify_hook)
     # 扩散发生在 render 前；改完 xyz/scaling 后立刻重投影，和训练后处理同一套 cap。
-    post_diffuse = chain(offset_guard, scale_cap)
+    post_diffuse = chain(offset_guard, scale_cap, opacity_floor)
 
     # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
     # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
@@ -693,6 +705,12 @@ def run_settings(settings, ctx, cfg) -> int:
     if geo_reg is not None and getattr(geo_reg, "diffuse_calls", 0):
         print(f"  UV扩散(post_step，无梯度): {geo_reg.diffuse_calls} 次，"
               f"累计更新 {geo_reg.diffuse_texels} 个 texel")
+    if scale_cap is not None:
+        print(f"  尺度约束命中（最后一步）: 上限 {scale_cap.clipped} 行 / "
+              f"下限 {scale_cap.floor_clipped} 行")
+    if opacity_floor is not None:
+        print(f"  opacity 下限命中（最后一步）: "
+              f"{opacity_floor.clipped} 行")
 
     # 摘要 / 报告 / 装入 models/：与其他训练入口共用（pipeline/promote.py）
     from live3dgsavatar.pipeline.promote import RunMeta, promote_run, summarise_run, write_report

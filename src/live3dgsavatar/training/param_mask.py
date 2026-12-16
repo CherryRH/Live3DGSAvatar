@@ -186,38 +186,60 @@ class ParamSnapshot:
 
 
 class ScaleCap:
-    """把高斯的**线性尺度**投影回上限；`0` 表示该轴不限制。
+    """把高斯的**线性尺度**投影回上下限；`0` 表示该轴不限制。
 
     为什么值得卡尺度：大高斯是"用少量参数盖住一片"的偷懒手段 —— 一个 3 cm 的
     盘片能盖住整条领口，代价是在侧视角糊成一团、也学不到纹理。卡住规模之后，
     模型只能靠**更多小高斯**去覆盖，那才是"生长"该有的样子（`docs/GROWTH.md`）。
 
     作用在**激活后**的尺度上（`exp(scaling)`）；高斯的局部三维是
-    （切向 x, 切向 y, 法向 z），所以切向与法向分开给上限。
+    （切向 x, 切向 y, 法向 z），所以切向与法向分开给上下限。
 
     Args:
         tangent: 切向（x/y 轴）上限（米）
         normal: 法向上限（米）
+        min_tangent: 切向下限（米；0 = 不限制）
+        min_normal: 法向下限（米；0 = 不限制）
         mask: 可选 `[N]` 布尔，只约束这批行
     """
 
     def __init__(self, tangent: float, normal: float,
                  mask: torch.Tensor | None = None,
-                 avatar: object | None = None) -> None:
+                 avatar: object | None = None,
+                 min_tangent: float = 0.0,
+                 min_normal: float = 0.0) -> None:
         self.avatar = avatar
         self.tangent = float(tangent)
         self.normal = float(normal)
+        self.min_tangent = float(min_tangent)
+        self.min_normal = float(min_normal)
+        if (self.tangent > 0 and self.min_tangent > 0
+                and self.min_tangent > self.tangent):
+            raise ValueError(
+                f"切向下限 {self.min_tangent:g} 大于上限 {self.tangent:g}")
+        if (self.normal > 0 and self.min_normal > 0
+                and self.min_normal > self.normal):
+            raise ValueError(
+                f"法向下限 {self.min_normal:g} 大于上限 {self.normal:g}")
         self.mask = mask
         self.clipped = 0
+        self.floor_clipped = 0
 
     @property
     def enabled(self) -> bool:
-        return self.tangent > 0 or self.normal > 0
+        return (self.tangent > 0 or self.normal > 0
+                or self.min_tangent > 0 or self.min_normal > 0)
 
     def cap_tensor(self, like: torch.Tensor) -> torch.Tensor:
         """`[3]` 的三轴上界（0 → 不限制，用 inf）。"""
         t = self.tangent if self.tangent > 0 else float("inf")
         n = self.normal if self.normal > 0 else float("inf")
+        return torch.tensor([t, t, n], dtype=like.dtype, device=like.device)
+
+    def floor_tensor(self, like: torch.Tensor) -> torch.Tensor:
+        """`[3]` 的三轴下界（0 → 不限制，用 0）。"""
+        t = self.min_tangent if self.min_tangent > 0 else 0.0
+        n = self.min_normal if self.min_normal > 0 else 0.0
         return torch.tensor([t, t, n], dtype=like.dtype, device=like.device)
 
     def __call__(self, avatar=None) -> None:
@@ -229,14 +251,66 @@ class ScaleCap:
         with torch.no_grad():
             scale = avatar.scaling.data.exp()
             cap = self.cap_tensor(scale)
-            new = torch.minimum(scale, cap)
+            floor = self.floor_tensor(scale)
+            new = torch.minimum(torch.maximum(scale, floor), cap)
+            upper_hit = (scale > cap).any(dim=-1)
+            lower_hit = (scale < floor).any(dim=-1)
             if self.mask is not None:
                 m = self.mask.to(device=scale.device).unsqueeze(-1)
                 self.clipped = int((m & (new < scale)).sum())
+                self.floor_clipped = int(
+                    (m.squeeze(-1) & lower_hit).sum())
                 new = torch.where(m, new, scale)
             else:
                 self.clipped = int((new < scale).any(dim=-1).sum())
+                self.floor_clipped = int(lower_hit.sum())
             avatar.scaling.data.copy_(new.log())
+
+
+class OpacityFloor:
+    """把高斯的 opacity(logit) 下限投影到 ``minimum``（概率）。
+
+    仅做下界，不做上界；`0` 表示不限制。用于研究梯度把哪些 texel 持续
+    压向透明。概率与 logit 的转换在构造时完成，训练中不重复计算。
+    """
+
+    def __init__(self, minimum: float, mask: torch.Tensor | None = None,
+                 avatar: object | None = None) -> None:
+        self.avatar = avatar
+        self.mask = mask
+        self.minimum = float(minimum)
+        if not 0.0 <= self.minimum < 1.0:
+            raise ValueError(
+                f"opacity 下限必须在 [0,1) 内，实际 {self.minimum:g}")
+        if self.minimum > 0:
+            p = torch.tensor(self.minimum, dtype=torch.float64)
+            self.min_logit = float(torch.log(p / (1.0 - p)))
+        else:
+            self.min_logit = float("-inf")
+        self.clipped = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.minimum > 0
+
+    def __call__(self, avatar=None) -> None:
+        if not self.enabled:
+            return
+        avatar = self.avatar if avatar is None else avatar
+        if avatar is None:
+            raise TypeError("OpacityFloor 需要 avatar（构造时给，或调用时传）")
+        with torch.no_grad():
+            value = avatar.opacity.data
+            new = torch.maximum(value, torch.tensor(
+                self.min_logit, dtype=value.dtype, device=value.device))
+            hit = (new > value).any(dim=-1)
+            if self.mask is not None:
+                m = self.mask.to(device=value.device).bool()
+                self.clipped = int((m & hit).sum())
+                new = torch.where(m.unsqueeze(-1), new, value)
+            else:
+                self.clipped = int(hit.sum())
+            avatar.opacity.data.copy_(new)
 
 
 class OffsetCap:

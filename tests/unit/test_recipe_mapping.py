@@ -79,8 +79,11 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
                     "post_step": {"diffuse": 0.8},
                 },
                 "scale": {"loss": {"soft": 0.4},
+                          "constraint": {"min_tangent_mm": 0.05,
+                                         "min_normal_mm": 0.04},
                           "post_step": {"diffuse": 0.7}},
-                "opacity": {"post_step": {"diffuse": 0.6}},
+                "opacity": {"constraint": {"min": 0.01},
+                            "post_step": {"diffuse": 0.6}},
                 "color": {"loss": {"smooth": 0.05},
                           "post_step": {"diffuse": 0.5, "residual": False}},
                 "diffusion": {"every": 400, "steps": 8, "start": 200},
@@ -118,6 +121,9 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
     assert cfg.get("train.pipeline.geometry.basis_energy_color") == pytest.approx(0.9)
     assert cfg.get("train.pipeline.offset_cap_normal_mm") == pytest.approx(3.0)
     assert cfg.get("train.pipeline.geometry.scale_soft") == pytest.approx(0.4)
+    assert cfg.get("train.pipeline.scale_min_mm") == pytest.approx(0.05)
+    assert cfg.get("train.pipeline.scale_min_normal_mm") == pytest.approx(0.04)
+    assert cfg.get("train.pipeline.opacity_min") == pytest.approx(0.01)
 
 
 def test_nested_block_rejects_unknown_keys() -> None:

@@ -187,6 +187,12 @@ class TrainSettings:
     offset_cap_normal_mm: float
     offset_cap_tangent_mm: float
 
+    #: 尺度硬下限（切向 / 法向，毫米）；0 = 不限制。
+    scale_min_mm: float = 0.0
+    scale_min_normal_mm: float = 0.0
+    #: opacity 硬下限（sigmoid 后的概率）；0 = 不限制。
+    opacity_min: float = 0.0
+
     #: xyz 学习率覆盖；`None` = 沿用 `ParameterPlan` 的默认计划。
     xyz_lr: float | None = None
 
@@ -328,6 +334,8 @@ _RECIPE_TO_CFG = {
     "regularization.geometry.scale.loss.soft_mm": "train.pipeline.geometry.scale_soft_mm",
     "regularization.geometry.scale.constraint.tangent_mm": "train.pipeline.scale_cap_mm",
     "regularization.geometry.scale.constraint.normal_mm": "train.pipeline.scale_cap_normal_mm",
+    "regularization.geometry.scale.constraint.min_tangent_mm": "train.pipeline.scale_min_mm",
+    "regularization.geometry.scale.constraint.min_normal_mm": "train.pipeline.scale_min_normal_mm",
     "regularization.geometry.color.loss.smooth": "train.pipeline.geometry.color_smooth",
     "regularization.geometry.color.loss.unseen": "train.pipeline.geometry.unseen_color",
     "regularization.geometry.diffusion.every": "train.pipeline.geometry.uv_diffuse_every",
@@ -336,6 +344,7 @@ _RECIPE_TO_CFG = {
     "regularization.geometry.position.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_position",
     "regularization.geometry.scale.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_scale",
     "regularization.geometry.opacity.post_step.diffuse": "train.pipeline.geometry.uv_diffuse_opacity",
+    "regularization.geometry.opacity.constraint.min": "train.pipeline.opacity_min",
     "regularization.geometry.color.post_step.diffuse": "train.pipeline.geometry.uv_diffuse",
     "regularization.geometry.color.post_step.residual": "train.pipeline.geometry.uv_diffuse_residual",
     "regularization.geometry.basis.loss.energy": "train.pipeline.geometry.basis_energy",
@@ -401,6 +410,9 @@ def _check_required(cfg) -> None:
             "train.pipeline.merge_tex",
             "train.pipeline.freeze", "train.pipeline.scale_cap_mm",
             "train.pipeline.scale_cap_normal_mm",
+            "train.pipeline.scale_min_mm",
+            "train.pipeline.scale_min_normal_mm",
+            "train.pipeline.opacity_min",
             "train.pipeline.offset_cap_normal_mm",
             "train.pipeline.offset_cap_tangent_mm",
             "train.pipeline.lr.xyz.start", "train.pipeline.lr.xyz.final",
@@ -758,6 +770,13 @@ def build_settings(args, cfg) -> TrainSettings:
                                "train.pipeline.scale_cap_mm", 0.0, float))
     scale_cap_normal_mm = float(_pick(args, "scale_cap_normal_mm", cfg,
                                       "train.pipeline.scale_cap_normal_mm", 0.0, float))
+    scale_min_mm = float(_pick(args, "scale_min_mm", cfg,
+                               "train.pipeline.scale_min_mm", 0.0, float))
+    scale_min_normal_mm = float(_pick(
+        args, "scale_min_normal_mm", cfg,
+        "train.pipeline.scale_min_normal_mm", 0.0, float))
+    opacity_min = float(_pick(args, "opacity_min", cfg,
+                              "train.pipeline.opacity_min", 0.0, float))
     offset_cap_normal_mm = float(_pick(
         args, "offset_cap_normal_mm", cfg,
         "train.pipeline.offset_cap_normal_mm", 0.0, float))
@@ -793,6 +812,9 @@ def build_settings(args, cfg) -> TrainSettings:
         frozen_groups=frozen_groups,
         parameter_plan=parameter_plan,
         scale_cap_mm=scale_cap_mm, scale_cap_normal_mm=scale_cap_normal_mm,
+        scale_min_mm=scale_min_mm,
+        scale_min_normal_mm=scale_min_normal_mm,
+        opacity_min=opacity_min,
         offset_cap_normal_mm=offset_cap_normal_mm,
         offset_cap_tangent_mm=offset_cap_tangent_mm,
         repair_per_batch=repair_per_batch,
