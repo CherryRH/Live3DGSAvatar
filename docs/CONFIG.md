@@ -120,6 +120,16 @@ regularization                 参数域正则/约束/后处理
 暂不扩散。`color_smooth` / `unseen_color` 的预测侧不再 `detach`；`unseen_color`
 的参照均值按当前已观测颜色计算但作为固定参照，梯度只落到未观测颜色。
 
+> **注意 `geometry` 是历史名，不是纯几何层。** 它同时包含共享 UV 图、
+> position/rotation/scale、opacity、color、basis 和 diffusion。作用域并不
+> 完全相同：`skin_offset_mm` 只 gate 邻域 loss/`scale_soft`，不 gate
+> `opacity.constraint.min`、颜色扩散、`unseen_color` 或 `basis_energy`；
+> `geometry.start` 只 gate loss，constraint 每步执行；`geometry.enabled=false`
+> 也不会关闭 `ScaleCap`/`OpacityFloor`。配置时分清 `loss` / `constraint` /
+> `post_step`，不要用 `skin_offset_mm` 或 head mask 去推断全局 alpha/扩散的
+> 范围。是否拆分见 `docs/ISSUES.md` 的
+> `I-2026-12-16-regularization-geometry-scope`。
+
 ## 4. repair 额外
 
 repair 模板额外有 `training.densify`（默认 `enabled: false`）与

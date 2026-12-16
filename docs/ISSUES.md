@@ -105,6 +105,22 @@
 - **结论**：待定；需要用户确认要优先 `offset` 平滑/novel-view 覆盖，
   还是训练帧 PSNR/SSIM。
 
+## I-2026-12-16-regularization-geometry-scope  **待定**
+
+- **现象**：`regularization.geometry` 同时装 `position/rotation/scale`、
+  `opacity`、`color`、`basis`、`diffusion` 和共享 UV 参数；当前 hard 的
+  `opacity.constraint.min=0.5` 放在 geometry 下，实际是全局 alpha 下限，
+  连 neck/unseen 一起抬。`skin_offset_mm` 不 gate opacity floor/diffusion，
+  `geometry.start` 不 gate constraint，`geometry.enabled=false` 也不关闭
+  `ScaleCap`/`OpacityFloor`。详见
+  [`report/2026-12-16-hard-back-of-head.md`](../report/2026-12-16-hard-back-of-head.md)。
+- **判断**：代码路径是显式的，但配置分组把几何、外观、alpha 和后处理混在
+  `geometry` 层，容易误判作用域；不是当前结果错误，而是后续调参风险。
+- **选项**：A 把共享块改名为 `regularization.uv`，参数域提到顶层；
+  B 拆 `geometry` / `appearance` 两层；C 只补文档并保留路径（配置兼容
+  成本最低，但歧义仍在）。
+- **结论**：待定；建议单独迁移，不与正则权重实验混在一起。
+
 ## I-2026-12-14-regions-head-mask  **已解决**
 
 - **现象**：`region_masks.npz` 的 `support` 来自逐帧人像解析（衣服/头发 mask +
