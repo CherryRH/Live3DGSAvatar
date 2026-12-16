@@ -94,8 +94,9 @@
 
 - 每个 `test/<camera>/` 是标准单相机数据集；`cameras` 数量不写死（当前
   074 是 16 台）。
-- 每个相机使用 `frame_mode=all`、`frames=-1`，**该相机全部帧**都评测；
-  不再按训练集的角度做 stratified 抽样。
+- 每个测试相机沿用训练 root 的取帧规则和预算；默认就是
+  `frame_mode=stratified`（`render.stratified_frames` 预算），不强制全量。
+  显式传 `--frame-mode all --frames -1` 才会把每台相机全部帧跑完。
 - 逐相机报告写到 `<eval-out>/multicam/<camera>/report.json`；主报告的
   `multicam` 字段写相机清单、每相机指标摘要和跨相机 per-frame 汇总，
   训练集上的 `quality.by_yaw` 等分桶指标保持原样。

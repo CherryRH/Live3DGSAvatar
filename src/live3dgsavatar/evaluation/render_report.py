@@ -1139,9 +1139,10 @@ def _run_multicam(args, cfg, out_root: Path) -> dict | None:
         sub.gt_dir = cam_dir / str(cfg.get("paths.image_subdir", "images"))
         sub.dataset = f"{args.dataset}/{MULTICAM_TEST_DIR}/{cam_dir.name}"
         sub.output_dir = out_root / "multicam" / cam_dir.name
-        sub.frames = -1
-        sub.frame_mode = "all"
-        sub.frame_offset = 0
+        # 和训练 root 使用同一取帧规则/预算（默认 stratified），不强制全量。
+        for key in ("frames", "frame_mode", "frame_offset",
+                    "test_ratio", "seed"):
+            setattr(sub, key, getattr(args, key))
         # 多相机测试只做逐帧重建指标：不重复跑大角度/相机绕转/视频。
         sub.large_angle = False
         sub.camera_orbit = False

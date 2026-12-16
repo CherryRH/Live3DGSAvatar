@@ -558,7 +558,8 @@ def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
 
     args = SimpleNamespace(
         data=root, dataset="074", multicam=True, _skip_multicam=False,
-        output_dir=out)
+        output_dir=out, frames=200, frame_mode="stratified",
+        frame_offset=0, test_ratio=0.3, seed=0)
     cfg = {"paths.image_subdir": "images"}
     summary = m._run_multicam(args, cfg, out)
     assert summary is not None
@@ -567,5 +568,6 @@ def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
     for call in calls:
         assert call[0] in ("cam_00", "cam_01")
         assert call[1].startswith("074/test/cam_")
-        assert call[2:] == (-1, "all", False, False, False, False, True)
+        # 测试相机继承 root 的取帧规则，而不是强制全量。
+        assert call[2:] == (200, "stratified", False, False, False, False, True)
     assert summary["aggregate"]["fit"]["psnr"]["n"] == 2
