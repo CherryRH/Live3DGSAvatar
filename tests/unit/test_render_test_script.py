@@ -571,3 +571,25 @@ def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
         # 测试相机继承 root 的取帧规则，而不是强制全量。
         assert call[2:] == (200, "stratified", False, False, False, False, True)
     assert summary["aggregate"]["fit"]["psnr"]["n"] == 2
+
+
+def test_multicam_table_is_printed(capsys) -> None:
+    m = _impl()
+    cameras = [
+        {"name": "cam_00", "frames": 200, "metrics": {"fit": {
+            "psnr_masked": {"median": 20.0}, "ssim": {"median": 0.8},
+            "lpips": {"median": 0.1}}}},
+        {"name": "cam_01", "frames": 200, "metrics": {"fit": {
+            "psnr_masked": {"median": 22.0}, "ssim": {"median": 0.9},
+            "lpips": {"median": 0.2}}}},
+    ]
+    agg = {"fit": {
+        "psnr": {"median": 21.0, "mean": 21.0},
+        "ssim": {"median": 0.85, "mean": 0.85},
+        "lpips": {"median": 0.15, "mean": 0.15},
+    }}
+    m._print_multicam_table(cameras, agg)
+    out = capsys.readouterr().out
+    assert "cam_00" in out and "20.00" in out and "0.8000" in out
+    assert "cam_01" in out and "22.00" in out and "0.9000" in out
+    assert "均值" in out and "21.00" in out

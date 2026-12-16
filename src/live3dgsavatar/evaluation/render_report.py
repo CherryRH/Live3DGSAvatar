@@ -8,8 +8,10 @@ from __future__ import annotations
 import gc
 import json
 import copy
+import io
 import sys
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import numpy as np
@@ -1112,6 +1114,31 @@ def _multicam_aggregate(reports: list[dict]) -> dict:
     return out
 
 
+def _print_multicam_table(cameras: list[dict], aggregate: dict) -> None:
+    """在终端末尾打印紧凑的逐相机结果，避免在长日志里翻找。"""
+    frames = sum(int(c.get("frames", 0)) for c in cameras)
+    for work in aggregate:
+        print(f"\n[多相机测试集] {work}（{len(cameras)} 台，共 {frames} 帧）")
+        print(f"  {'相机':<8s} {'帧':>4s} {'PSNR':>7s} {'SSIM':>7s} {'LPIPS':>7s}")
+        for cam in cameras:
+            m = (cam.get("metrics") or {}).get(work) or {}
+            ps = (m.get("psnr_masked") or {}).get("median")
+            ss = (m.get("ssim") or {}).get("median")
+            lp = (m.get("lpips") or {}).get("median")
+            def fmt(value, digits):
+                return "-" if value is None else f"{float(value):.{digits}f}"
+            print(f"  {cam.get('name', '?'):<8s} "
+                  f"{int(cam.get('frames', 0)):>4d} "
+                  f"{fmt(ps, 2):>7s} {fmt(ss, 4):>7s} {fmt(lp, 4):>7s}")
+        q = aggregate.get(work) or {}
+        for label, key in (("中位", "median"), ("均值", "mean")):
+            ps = (q.get("psnr") or {}).get(key)
+            ss = (q.get("ssim") or {}).get(key)
+            lp = (q.get("lpips") or {}).get(key)
+            print(f"  {label:<8s} {'':>4s} "
+                  f"{fmt(ps, 2):>7s} {fmt(ss, 4):>7s} {fmt(lp, 4):>7s}")
+
+
 def _run_multicam(args, cfg, out_root: Path) -> dict | None:
     """若 `<dataset>/test/` 存在，逐相机全量评测（相机内 frame_mode=all）。"""
     if getattr(args, "_skip_multicam", False) or not getattr(args, "multicam", True):
@@ -1152,7 +1179,16 @@ def _run_multicam(args, cfg, out_root: Path) -> dict | None:
         sub.profile = False
         sub.multicam = False
         sub._skip_multicam = True
-        code = run(sub, cfg)
+        # 多相机子评测的完整报告已经写盘；终端只保留一行摘要 + 末尾总表。
+        sub_out = io.StringIO()
+        with redirect_stdout(sub_out):
+            code = run(sub, cfg)
+        if code != 0:
+            tail = "\n".join(sub_out.getvalue().splitlines()[-8:])
+            if tail:
+                print(tail, file=sys.stderr)
+            print(f"  [multicam] {cam_dir.name} 失败（exit {code}）",
+                  file=sys.stderr)
         report_path = sub.output_dir / "report.json"
         rep = {}
         if report_path.is_file():
@@ -1170,6 +1206,16 @@ def _run_multicam(args, cfg, out_root: Path) -> dict | None:
                 if q.get(key) is not None
             }
         cm = meta.get(cam_dir.name, {})
+        if rep:
+            q0 = (rep.get("models") or [{}])[0].get("quality") or {}
+            ps = (q0.get("psnr_masked") or {}).get("median")
+            ss = (q0.get("ssim") or {}).get("median")
+            lp = (q0.get("lpips") or {}).get("median")
+            def _fmt(value, digits):
+                return "-" if value is None else f"{float(value):.{digits}f}"
+            print(f"  [multicam] {cam_dir.name}: {rep.get('num_frames', 0)} 帧  "
+                  f"PSNR {_fmt(ps, 2)}  SSIM {_fmt(ss, 4)}  "
+                  f"LPIPS {_fmt(lp, 4)}", flush=True)
         cameras.append({
             "name": cam_dir.name,
             "camera_index": cm.get("camera_index"),
@@ -1183,10 +1229,6 @@ def _run_multicam(args, cfg, out_root: Path) -> dict | None:
     print(f"[multicam] {len(cameras)} 台相机完成；"
           f"逐相机 report 在 {out_root / 'multicam'}/<camera>/report.json",
           flush=True)
-    for work, q in aggregate.items():
-        if q.get("psnr"):
-            print(f"  [multicam] {work}: PSNR 中位 {q['psnr']['median']:.2f} dB "
-                  f"(n={q['psnr']['n']})", flush=True)
     return {
         "test_dir": str(test_root),
         "num_cameras": len(cameras),
@@ -1585,6 +1627,10 @@ def run(args, cfg) -> int:
                            encoding="utf-8")
     _print_summary(report)
     _print_multi_summary(report)
+    multicam = report.get("multicam")
+    if multicam:
+        _print_multicam_table(multicam.get("cameras", []),
+                              multicam.get("aggregate", {}))
     print(f"\n  产物：{out_root}")
     print(f"    report.json  指标")
     if video_path is not None:
