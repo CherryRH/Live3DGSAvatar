@@ -6,7 +6,7 @@
 
 - GT：RGBA 按 `rgb·alpha + bg·(1−alpha)` 合成，mask = `alpha > 0.5`
   （`data/rgba.py`）；训练/评测/前端共用。
-- PSNR：mask 内；SSIM：mask 外置 0 后滤波；LPIPS：full-image；
+- PSNR：mask 内；SSIM：mask 外置 0 后滤波；LPIPS：mask 外置 0 后比较；
   锐度：mask 内平均梯度。
 - `summarize_quality`：PSNR（全图/mask）、SSIM、LPIPS、锐度。
 - `summarize_by_yaw`：按 `|yaw|` 分桶（边界 15/30/45/60°，左闭右开）汇总
@@ -38,6 +38,9 @@
 ## 2. mask
 
 - 纯头模型：默认 `head`（FLAME 颈部顶点环 ring=5 以上，不膨胀）；只对头负责。
+  `head_masks.npz` 是 **FLAME 头部的二维投影轮廓**，不是皮肤/头发分割：
+  落在头轮廓内的头发、耳朵会包含在 mask 里，轮廓外的侧后头发、颈以下和
+  衣服不包含。模型本身也不是硬裁剪的高斯层，`showcase` 仍是完整渲染。
 - `surface`：FLAME 完整可见表面（含肩胸裙边），作为旧口径/对照保留。
 - `full`：全图前景。
 - 统一/生长模型：默认 `full`；躯干在 FLAME 外，必须看全图前景。
