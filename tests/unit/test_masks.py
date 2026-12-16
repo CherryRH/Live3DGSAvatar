@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from live3dgsavatar.data.masks import (FrameMasks, MaskSpec, head_ring,
+from live3dgsavatar.data.masks import (FrameMasks, MaskSpec, _mask_intrinsics,
+                                       head_ring,
                                        mask_filename, read_mask_record,
                                        write_mask_record)
 
@@ -163,3 +164,18 @@ def test_head_ring_reads_config_key() -> None:
 
     with pytest.raises(SystemExit):
         head_ring(_Missing())
+
+
+def test_mask_intrinsics_scales_rectangular_axes_independently() -> None:
+    """非方图不能用 width 比例同时缩放 K 的两行（550×802 会错位）。"""
+    k = torch.tensor([[100.0, 0.0, 50.0],
+                      [0.0, 200.0, 100.0],
+                      [0.0, 0.0, 1.0]])
+    out = _mask_intrinsics(k, width=100, height=200, size=50)
+    assert float(out[0, 0]) == pytest.approx(50.0)
+    assert float(out[1, 1]) == pytest.approx(50.0)
+    assert float(out[0, 2]) == pytest.approx(25.0)
+    assert float(out[1, 2]) == pytest.approx(25.0)
+    assert torch.equal(k, torch.tensor([[100.0, 0.0, 50.0],
+                                        [0.0, 200.0, 100.0],
+                                        [0.0, 0.0, 1.0]]))

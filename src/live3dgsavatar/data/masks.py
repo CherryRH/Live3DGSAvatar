@@ -329,8 +329,7 @@ def _build_masks(data_dir: Path, out: Path, *, kind: str,
             raise ValueError(
                 f"face_keep 长度 {int(keep.numel())} 与网格面数 "
                 f"{int(faces.shape[0])} 不一致")
-    k = scene.K.clone()
-    k[:2] *= float(size) / float(scene.width)
+    k = _mask_intrinsics(scene.K, scene.width, scene.height, size)
     w2c = torch.eye(4, device=device)
     w2c[:3, :3] = scene.R
     w2c[:3, 3] = scene.T
@@ -362,6 +361,19 @@ def _build_masks(data_dir: Path, out: Path, *, kind: str,
     save_npz(out, masks, fingerprint=artifact_fingerprint(
         data_dir, params=params))
     return out
+
+
+def _mask_intrinsics(K: torch.Tensor, width: int, height: int,
+                     size: int) -> torch.Tensor:
+    """把原图内参缩放到 `size×size` 的光栅缓冲。
+
+    光栅缓冲固定是方图；非方图（如 NeRSemble 550×802）必须 x/y 分别按
+    宽高缩放，否则垂直视场会被压弯，head/surface mask 就会错位。
+    """
+    k = K.clone()
+    k[0, :] *= float(size) / float(width)
+    k[1, :] *= float(size) / float(height)
+    return k
 
 
 def build_surface_masks(data_dir: Path, *, size: int = 256,
