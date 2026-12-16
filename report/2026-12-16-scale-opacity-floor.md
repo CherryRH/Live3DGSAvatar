@@ -1,3 +1,5 @@
+> 配置路径为 2026-12-16 迁移前的旧路径；当前层级是 `regularization.shared` + `regularization.<domain>`。
+
 # crh 默认配置：scale/opacity 下限与低值区域
 
 ## scale 三项的区别

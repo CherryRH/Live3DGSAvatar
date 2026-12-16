@@ -72,24 +72,28 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
             "repair": {"schedule": "linear"},
         },
         "regularization": {
-            "geometry": {
-                "position": {
-                    "loss": {"smooth": 0.002, "smooth_normal": 3e-4},
-                    "constraint": {"normal_mm": 3.0},
-                    "post_step": {"diffuse": 0.8},
-                },
-                "scale": {"loss": {"soft": 0.4},
-                          "constraint": {"min_tangent_mm": 0.05,
-                                         "min_normal_mm": 0.04},
-                          "post_step": {"diffuse": 0.7}},
-                "opacity": {"constraint": {"min": 0.01},
-                            "post_step": {"diffuse": 0.6}},
-                "color": {"loss": {"smooth": 0.05},
-                          "post_step": {"diffuse": 0.5, "residual": False}},
+            "shared": {
+                "loss_start": 10,
+                "neighbors": 5,
+                "skin_offset_mm": 8.0,
+                "color_sigma": 0.2,
                 "diffusion": {"every": 400, "steps": 8, "start": 200},
-                "basis": {"loss": {"energy": 0.01, "rotation": 0.2,
-                                   "color": 0.9}},
             },
+            "position": {
+                "loss": {"smooth": 0.002, "smooth_normal": 3e-4},
+                "constraint": {"normal_mm": 3.0},
+                "post_step": {"diffuse": 0.8},
+            },
+            "scale": {"loss": {"soft": 0.4},
+                      "constraint": {"min_tangent_mm": 0.05,
+                                     "min_normal_mm": 0.04},
+                      "post_step": {"diffuse": 0.7}},
+            "opacity": {"constraint": {"min": 0.01},
+                        "post_step": {"diffuse": 0.6}},
+            "color": {"loss": {"smooth": 0.05},
+                      "post_step": {"diffuse": 0.5, "residual": False}},
+            "basis": {"loss": {"energy": 0.01, "rotation": 0.2,
+                               "color": 0.9}},
         },
     })
     assert cfg.get("train.pipeline.iterations") == 1234
@@ -105,6 +109,10 @@ def test_apply_recipe_lands_values_on_documented_paths() -> None:
     assert cfg.get("train.pipeline.test_ratio") == pytest.approx(0.2)
     assert cfg.get("train.pipeline.mask.kind") == "full"
     assert cfg.get("train.pipeline.mask.outside_alpha") == pytest.approx(0.2)
+    assert cfg.get("train.pipeline.geometry.start") == 10
+    assert cfg.get("train.pipeline.geometry.neighbors") == 5
+    assert cfg.get("train.pipeline.geometry.skin_offset_mm") == pytest.approx(8.0)
+    assert cfg.get("train.pipeline.geometry.color_sigma") == pytest.approx(0.2)
     assert cfg.get("train.pipeline.geometry.offset_smooth") == pytest.approx(0.002)
     assert cfg.get("train.pipeline.geometry.offset_smooth_normal") == pytest.approx(3e-4)
     assert cfg.get("train.pipeline.geometry.uv_diffuse") == pytest.approx(0.5)

@@ -1,8 +1,8 @@
 """按参数域拆分的几何正则：UV 邻域平滑 + 未观测颜色先验/扩散。
 
-配置把它们放在 `regularization.geometry` 的对应参数域下：
+配置把它们放在 `regularization.shared` 和各参数域下：
 
-- 公共 UV 图：`start` / `neighbors` / `skin_offset_mm` / `visibility_frames`；
+- `shared`：`loss_start` / `neighbors` / `skin_offset_mm` / `visibility_frames`；
   `color_sigma` 是邻域权重（所有邻域平滑项共用），不是参数本身。
 - `position`：偏移平滑（总/法向/切向）、位置基平滑与未观测位置扩散；
 - `rotation`：法向平滑/对齐与旋转基平滑；

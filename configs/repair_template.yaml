@@ -132,9 +132,9 @@ supervision:
     sharpen: 0.35
 
 regularization:
-  # repair 不做几何正则（头层已稳定）；保留完整参数域键，全部为 0。
-  geometry:
-    start: 0
+  # repair 不做正则（头层已稳定）；保留完整层级，全部为 0。
+  shared:
+    loss_start: 0
     neighbors: 4
     skin_offset_mm: 0.0
     visibility_frames: 96
@@ -144,53 +144,53 @@ regularization:
       steps: 32
       start: 1000
 
-    position:
-      loss:
-        smooth: 0.0
-        smooth_normal: 0.0
-        smooth_tangent: 0.0
-        basis_smooth: 0.0
-      constraint:
-        normal_mm: 0.0
-        tangent_mm: 0.0
-      post_step:
-        diffuse: 0.0
+  position:
+    loss:
+      smooth: 0.0
+      smooth_normal: 0.0
+      smooth_tangent: 0.0
+      basis_smooth: 0.0
+    constraint:
+      normal_mm: 0.0
+      tangent_mm: 0.0
+    post_step:
+      diffuse: 0.0
 
-    rotation:
-      loss:
-        normal_smooth: 0.0
-        normal_align: 0.0
-        basis_smooth: 0.0
+  rotation:
+    loss:
+      normal_smooth: 0.0
+      normal_align: 0.0
+      basis_smooth: 0.0
 
-    scale:
-      loss:
-        smooth: 0.0
-        soft: 0.0
-        soft_mm: 4.0
-      constraint:
-        tangent_mm: 0.0
-        normal_mm: 0.0
-        min_tangent_mm: 0.0
-        min_normal_mm: 0.0
-      post_step:
-        diffuse: 0.0
+  scale:
+    loss:
+      smooth: 0.0
+      soft: 0.0
+      soft_mm: 4.0
+    constraint:
+      tangent_mm: 0.0
+      normal_mm: 0.0
+      min_tangent_mm: 0.0
+      min_normal_mm: 0.0
+    post_step:
+      diffuse: 0.0
 
-    opacity:
-      constraint:
-        min: 0.0
-      post_step:
-        diffuse: 0.0
+  opacity:
+    constraint:
+      min: 0.0
+    post_step:
+      diffuse: 0.0
 
-    color:
-      loss:
-        smooth: 0.0
-        unseen: 0.0
-      post_step:
-        diffuse: 0.0
-        residual: false
+  color:
+    loss:
+      smooth: 0.0
+      unseen: 0.0
+    post_step:
+      diffuse: 0.0
+      residual: false
 
-    basis:
-      loss:
-        energy: 0.0
-        rotation: 0.1
-        color: 1.0
+  basis:
+    loss:
+      energy: 0.0
+      rotation: 0.1
+      color: 1.0

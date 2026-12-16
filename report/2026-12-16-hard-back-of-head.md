@@ -1,3 +1,5 @@
+> 配置路径为 2026-12-16 迁移前的旧路径；当前层级是 `regularization.shared` + `regularization.<domain>`。
+
 # crh/my_fit hard：后脑未观测区域与 geometry 分层
 
 ## 当前 hard 的关键配置

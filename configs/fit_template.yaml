@@ -112,13 +112,14 @@ supervision:
     schedule: none
 
 regularization:
-  # 几何正则的公共 UV 邻接/门控参数；各参数域的项在下面分块。
-  geometry:
-    start: 0
+  # shared：不属于某个参数域的共享 UV 图/门控/调度。
+  # loss_start 只 gate 各域 loss；constraint 每步执行，post_step 用 diffusion.start。
+  shared:
+    loss_start: 0
     neighbors: 4
     # 只正则离 FLAME 表面近的高斯（毫米）；0 = 不做门限。
     skin_offset_mm: 12.0
-    # 可见性统计帧数；用于 color 域的未观测集。
+    # 可见性统计帧数；用于 unseen 先验/扩散。
     visibility_frames: 96
     # 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0 = 不调制）。
     color_sigma: 0.0
@@ -128,65 +129,66 @@ regularization:
       steps: 32
       start: 1000
 
-    position:
-      loss:
-        # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
-        smooth: 0.0001
-        smooth_normal: 0.0
-        smooth_tangent: 0.0
-        # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
-        basis_smooth: 0.0
-      constraint:
-        # 局部切空间偏移硬边界（毫米；0 = 不限制）；每步投影 xyz 与 xyz_b。
-        normal_mm: 0.0
-        tangent_mm: 0.0
-      post_step:
-        # 未观测 texel 的 xyz 扩散（基 xyz_b 不扩散）；0 = 关闭。
-        diffuse: 0.0
+  # 参数域：每个域只使用 loss / constraint / post_step 三类操作。
+  position:
+    loss:
+      # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
+      smooth: 0.0001
+      smooth_normal: 0.0
+      smooth_tangent: 0.0
+      # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
+      basis_smooth: 0.0
+    constraint:
+      # 局部切空间偏移硬边界（毫米；0 = 不限制）；每步投影 xyz 与 xyz_b。
+      normal_mm: 0.0
+      tangent_mm: 0.0
+    post_step:
+      # 未观测 texel 的 xyz 扩散（基 xyz_b 不扩散）；0 = 关闭。
+      diffuse: 0.0
 
-    rotation:
-      loss:
-        normal_smooth: 0.0
-        normal_align: 0.0
-        basis_smooth: 0.0
+  rotation:
+    loss:
+      normal_smooth: 0.0
+      normal_align: 0.0
+      basis_smooth: 0.0
 
-    scale:
-      loss:
-        smooth: 0.0
-        soft: 0.0
-        soft_mm: 4.0
-      constraint:
-        # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
-        # min_* 是下界（毫米；0 = 不限制），用于防止轴被压到 0。
-        tangent_mm: 0.0
-        normal_mm: 0.0
-        min_tangent_mm: 0.0
-        min_normal_mm: 0.0
-      post_step:
-        # 未观测 texel 的 log-scale 扩散；0 = 关闭。
-        diffuse: 0.0
+  scale:
+    loss:
+      smooth: 0.0
+      soft: 0.0
+      soft_mm: 4.0
+    constraint:
+      # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
+      # min_* 是下界（毫米；0 = 不限制），用于防止轴被压到 0。
+      tangent_mm: 0.0
+      normal_mm: 0.0
+      min_tangent_mm: 0.0
+      min_normal_mm: 0.0
+    post_step:
+      # 未观测 texel 的 log-scale 扩散；0 = 关闭。
+      diffuse: 0.0
 
-    opacity:
-      constraint:
-        # opacity 下限（sigmoid 后的概率；0 = 不限制）；每步把更低的行拉回。
-        min: 0.0
-      post_step:
-        # 未观测 texel 的 opacity(logit) 扩散；0 = 关闭。
-        diffuse: 0.0
+  opacity:
+    constraint:
+      # opacity 下限（sigmoid 后的概率；0 = 不限制）；每步把更低的行拉回。
+      min: 0.0
+    post_step:
+      # 未观测 texel 的 opacity(logit) 扩散；0 = 关闭。
+      diffuse: 0.0
 
-    color:
-      loss:
-        # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
-        smooth: 0.0
-        unseen: 0.0
-      post_step:
-        # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。
-        diffuse: 1.0
-        residual: false
+  color:
+    loss:
+      # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
+      smooth: 0.0
+      unseen: 0.0
+    post_step:
+      # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。
+      diffuse: 1.0
+      residual: false
 
-    basis:
-      loss:
-        # 残差能量：opacity 加权、位置除以尺度；color_b 默认权重更高。
-        energy: 0.0
-        rotation: 0.1
-        color: 1.0
+  basis:
+    loss:
+      # 残差能量：opacity 加权、位置除以尺度；color_b 默认权重更高。
+      energy: 0.0
+      rotation: 0.1
+      color: 1.0
