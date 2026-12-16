@@ -275,3 +275,21 @@ nersemble-benchmark-download /path/to/benchmark mono_flame_avatar
 1. 先用 10.3 的 Mono FLAME Benchmark 跑通公开数据集头壳流程（最小改动）；
 2. 若要做 GaussianAvatars 同口径的多视角/大角度对照，再用 10.2；
 3. 10.1 的原始 v2 用于我们自己的跟踪/预处理实验，注意 16 路跟踪成本。
+
+
+### 10.5 074 FREE 的单相机训练 + 16 相机测试集
+
+本地把 074 FREE 拆成：
+
+```text
+datasets/074/                 训练：camera 8，timestep 0–245（246 帧）
+datasets/074/test/            测试：16 台相机，timestep 246–350（每台 105 帧）
+  manifest.json
+  cam_00/  ...  cam_15/       每台是标准单相机数据集
+```
+
+- 训练 root 与测试帧不重叠；测试集不参与训练。
+- 相机 8 是原 val 相机（最正脸）；074 的 15 个相机全在正面弧，**没有后脑视角**。
+- 单相机转换与拆分用本地临时脚本（`tmp/convert_nersemble074.py`、
+  `tmp/convert_nersemble074_split.py`），与 `build_dataset` 的 RDF 路径分开。
+- 图像保持原始 550×802；mask builder 已按 x/y 分别缩放 K（非方图修复）。

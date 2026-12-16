@@ -87,6 +87,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    action="store_false", help="关闭相机绕转指标")
     p.add_argument("--camera-orbit-yaws", default="45,-45,60,-60",
                    help="相机绕转指标用的 yaw（默认 45,-45,60,-60）")
+    p.add_argument("--no-multicam", action="store_true",
+                   help="不自动评测 <dataset>/test/ 下的多相机测试集"
+                        "（默认存在就全量评测每台相机）")
     p.add_argument("--showcase", dest="showcase", action="store_true",
                    default=True,
                    help="额外输出展示拼图（默认开）：纯头为 head yaw，"
@@ -288,6 +291,7 @@ def _finalize(args: argparse.Namespace, cfg: Config) -> argparse.Namespace:
     args._explicit_background = args.background is not None
     if args.background is None:
         args.background = [float(x) for x in cfg.get("render.background", [0, 0, 0])]
+    args.multicam = not bool(getattr(args, "no_multicam", False))
     return args
 
 

@@ -73,7 +73,36 @@
 `outside` 不参与总分：头发本来就在 FLAME 表面外，把它当“漂浮”会误伤。
 无 GT 的综合分只能做诊断，不能替代有 GT 的分角度指标或目视检查。
 
-## 4. 训练内监控与选模
+## 4. 多相机测试集
+
+如果 `<dataset>/test/` 下存在多相机测试集，`render_test` / `avatar eval` 在
+完成训练集评测后会自动逐相机全量评测：
+
+```text
+<dataset>/
+  render_inputs.npz          # 训练集（单相机；不含 test 帧）
+  images/
+  test/
+    manifest.json
+    cam_00/
+      render_inputs.npz      # 该相机固定 K/w2v
+      images/
+      head_masks.npz
+    cam_01/
+    ...
+```
+
+- 每个 `test/<camera>/` 是标准单相机数据集；`cameras` 数量不写死（当前
+  074 是 16 台）。
+- 每个相机使用 `frame_mode=all`、`frames=-1`，**该相机全部帧**都评测；
+  不再按训练集的角度做 stratified 抽样。
+- 逐相机报告写到 `<eval-out>/multicam/<camera>/report.json`；主报告的
+  `multicam` 字段写相机清单、每相机指标摘要和跨相机 per-frame 汇总，
+  训练集上的 `quality.by_yaw` 等分桶指标保持原样。
+- `--no-multicam` 可关闭多相机测试；默认存在就自动跑。
+- 多相机测试集不参与训练；训练根目录只放训练帧。
+
+## 5. 训练内监控与选模
 
 - 训练用全部帧；训练期验证走 `split="monitor"`：从全量里等间隔抽
   `training.split.monitor_frames` 帧（默认 64）。**这些帧同样参与训练**，
@@ -84,7 +113,7 @@
 - 旧口径（`split.mode: tail`）保留：把末尾 `test_ratio` 排除出训练，
   用于和 2026-12-12 之前的结果对照。
 
-## 5. 报告
+## 6. 报告
 
 `report.json` 至少包含：
 
@@ -113,7 +142,7 @@ GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`-
 默认等级 6 约 35–38 ms；体积只大 ~15%），实测 200 帧与不落盘的 wall-clock
 没有可测差别。
 
-## 6. 区域指标
+## 7. 区域指标
 
 区域掩码/区域损失已整体移除（不再生成 `region_masks.npz`，也没有 `--regions`）。
 头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源。

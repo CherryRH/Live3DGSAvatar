@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -482,3 +483,89 @@ def test_argv_normalisation_keeps_values_intact() -> None:
                              "--output_dir=/tmp/x_y"])
     assert got == ["--ply=models/my_model/model.ply", "--work-name", "a_b",
                    "--output-dir=/tmp/x_y"]
+
+
+# --------------------------------------------------------- 多相机测试集 --
+
+def test_multicam_test_discovery(tmp_path) -> None:
+    m = _impl()
+    d = tmp_path / "074"
+    assert m._multicam_cameras(d) is None
+    test = d / "test"
+    (test / "cam_00").mkdir(parents=True)
+    (test / "cam_01").mkdir()
+    (test / "cam_00" / "render_inputs.npz").write_bytes(b"x")
+    (test / "cam_01" / "render_inputs.npz").write_bytes(b"x")
+    (test / "manifest.json").write_text("{}")
+    found = m._multicam_cameras(d)
+    assert found is not None
+    root, dirs = found
+    assert root == test
+    assert [p.name for p in dirs] == ["cam_00", "cam_01"]
+
+
+def test_multicam_aggregate_uses_per_frame_metrics() -> None:
+    m = _impl()
+    reports = [
+        {"models": [{"work_name": "fit", "quality": {"per_frame": [
+            {"psnr": 10.0, "ssim": 0.5, "lpips": 0.2},
+            {"psnr": 20.0, "ssim": 0.7, "lpips": None},
+        ]}}]},
+        {"models": [{"work_name": "fit", "quality": {"per_frame": [
+            {"psnr": 30.0, "ssim": 0.9, "lpips": 0.1},
+        ]}}]},
+    ]
+    got = m._multicam_aggregate(reports)
+    assert got["fit"]["psnr"]["median"] == pytest.approx(20.0)
+    assert got["fit"]["psnr"]["mean"] == pytest.approx(20.0)
+    assert got["fit"]["psnr"]["n"] == 3
+    assert got["fit"]["lpips"]["n"] == 2
+
+
+def test_render_cli_has_multicam_switch() -> None:
+    cli = _cli()
+    assert cli.parse_args(["--subject", "074", "--work-name", "fit"]).no_multicam is False
+    assert cli.parse_args(["--subject", "074", "--work-name", "fit",
+                           "--no-multicam"]).no_multicam is True
+
+
+def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
+    m = _impl()
+    root = tmp_path / "074"
+    test = root / "test"
+    for name in ("cam_00", "cam_01"):
+        (test / name).mkdir(parents=True)
+        (test / name / "render_inputs.npz").write_bytes(b"x")
+    out = tmp_path / "out"
+    calls = []
+
+    def fake_run(sub, cfg):
+        calls.append((sub.data.name, sub.dataset, sub.frames, sub.frame_mode,
+                      sub.large_angle, sub.camera_orbit, sub.showcase,
+                      sub.multicam, sub._skip_multicam))
+        sub.output_dir.mkdir(parents=True, exist_ok=True)
+        (sub.output_dir / "report.json").write_text(json.dumps({
+            "num_frames": 105,
+            "models": [{"work_name": "fit", "quality": {
+                "psnr_masked": {"median": 20.0},
+                "per_frame": [{"psnr": 20.0, "ssim": 0.8, "lpips": 0.1}],
+            }}],
+        }), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(m, "run", fake_run)
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        data=root, dataset="074", multicam=True, _skip_multicam=False,
+        output_dir=out)
+    cfg = {"paths.image_subdir": "images"}
+    summary = m._run_multicam(args, cfg, out)
+    assert summary is not None
+    assert summary["num_cameras"] == 2
+    assert len(calls) == 2
+    for call in calls:
+        assert call[0] in ("cam_00", "cam_01")
+        assert call[1].startswith("074/test/cam_")
+        assert call[2:] == (-1, "all", False, False, False, False, True)
+    assert summary["aggregate"]["fit"]["psnr"]["n"] == 2

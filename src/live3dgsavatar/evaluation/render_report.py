@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gc
 import json
+import copy
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,9 @@ from pathlib import Path
 import numpy as np
 
 from ..config import resolve_data_dir
+
+#: 多相机测试集约定：`<dataset>/test/<camera>/`，每个相机是标准单相机数据集。
+MULTICAM_TEST_DIR = "test"
 
 def clean_previous_outputs(out_root: Path, share_dir: Path | None) -> int:
     """清掉上一次运行留下的旧产物（`images/`、旧视频）。
@@ -1063,6 +1067,133 @@ class _VideoSink:
         return real
 
 
+def _multicam_cameras(data_dir: Path) -> tuple[Path, list[Path]] | None:
+    """发现 `<dataset>/test/<camera>/`；没有 test 或多相机目录返回 None。"""
+    root = Path(data_dir) / MULTICAM_TEST_DIR
+    if not root.is_dir():
+        return None
+    dirs = [p for p in sorted(root.iterdir(), key=lambda q: q.name)
+            if p.is_dir() and (p / "render_inputs.npz").is_file()]
+    if not dirs:
+        return None
+    return root, dirs
+
+
+def _multicam_aggregate(reports: list[dict]) -> dict:
+    """把每台相机 report 的 per_frame 指标合成一个全相机总览。"""
+    works: list[str] = []
+    for rep in reports:
+        for m in rep.get("models") or []:
+            name = str(m.get("work_name"))
+            if name not in works:
+                works.append(name)
+    out: dict = {}
+    for work in works:
+        values: dict[str, list[float]] = {"psnr": [], "ssim": [], "lpips": []}
+        for rep in reports:
+            for m in rep.get("models") or []:
+                if str(m.get("work_name")) != work:
+                    continue
+                q = m.get("quality") or {}
+                for fr in q.get("per_frame") or []:
+                    for key in ("psnr", "ssim", "lpips"):
+                        value = fr.get(key)
+                        if value is not None:
+                            values[key].append(float(value))
+        entry = {}
+        for key, vals in values.items():
+            if vals:
+                entry[key] = {
+                    "median": round(float(np.median(vals)), 4),
+                    "mean": round(float(np.mean(vals)), 4),
+                    "n": len(vals),
+                }
+        out[work] = entry
+    return out
+
+
+def _run_multicam(args, cfg, out_root: Path) -> dict | None:
+    """若 `<dataset>/test/` 存在，逐相机全量评测（相机内 frame_mode=all）。"""
+    if getattr(args, "_skip_multicam", False) or not getattr(args, "multicam", True):
+        return None
+    found = _multicam_cameras(args.data)
+    if found is None:
+        return None
+    test_root, dirs = found
+    meta: dict[str, dict] = {}
+    manifest = test_root / "manifest.json"
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            meta = {str(c.get("name")): c for c in payload.get("cameras", [])
+                    if c.get("name")}
+        except (OSError, ValueError):
+            meta = {}
+    print(f"\n[multicam] 发现多相机测试集：{test_root}（{len(dirs)} 台相机）",
+          flush=True)
+    reports: list[dict] = []
+    cameras: list[dict] = []
+    for cam_dir in dirs:
+        sub = copy.copy(args)
+        sub.data = cam_dir
+        sub.gt_dir = cam_dir / str(cfg.get("paths.image_subdir", "images"))
+        sub.dataset = f"{args.dataset}/{MULTICAM_TEST_DIR}/{cam_dir.name}"
+        sub.output_dir = out_root / "multicam" / cam_dir.name
+        sub.frames = -1
+        sub.frame_mode = "all"
+        sub.frame_offset = 0
+        # 多相机测试只做逐帧重建指标：不重复跑大角度/相机绕转/视频。
+        sub.large_angle = False
+        sub.camera_orbit = False
+        sub.showcase = False
+        sub.save_video = False
+        sub.save_images = False
+        sub.profile = False
+        sub.multicam = False
+        sub._skip_multicam = True
+        code = run(sub, cfg)
+        report_path = sub.output_dir / "report.json"
+        rep = {}
+        if report_path.is_file():
+            try:
+                rep = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                rep = {}
+        if rep:
+            reports.append(rep)
+        metrics = {}
+        for m in rep.get("models") or []:
+            q = m.get("quality") or {}
+            metrics[str(m.get("work_name"))] = {
+                key: q.get(key) for key in ("psnr_masked", "ssim", "lpips")
+                if q.get(key) is not None
+            }
+        cm = meta.get(cam_dir.name, {})
+        cameras.append({
+            "name": cam_dir.name,
+            "camera_index": cm.get("camera_index"),
+            "camera_id": cm.get("camera_id"),
+            "frames": int(rep.get("num_frames", 0)) if rep else 0,
+            "exit": int(code),
+            "report": str(report_path.relative_to(out_root)) if rep else None,
+            "metrics": metrics,
+        })
+    aggregate = _multicam_aggregate(reports)
+    print(f"[multicam] {len(cameras)} 台相机完成；"
+          f"逐相机 report 在 {out_root / 'multicam'}/<camera>/report.json",
+          flush=True)
+    for work, q in aggregate.items():
+        if q.get("psnr"):
+            print(f"  [multicam] {work}: PSNR 中位 {q['psnr']['median']:.2f} dB "
+                  f"(n={q['psnr']['n']})", flush=True)
+    return {
+        "test_dir": str(test_root),
+        "num_cameras": len(cameras),
+        "cameras": cameras,
+        "aggregate": aggregate,
+    }
+
+
 def run(args, cfg) -> int:
     print(f"渲染测试 —— {args.subject}/{args.work_name}")
     print(f"  model = {args.ply}")
@@ -1445,6 +1576,10 @@ def run(args, cfg) -> int:
     perf["wall_s"] = float(wall_s)
     perf["end_to_end_fps"] = float(
         int(report["num_frames"]) * max(1, len(models)) / max(wall_s, 1e-6))
+    if not getattr(args, "_skip_multicam", False):
+        multicam = _run_multicam(args, cfg, out_root)
+        if multicam is not None:
+            report["multicam"] = multicam
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False),
                            encoding="utf-8")
     _print_summary(report)
