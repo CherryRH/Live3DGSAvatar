@@ -321,4 +321,5 @@ datasets/074_allcams/
 - `test` 仍是原 16 相机测试。注意训练使用了全部相机/全部帧，因此这个试验的
   test 是**样本内**的多相机上限，不是泛化测试；与基线比较时请按这个口径解读。
 - 生成脚本：本地 `tmp/build_074_allcams.py`（一次性；把各相机的 mask/图像/
-  逐帧相机拼起来）。
+  逐帧相机拼起来）。上限模型与基线对比见
+  [`report/2026-12-17-allcams-monocular-upper-bound.md`](../report/2026-12-17-allcams-monocular-upper-bound.md)。

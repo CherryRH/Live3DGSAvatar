@@ -482,6 +482,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     w2c[:3, :3] = scene.R
     w2c[:3, 3] = scene.T
     w2c = w2c.unsqueeze(0)
+    per_frame_w2c = getattr(scene, "w2c_list", None) is not None
     bg = torch.tensor(args.background, dtype=torch.float32, device="cuda")
     rasterizer = SimpleRasterizer()
 
@@ -491,9 +492,14 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
     def run_batch(idx: list[int]):
         mesh = _mesh_from_head(scene, scene.frames_tensor(idx, device="cuda"),
                                index=idx[0])
-        # 逐帧内参（每帧裁剪框可能不同）；数据集的各帧共用一份，走广播
+        # 逐帧内参/外参（多相机单目训练集）；单相机数据继续走全局广播。
         K = scene.intrinsics(idx, device="cuda")
-        camera = Camera(K=K, w2c=w2c.expand(len(idx), 4, 4).contiguous(),
+        if per_frame_w2c:
+            w2c_i = torch.stack(
+                [scene.w2c_list[i].to("cuda") for i in idx], dim=0)
+        else:
+            w2c_i = w2c.expand(len(idx), 4, 4).contiguous()
+        camera = Camera(K=K, w2c=w2c_i,
                         width=scene.width, height=scene.height).to("cuda")
         weight = scene.weights_tensor(idx, device="cuda")
         timings: dict[str, float] = {}
