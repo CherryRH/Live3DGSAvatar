@@ -723,6 +723,26 @@ def test_manifest_source_reads_images_and_masks(tmp_path) -> None:
     assert abs(float(sample.image[0].mean()) - 102 / 255.0) < 1e-6
 
 
+def test_manifest_source_reads_per_frame_cameras(tmp_path) -> None:
+    import numpy as np
+
+    from live3dgsavatar.data.sources import ManifestSource
+
+    root = tmp_path / "ds"
+    _make_dataset(root, n=3)
+    with np.load(root / "render_inputs.npz") as d:
+        payload = {k: d[k] for k in d.files}
+    payload["K_frames"] = np.stack([np.eye(3), np.eye(3) * 2, np.eye(3) * 3])
+    payload["w2c_frames"] = np.stack([np.eye(4), np.eye(4) * 2, np.eye(4) * 3])
+    np.savez(root / "render_inputs.npz", **payload)
+    src = ManifestSource(root, device="cpu")
+    batch = src.batch([0, 2])
+    assert batch.K is not None and batch.w2c is not None
+    assert float(batch.K[1, 0, 0]) == 3.0
+    assert float(batch.w2c[1, 3, 3]) == 3.0
+    assert src.sample(0).mesh.shape == (12, 3)
+
+
 def test_manifest_source_reports_no_image_cache_by_default(tmp_path) -> None:
     from live3dgsavatar.data.sources import ManifestSource
 

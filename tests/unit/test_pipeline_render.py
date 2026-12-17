@@ -306,6 +306,29 @@ def test_evaluate_respects_eval_frames() -> None:
     assert seen["n"] == 2                 # 只跑抽样后的 2 批
 
 
+def test_evaluate_uses_batch_camera_when_present() -> None:
+    """多相机单目训练：验证必须和训练一样按 batch 的 K/w2c 渲染。"""
+    batch = _batch(1)
+    batch.K = torch.eye(3).unsqueeze(0) * 2.0
+    batch.w2c = torch.eye(4).unsqueeze(0) * 3.0
+    seen = {}
+
+    class _Source:
+        def iter_batches(self, k, *, shuffle=False, limit=None):
+            yield batch
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        seen["cam"] = cam
+        return SimpleNamespace(out=_out(1, fill=0.0))
+
+    with patched(E, forward_avatar=fake_forward):
+        _evaluator(sel_frames=0)(_Source())
+    assert seen["cam"].K.shape[0] == 1
+    assert float(seen["cam"].K[0, 0, 0]) == 2.0
+    assert float(seen["cam"].w2c[0, 0, 0]) == 3.0
+
+
 def test_evaluate_updates_last_eval() -> None:
     holder: dict = {}
     fake = lambda *a, **kw: SimpleNamespace(out=_out(1, fill=0.0))  # noqa: E731

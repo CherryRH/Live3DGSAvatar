@@ -80,8 +80,12 @@ class MixedHardSource:
         n_rep = min(n_rep, int(n) - 1, len(self.repair))
         n_real = int(n) - n_rep
         rb = self.real.random_batch(n_real)
-        rb.K = self.K_data.unsqueeze(0).repeat(n_real, 1, 1)
-        rb.w2c = self.w2c_data.unsqueeze(0).repeat(n_real, 1, 1)
+        if getattr(rb, "K", None) is None:
+            if self.K_data is None or self.w2c_data is None:
+                raise ValueError(
+                    "真实帧 batch 没有逐帧相机，且混合源没有回退相机")
+            rb.K = self.K_data.unsqueeze(0).repeat(n_real, 1, 1)
+            rb.w2c = self.w2c_data.unsqueeze(0).repeat(n_real, 1, 1)
         rb.surface = torch.stack(
             [self.surface_masks[int(i)] for i in rb.indices]).unsqueeze(1)
         picks = [torch.randint(0, len(self.repair), (1,)).item()

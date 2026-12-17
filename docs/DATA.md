@@ -86,6 +86,7 @@ Scene.uv_faces      [F,3]
 Scene.K             [3,3]
 Scene.R / T         相机外参
 Scene.K_list        可选逐帧内参
+Scene.w2c_list      可选逐帧 world→camera
 Scene.dataset_frames 数据集总帧数
 ```
 
@@ -121,6 +122,11 @@ weight        [B] 可选，逐样本损失权重
 weight_map    [B,1,H,W] 可选，逐像素监督权重
 K / w2c       [B,...] 可选，逐样本相机
 ```
+
+`render_inputs.npz` 可选带 `K_frames [N,3,3]` 与 `w2c_frames [N,4,4]`。
+给了它们时，`ManifestSource` 会在每个 `Batch` 里带上该帧相机，训练验证/渲染
+按帧使用；否则沿用全局 `K`/`w2v`。单相机数据不需要这两项。多相机拼成的
+单目训练集必须同时提供这两项，并把 mask 也按帧相机生成好。
 
 `PrefetchSource` 用后台线程预取，减少 PNG 解码造成的 GPU 空转。
 
@@ -295,3 +301,24 @@ datasets/074/test/            测试：16 台相机，各自全 0–350（每台
 - 单相机转换与全量测试集转换用本地临时脚本（`tmp/convert_nersemble074.py`、
   `tmp/convert_nersemble074_fulltest.py`），与 `build_dataset` 的 RDF 路径分开。
 - 图像保持原始 550×802；mask builder 已按 x/y 分别缩放 K（非方图修复）。
+
+### 10.6 074 all-camera 单目训练集（上限实验）
+
+`datasets/074_allcams/` 是特殊训练集，把 074 的 16 台相机都当单目数据：
+
+```text
+datasets/074_allcams/
+├── images/                  # 16×351 = 5616 张，按 camera-major 顺序（硬链接）
+├── render_inputs.npz        # 5616 帧；mesh/weight 共享；带 K_frames/w2c_frames
+├── head_masks.npz / surface_masks.npz  # 5616 帧，按各帧相机生成
+├── source.json              # 来源/排序/逐帧相机约定
+└── test -> ../074/test      # 原有 16 相机测试，约 351 帧/相机
+```
+
+- 16 台相机在 074 上**共享完全相同的 mesh/blend_weight**（已逐帧核对），
+  所以不需要重新 RDF 追踪；若换数据发现不一致，转换器会直接报错，要求先统一追踪。
+- 训练时每帧用 `K_frames/w2c_frames` 的真实相机；不是把所有图像硬套 camera8。
+- `test` 仍是原 16 相机测试。注意训练使用了全部相机/全部帧，因此这个试验的
+  test 是**样本内**的多相机上限，不是泛化测试；与基线比较时请按这个口径解读。
+- 生成脚本：本地 `tmp/build_074_allcams.py`（一次性；把各相机的 mask/图像/
+  逐帧相机拼起来）。

@@ -50,6 +50,9 @@ class Scene:
     #: 逐帧内参（可选）。"每帧裁剪框不同"的数据源需要它；
     #: 数据集是固定相机，保持 ``None`` 即可。
     K_list: list | None = None
+    #: 逐帧 world→camera（可选）。多相机拼成一个训练序列时，每帧用自己
+    #: 的相机；固定相机数据保持 ``None``。
+    w2c_list: list | None = None
     #: 复合拓扑里的**静态段**（合并模型才有）：`StaticLayer` 或 None。
     #: 头转类渲染（showcase / GUI 视角）只拿到 FLAME 顶点，要把它接回去。
     static: object | None = None
@@ -361,6 +364,27 @@ def _load_from_manifest(
         w2v = np.asarray(d["w2v"], dtype=np.float32)
         R = torch.from_numpy(w2v[:3, :3].copy()).to(device)
         T = torch.from_numpy(w2v[:3, 3].copy()).to(device)
+        # 可选逐帧相机：`K_frames [N,3,3]` 与 `w2c_frames [N,4,4]`。
+        # 现有单相机数据没有这两项；特殊多相机单目数据集用它们把每帧的
+        # 真实相机带进来，不能把不同相机都当 camera8 用。
+        K_frames = d["K_frames"] if "K_frames" in d.files else None
+        w2c_frames = d["w2c_frames"] if "w2c_frames" in d.files else None
+        if (K_frames is None) != (w2c_frames is None):
+            raise ValueError(
+                f"{manifest.name} 必须同时给出 K_frames 和 w2c_frames")
+        K_list = w2c_list = None
+        if K_frames is not None:
+            K_frames = np.asarray(K_frames, dtype=np.float32)
+            w2c_frames = np.asarray(w2c_frames, dtype=np.float32)
+            if K_frames.shape != (total, 3, 3) or w2c_frames.shape != (total, 4, 4):
+                raise ValueError(
+                    f"{manifest.name} 的逐帧相机形状错误："
+                    f"K_frames={K_frames.shape} w2c_frames={w2c_frames.shape}，"
+                    f"应为 ({total},3,3) / ({total},4,4)")
+            K_list = [torch.from_numpy(K_frames[i].copy()).to(device)
+                      for i in range(start, start + n)]
+            w2c_list = [torch.from_numpy(w2c_frames[i].copy()).to(device)
+                        for i in range(start, start + n)]
         width = int(d["width"])
         height = int(d["height"])
 
@@ -382,6 +406,8 @@ def _load_from_manifest(
         width=width,
         height=height,
         dataset_frames=total,
+        K_list=K_list,
+        w2c_list=w2c_list,
     )
 
 

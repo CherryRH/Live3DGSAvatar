@@ -334,6 +334,7 @@ def _build_masks(data_dir: Path, out: Path, *, kind: str,
     w2c[:3, :3] = scene.R
     w2c[:3, 3] = scene.T
     cam = Camera(K=k, w2c=w2c.unsqueeze(0), width=size, height=size).to(device)
+    per_frame = scene.K_list is not None and scene.w2c_list is not None
     from ..core.render.rasterizer import make_glctx
     glctx = make_glctx()
 
@@ -344,7 +345,14 @@ def _build_masks(data_dir: Path, out: Path, *, kind: str,
     label = "head_mask" if kind == MASK_HEAD else "surface_mask"
     for i in range(n):
         verts = scene.frames[i]["mesh"].unsqueeze(0).to(device)
-        ids = face_id_map(verts, faces, cam, glctx, flip_y=False)
+        cam_i = cam
+        if per_frame:
+            cam_i = Camera(
+                K=_mask_intrinsics(scene.K_list[i], scene.width,
+                                   scene.height, size).unsqueeze(0),
+                w2c=scene.w2c_list[i].unsqueeze(0),
+                width=size, height=size).to(device)
+        ids = face_id_map(verts, faces, cam_i, glctx, flip_y=False)
         valid = ids >= 0
         if keep is not None:
             valid = valid & keep[ids.clamp_min(0)]

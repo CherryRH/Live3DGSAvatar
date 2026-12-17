@@ -132,6 +132,18 @@ def test_model_config_falls_back_to_repo_template(tmp_path) -> None:
     assert s.model_cfg == REPO_ROOT / "configs" / "fit_template.yaml"
 
 
+def test_train_job_explicit_dataset_dir_wins(tmp_path) -> None:
+    """`TrainJob.dataset_dir` 是显式输入，不能被 subject 推出路径覆盖。"""
+    from live3dgsavatar.pipeline.settings import build_settings
+
+    data = tmp_path / "custom_dataset"
+    data.mkdir()
+    args = _args()
+    args.data_dir = str(data)
+    s = build_settings(args, _cfg(tmp_path))
+    assert s.data_dir == data
+
+
 def test_out_dir_and_target_name(tmp_path) -> None:
     s = build_settings(_args(promote_name="v2"), _cfg(tmp_path))
     assert s.out_dir == tmp_path / "output" / "train" / "bala" / "base"

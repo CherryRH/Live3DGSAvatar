@@ -19,6 +19,7 @@ from typing import Callable
 import torch
 
 from ..core.metrics import ssim as _ssim
+from ..core.types import Camera
 from ..evaluation.defects import HOLE_THRESHOLD
 from ..evaluation.protocol import lpips_score as _lpips
 from ..training.forward import forward_avatar
@@ -72,9 +73,14 @@ def make_evaluator(
         for batch in batches:
             mesh = make_mesh(batch.mesh)
             bg = torch.zeros(batch.image.shape[0], 3, 1, 1, device=device)
+            cam = camera
+            if getattr(batch, "K", None) is not None:
+                cam = Camera(
+                    K=batch.K.to(device), w2c=batch.w2c.to(device),
+                    width=scene.width, height=scene.height).to(device)
             out = forward_avatar(
                 avatar, rasterizer, mesh, batch.blend_weight.to(device),
-                camera, bg, options=options).out
+                cam, bg, options=options).out
             pred = out.color
             tgt = batch.image.to(device)
             mask = batch.mask.to(device)

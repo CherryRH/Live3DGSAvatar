@@ -607,7 +607,9 @@ def build_settings(args, cfg) -> TrainSettings:
     # 所以走带回退的 `resolve_structure_config`。
     cfg.set("subject", subject)
     cfg.set("work_name", work)
-    data_dir = Path(resolve_data_dir(cfg))
+    explicit_data_dir = getattr(args, "data_dir", None)
+    data_dir = (Path(explicit_data_dir).expanduser() if explicit_data_dir
+                else Path(resolve_data_dir(cfg)))
     models_dir = Path(str(cfg.get("paths.models_dir")))
     out_dir = (Path(args.output_dir).expanduser() if args.output_dir else
                Path(str(cfg.get("paths.output_dir", "output"))) / "train"

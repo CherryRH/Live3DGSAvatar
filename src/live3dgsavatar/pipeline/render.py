@@ -160,9 +160,17 @@ class SurfaceMaskCache:
             self._remember(key, stored)
             return stored
         with torch.no_grad():
+            cam_i = self.cam_half
+            if getattr(batch, "K", None) is not None:
+                k_i = batch.K[i].to(self.device).clone()
+                k_i[:2] *= 0.5
+                cam_i = Camera(
+                    K=k_i.unsqueeze(0), w2c=batch.w2c[i:i + 1].to(self.device),
+                    width=max(1, self.scene.width // 2),
+                    height=max(1, self.scene.height // 2)).to(self.device)
             ids = face_id_map(batch.mesh[i:i + 1].to(self.device),
                               self.scene.faces.to(self.device),
-                              self.cam_half, self.glctx, flip_y=False)
+                              cam_i, self.glctx, flip_y=False)
             s = (ids >= 0).float()[None, None]
             s = torch.nn.functional.interpolate(
                 s, size=(self.scene.height, self.scene.width), mode="nearest")

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 @dataclass
 class TrainContext:
     subject: object = None
+    #: 显式数据集目录（TrainJob.dataset_dir）；None = 按 subject 从 paths.data_root 推。
+    data_dir: object = None
     recipe: object = None
     work_name: object = None
     iterations: object = None

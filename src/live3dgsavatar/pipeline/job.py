@@ -83,6 +83,7 @@ def job_context(job: TrainJob):
 
     ctx = TrainContext(
         subject=job.subject,
+        data_dir=str(job.dataset_dir),
         work_name=job.name,
         output_dir=str(job.out_dir),
         model_config=job.structure_path(),

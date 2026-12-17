@@ -157,7 +157,7 @@ def run_settings(settings, ctx, cfg) -> int:
     random.seed(ctx.seed)
     device = torch.device(str(cfg.get("runtime.device", "cuda")))
     # ---- 几何与相机 ----
-    scene = load_scene(cfg, frames=1, device=str(device))
+    scene = load_scene(cfg, frames=1, data_dir=data_dir, device=str(device))
     glctx = make_glctx()
 
     # 训练用拓扑/UV：来自数据集（FLAME + 牙齿）。头与上半身合一（复合拓扑）
@@ -214,14 +214,22 @@ def run_settings(settings, ctx, cfg) -> int:
                           allow_pickle=True) as _d:
                 _meshes = _d["mesh"]
                 n_all = int(_meshes.shape[0])
+                _K_frames = (_d["K_frames"] if "K_frames" in _d.files else None)
+                _w2c_frames = (_d["w2c_frames"] if "w2c_frames" in _d.files else None)
             n_vis = min(max(1, int(geo_spec.visibility_frames)), n_all)
             idx = _np.linspace(0, n_all - 1, n_vis).astype(int)
             counts = torch.zeros(int(scene.faces.shape[0]), dtype=torch.long)
             for i in idx:
                 verts = torch.from_numpy(_meshes[int(i)].copy()).float()
                 verts = verts.unsqueeze(0).to(device)
-                ids = _fid(verts, scene.faces.to(device), camera, glctx,
-                           flip_y=False)
+                cam_i = camera
+                if _K_frames is not None:
+                    cam_i = Camera(
+                        K=torch.from_numpy(_K_frames[int(i)].copy()).unsqueeze(0).to(device),
+                        w2c=torch.from_numpy(_w2c_frames[int(i)].copy()).unsqueeze(0).to(device),
+                        width=scene.width, height=scene.height).to(device)
+                ids = _fid(verts, scene.faces.to(device), cam_i,
+                           glctx, flip_y=False)
                 ids = ids[0] if ids.ndim == 3 else ids
                 ids = ids[ids >= 0].detach().cpu()
                 counts += torch.bincount(ids, minlength=counts.numel())
@@ -470,15 +478,21 @@ def run_settings(settings, ctx, cfg) -> int:
                         break
                     verts = batch.mesh[i:i + 1].to(device)
                     weight_i = batch.blend_weight[i:i + 1].to(device)
+                    cam_i = camera
+                    if getattr(batch, "K", None) is not None:
+                        cam_i = Camera(
+                            K=batch.K[i:i + 1].to(device),
+                            w2c=batch.w2c[i:i + 1].to(device),
+                            width=scene.width, height=scene.height).to(device)
                     if flip is None:
                         mesh = make_mesh(verts)
                         with torch.no_grad():
                             out = render_frame(avatar, rasterizer, mesh,
-                                               weight_i, camera, bg_stats)
+                                               weight_i, cam_i, bg_stats)
                         flip, _ = detect_flip(
-                            verts, train_faces, camera, glctx,
+                            verts, train_faces, cam_i, glctx,
                             out.alpha[0, 0].detach().cpu().numpy())
-                    ids = face_id_map(verts, train_faces, camera, glctx,
+                    ids = face_id_map(verts, train_faces, cam_i, glctx,
                                       flip_y=flip).detach().cpu().numpy()
                     fg = batch.mask[i, 0].numpy() > 0.5
                     sel = fg & (ids >= 0)

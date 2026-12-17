@@ -190,6 +190,23 @@ class ManifestSource:
             self._weight = np.asarray(d["blend_weight"], dtype=np.float32)
             self._names = [str(n) for n in d["names"]] if "names" in d.files else [
                 f"{i:05d}" for i in range(self._mesh.shape[0])]
+            # 可选逐帧相机。多相机作为单目输入拼成一个训练集时，世界→相机
+            # 随帧变化；单相机数据没有这两项，Batch 继续用场景相机。
+            self._K_frames = None
+            self._w2c_frames = None
+            if "K_frames" in d.files or "w2c_frames" in d.files:
+                if not ("K_frames" in d.files and "w2c_frames" in d.files):
+                    raise ValueError(
+                        f"{manifest} 必须同时给出 K_frames 和 w2c_frames")
+                self._K_frames = np.asarray(d["K_frames"], dtype=np.float32)
+                self._w2c_frames = np.asarray(d["w2c_frames"], dtype=np.float32)
+                n = int(self._mesh.shape[0])
+                if (self._K_frames.shape != (n, 3, 3)
+                        or self._w2c_frames.shape != (n, 4, 4)):
+                    raise ValueError(
+                        f"{manifest} 逐帧相机形状错误：K_frames="
+                        f"{self._K_frames.shape} w2c_frames="
+                        f"{self._w2c_frames.shape}，应为 ({n},3,3)/({n},4,4)")
         if self.static is not None:
             n = self._mesh.shape[0]
             # 逐帧仿射（`torso_pose.npz`）在这里落地；没有 pose 时就是常量。
@@ -344,6 +361,10 @@ class ManifestSource:
             mask=mask,
             indices=torch.tensor(indices, dtype=torch.long),
             bg=bg,
+            K=(None if self._K_frames is None else
+               torch.from_numpy(self._K_frames[indices].copy())),
+            w2c=(None if self._w2c_frames is None else
+                 torch.from_numpy(self._w2c_frames[indices].copy())),
         )
 
     # ------------------------------------------------------------ 迭代 --
@@ -495,4 +516,3 @@ class PrefetchSource:
                      limit: int | None = None):
         """验证遍历直接透传（预取对顺序遍历没意义，反而占内存）。"""
         return self.inner.iter_batches(batch_size, shuffle=shuffle, limit=limit)
-
