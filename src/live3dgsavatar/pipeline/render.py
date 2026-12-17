@@ -73,10 +73,13 @@ class ForwardBundle:
 
     @classmethod
     def from_setup(cls, setup: RenderSetup) -> "ForwardBundle":
+        # update_front_only 是真正的 frontface：训练和验证都只渲染
+        # 前向高斯，否则验证/选模仍会由背面白色高斯补洞。
+        front = bool(setup.update_front_only)
         return cls(base_train=ForwardOptions(
-                       build_graph=True,
+                       build_graph=True, frontface=front,
                        update_front_only=setup.update_front_only),
-                   base_eval=ForwardOptions())
+                   base_eval=ForwardOptions(frontface=front))
 
 
 class SurfaceMaskCache:

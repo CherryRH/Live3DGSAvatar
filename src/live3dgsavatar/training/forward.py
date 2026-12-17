@@ -32,8 +32,8 @@ class ForwardOptions:
     Attributes:
         build_graph: 是否保留计算图（训练 True，验证/评测 False）。
         frontface: 是否剔除背面高斯（几何初始化/排查时可用）。
-        update_front_only: 是否只让朝向相机的绑定面高斯接收梯度
-            （仍然渲染全部高斯；渲染结果不变）。
+        update_front_only: 是否只保留朝向相机的高斯：前向时把背面 opacity
+            置 0，并阻断背面行梯度（训练半头壳用）。
         clamp_max_scale: 切向尺度硬上限（米）；``None`` 表示不裁。
         rows: 可选 ``[N]`` bool；只把这些行送进光栅化（用于单独监督一部分
             高斯，例如只渲躯干）。``None`` 表示全部。
@@ -75,7 +75,7 @@ def forward_avatar(avatar: "GaussianAvatar", rasterizer: "SimpleRasterizer",
         gs = avatar.deform(mesh, weight)
         if opts.clamp_max_scale is not None:
             gs.scaling = gs.scaling.clamp(max=float(opts.clamp_max_scale))
-        if opts.frontface:
+        if opts.frontface or opts.update_front_only:
             gs = frontface_gaussians(gs, camera, mesh, avatar.binding_face_id)
         if opts.update_front_only:
             from ..core.render.frontface import (detach_back_gaussians,

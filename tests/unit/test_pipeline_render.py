@@ -20,10 +20,12 @@ from live3dgsavatar.pipeline.render import (ForwardBundle, RenderSetup,
 from support import patched
 
 
-def test_forward_bundle_applies_front_only_to_training_only() -> None:
+def test_forward_bundle_front_only_applies_to_train_and_eval() -> None:
     bundle = ForwardBundle.from_setup(RenderSetup(update_front_only=True))
     assert bundle.base_train.update_front_only is True
+    assert bundle.base_train.frontface is True
     assert bundle.base_eval.update_front_only is False
+    assert bundle.base_eval.frontface is True
 
 
 # ----------------------------------------------------------------- 夹具 --

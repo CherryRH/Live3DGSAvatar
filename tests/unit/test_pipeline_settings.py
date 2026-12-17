@@ -314,7 +314,8 @@ def test_l1_comes_from_stage_template(tmp_path) -> None:
 
 
 def test_update_front_only_comes_from_config(tmp_path) -> None:
+    # fit 模板默认就是半头壳前向；实例/覆盖仍可关闭。
     s = build_settings(_args(), _cfg(tmp_path))
-    assert s.update_front_only is False
-    cfg = _cfg(tmp_path, **{"train.pipeline.update_front_only": True})
-    assert build_settings(_args(), cfg).update_front_only is True
+    assert s.update_front_only is True
+    cfg = _cfg(tmp_path, **{"train.pipeline.update_front_only": False})
+    assert build_settings(_args(), cfg).update_front_only is False

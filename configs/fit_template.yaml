@@ -44,7 +44,7 @@ training:
     lr_scale: 1.0
     blend_start: 0
     # 训练时只让朝向相机的绑定面高斯接收梯度；渲染仍用全部高斯。
-    update_front_only: false
+    update_front_only: true
     # 各组学习率计划。start=初始 lr；final=衰减终点（null=常数）；
     # steps=指数衰减步数。scene_extent 只缩放 xyz/xyz_b。
     lr:

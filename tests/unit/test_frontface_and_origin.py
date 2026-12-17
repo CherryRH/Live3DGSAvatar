@@ -126,3 +126,48 @@ def test_front_only_gradient_mask_keeps_values_but_filters_back() -> None:
     assert xyz.grad is not None
     assert float(xyz.grad[0, 0].abs().sum()) > 0
     assert float(xyz.grad[0, 1].abs().sum()) == 0
+
+
+def test_forward_avatar_update_front_only_zeroes_back_opacity() -> None:
+    """训练半头壳：update_front_only 必须是前向 frontface，而不只是 detach。"""
+    from live3dgsavatar.core.types import (Camera, GaussianSet, Mesh,
+                                          RenderOutput)
+    from live3dgsavatar.training.forward import ForwardOptions, forward_avatar
+
+    verts = torch.tensor([[
+        [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0],
+        [-1.0, -1.0, 1.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0],
+    ]])
+    faces = torch.tensor([[0, 1, 2], [3, 4, 5]])
+    mesh = Mesh(verts=verts, faces=faces, uvs=torch.zeros(6, 2),
+                uv_faces=faces)
+    K = torch.tensor([[[50.0, 0.0, 4.0], [0.0, 50.0, 4.0], [0.0, 0.0, 1.0]]])
+    camera = Camera(K=K, w2c=torch.eye(4)[None], width=8, height=8)
+    gs = GaussianSet(
+        xyz=torch.tensor([[[0.0, 0.0, -2.0], [0.0, 0.0, -2.0]]]),
+        rotation=torch.tensor([[[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]),
+        scaling=torch.tensor([[[0.01, 0.01, 0.0001], [0.01, 0.01, 0.0001]]]),
+        opacity=torch.ones(1, 2, 1), color=torch.zeros(1, 2, 1, 3),
+        space="world")
+
+    class _Avatar:
+        binding_face_id = torch.tensor([0, 1])
+
+        def deform(self, mesh, blend_weight=None, use_cuda_kernel=False):
+            return gs
+
+    captured = []
+
+    class _Rasterizer:
+        def render(self, gaussians, camera, bg_color, target_image=None):
+            captured.append(gaussians)
+            return RenderOutput(color=torch.zeros(1, 3, 8, 8),
+                                alpha=torch.ones(1, 1, 8, 8))
+
+    forward_avatar(_Avatar(), _Rasterizer(), mesh, None, camera,
+                   torch.zeros(3),
+                   options=ForwardOptions(build_graph=True,
+                                          update_front_only=True))
+    assert captured
+    assert float(captured[0].opacity[0, 0].item()) == 1.0
+    assert float(captured[0].opacity[0, 1].item()) == 0.0

@@ -417,7 +417,7 @@ def run_settings(settings, ctx, cfg) -> int:
         geometry=geo_reg,
         update_front_only=bool(settings.update_front_only))
     if settings.update_front_only:
-        print("  梯度   : 只更新朝向相机的绑定面高斯（渲染仍用全部高斯）")
+        print("  梯度   : 只更新朝向相机的绑定面高斯；训练/验证前向只渲染前表面")
     forwards = ForwardBundle.from_setup(setup)
 
     from live3dgsavatar.data.masks import mask_filename
