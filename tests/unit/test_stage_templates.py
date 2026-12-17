@@ -42,7 +42,7 @@ def _settings(stage: str, *, instance: dict | None = None, bare: bool = False):
 
 
 def test_stage_files_exist_and_parse() -> None:
-    assert set(STAGE_NAMES) == {"fit", "repair"}
+    assert set(STAGE_NAMES) == {"fit", "repair", "sample"}
     for stage in STAGE_NAMES:
         assert stage_path(stage).is_file(), stage
         payload = load_stage(stage)
@@ -110,6 +110,16 @@ def test_fit_rgb_instance_is_the_full_mask_variant() -> None:
     cfg = load_config()
     apply_stage(cfg, "fit", instance)
     assert GeometrySpec.from_config(cfg).active is False
+
+
+def test_sample_template_is_the_non_training_prior() -> None:
+    sample = load_stage("sample")
+    assert sample["recipe"] == "sample"
+    assert "structure" not in sample
+    cfg = load_config()
+    apply_stage(cfg, "sample")
+    assert cfg.get("sample.color_modes") == 3
+    assert cfg.get("sample.min_opacity") == pytest.approx(0.5)
 
 
 def test_fit_template_declares_structure_and_repair_does_not() -> None:

@@ -23,7 +23,9 @@ from .discover import (AvatarRef, avatars_root, default_stage,  # noqa: F401
 from .init import create_bundle, fit_structure, run_init  # noqa: F401
 from .load import Avatar  # noqa: F401
 from .repair import ensure_repairs, repair_root, repairs_ready  # noqa: F401
-from .train import STAGE_DEPS, check_stage_ready, run_stage  # noqa: F401
+from .train import (STAGE_DEPS, check_stage_ready, repair_base_stage,  # noqa: F401
+                    run_stage)
+from .sample import SampleSettings, run_sample  # noqa: F401
 from .profile import (PROFILE_NAME, RESERVED_STAGES, SCHEMA, STAGES,  # noqa: F401
                       Profile, read_profile, write_profile)
 
@@ -46,7 +48,10 @@ __all__ = [
     "read_profile",
     "STAGE_DEPS",
     "check_stage_ready",
+    "repair_base_stage",
     "run_stage",
+    "SampleSettings",
+    "run_sample",
     "AvatarRef",
     "avatars_root",
     "default_stage",

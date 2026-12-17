@@ -1,0 +1,16 @@
+# `sample` 是 fit 与 repair 之间的非训练阶段：
+# 分析 fit 已观测高斯的颜色分布，按 UV 位置给未观测头部 texel 选 hair/skin
+# 类别，再从该类的经验分布里采样 base 参数（颜色、不透明度、尺度、旋转、位移）。
+# 它不反传、不更新任何观测行；写入 models/model_sample.ply。
+recipe: sample
+sample:
+  seed: 0
+  # null = 用全部训练帧；否则等间隔取这么多帧统计可见性。
+  visibility_frames: null
+  # 颜色模式数。4 色模式可分出黑发/胡须、中间调皮肤、亮皮肤和低透明度噪声；
+  # 最暗的一簇作为 hair，其余作为 skin。
+  color_modes: 3
+  # 未观测 texel 在 UV 上取最近的 k 个已观测 texel 投票决定 hair/skin。
+  uv_neighbors: 8
+  # 参与统计/serving 的观测高斯最低不透明度；低值主要是拟合噪声（0 = 不过滤）。
+  min_opacity: 0.5

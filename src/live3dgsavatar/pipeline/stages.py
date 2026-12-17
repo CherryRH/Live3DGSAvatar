@@ -25,6 +25,7 @@ __all__ = ["STAGE_FILES", "STAGE_NAMES", "apply_stage", "load_stage",
 STAGE_FILES: dict[str, str] = {
     "fit": "configs/fit_template.yaml",
     "repair": "configs/repair_template.yaml",
+    "sample": "configs/sample_template.yaml",
 }
 STAGE_NAMES = tuple(STAGE_FILES)
 
@@ -57,15 +58,23 @@ _REPAIR_ONLY = tuple(
     if path.startswith("training.densify.")
     or (path.startswith("supervision.repair.")
         and path != "supervision.repair.schedule"))
+_SAMPLE_ONLY = tuple(
+    path for path in _RECIPE_TO_CFG if path.startswith("sample."))
 _FIT_LEAVES = tuple(
-    path for path in _RECIPE_TO_CFG if path not in _REPAIR_ONLY)
+    path for path in _RECIPE_TO_CFG
+    if path not in _REPAIR_ONLY and path not in _SAMPLE_ONLY)
 _REPAIR_LEAVES = tuple(
-    path for path in _RECIPE_TO_CFG if not path.startswith("init."))
+    path for path in _RECIPE_TO_CFG
+    if not path.startswith("init.") and path not in _SAMPLE_ONLY)
 _REQUIRED = {
     "fit": ("structure",) + _FIT_LEAVES + tuple(
         path for path in _RECIPE_BLOCKS if path != "training.densify"),
     "repair": _REPAIR_LEAVES + tuple(
         path for path in _RECIPE_BLOCKS if path != "init"),
+    "sample": (
+        "sample.seed", "sample.visibility_frames", "sample.color_modes",
+        "sample.uv_neighbors", "sample.min_opacity",
+    ),
 }
 
 

@@ -11,8 +11,8 @@ avatar gc <dir>              # 回收（阶段的旧模型 / data 缓存）
 avatar eval <dir>            # 评测并写进 <dir>/eval/<run>/
 ```
 
-训练入口：`fit` → `repair`；`fit` 自动初始化 avatar（不再有独立 `init`）；
-`extend/hotfix` 尚未接入。
+训练入口：`fit` → `repair`；`sample` 是 `fit`/`repair` 之间的非训练先验采样阶段；
+`fit` 自动初始化 avatar（不再有独立 `init`）；`extend/hotfix` 尚未接入。
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("dir", type=Path)
     cp.add_argument("--name", default=None, help="新名字（缺省沿用并自动加序号）")
     cp.add_argument("--reset-from", default=None,
-                    help="从该阶段起重置（fit/repair/extend/hotfix-N）："
+                    help="从该阶段起重置（fit/sample/repair/extend/hotfix-N）："
                          "摘掉该阶段及之后的模型/评测/过程，用于分叉后重训")
     cp.add_argument("--avatars", type=Path, default=None)
 
@@ -93,6 +93,15 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("dir", type=Path)
     rp.add_argument("--force", action="store_true", help="忽略新鲜度强制重建")
     rp.add_argument("--device", default="cuda")
+
+    sp = sub.add_parser(
+        "sample", help="fit→repair 之间的非训练阶段：分析 fit 分布并补全未观测头部")
+    sp.add_argument("dir", type=Path)
+    sp.add_argument("--config", type=Path, default=None,
+                    help="sample 参数（不传则用 configs/sample_template.yaml）")
+    sp.add_argument("--device", default="cuda")
+    sp.add_argument("--force", action="store_true",
+                    help="已有 sample 时覆盖（旧 sample 移到 trash/）")
 
     ev = sub.add_parser("eval", help="评测并写入 <dir>/eval/<run>/")
     ev.add_argument("dir", type=Path)
@@ -169,10 +178,41 @@ def _do_repair(args, cfg) -> int:
     # 否则 generate 会自己再 load 一份默认值，忽略实例覆盖。
     from ..pipeline.stages import apply_stage
     apply_stage(cfg, "repair")
+    from ..avatar.train import repair_base_stage
+
     path = ensure_repairs(bundle, cfg=cfg, dataset_dir=dataset_dir,
-                          base_stage="fit", force=bool(args.force))
+                          base_stage=repair_base_stage(bundle),
+                          force=bool(args.force))
     bundle.write_checksums()
     print(f"[repair] {path}（{len(list(path.glob('*.png')))} 张）")
+    return 0
+
+
+def _do_sample(args, cfg) -> int:
+    """fit → repair 之间的非训练先验采样阶段。"""
+    import yaml
+
+    from ..avatar import Bundle
+    from ..avatar import run_sample
+    from ..data.datasets import resolve_dataset_dir
+
+    instance = None
+    if args.config is not None:
+        if not args.config.is_file():
+            raise SystemExit(f"[error] 找不到 sample 实例配置：{args.config}")
+        instance = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
+    bundle = Bundle.open(args.dir)
+    dataset = (bundle.profile.payload.get("dataset") or {}).get("name") or \
+        bundle.profile.subject
+    dataset_dir = resolve_dataset_dir(cfg, dataset)
+    run_sample(bundle, dataset_dir=dataset_dir, cfg=cfg,
+               device=args.device, instance=instance,
+               force=bool(args.force))
+    bundle.write_checksums()
+    problems = bundle.verify()
+    if problems:
+        print("  [warn] verify 未通过：", *problems, sep="\n    - ")
+        return 1
     return 0
 
 
@@ -413,6 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config()
     handler = {
         "repair": _do_repair,
+        "sample": _do_sample,
         "copy": _do_copy,
         "train": _do_train,
         "import": _do_import,
@@ -423,7 +464,8 @@ def main(argv: list[str] | None = None) -> int:
         "eval": _do_eval,
     }[args.verb]
     try:
-        if args.verb in ("repair", "copy", "train", "import", "ls", "eval"):
+        if args.verb in ("repair", "sample", "copy", "train", "import", "ls",
+                         "eval"):
             return handler(args, cfg)
         return handler(args)
     except (FileNotFoundError, ValueError) as exc:

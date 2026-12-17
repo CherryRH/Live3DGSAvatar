@@ -199,3 +199,14 @@
 - **结论**：`_compare_target` 固定用当前阶段 `profile.masks[stage]` 的 surface mask
   （`surface_masks.npz` + dilate）∩ 前景，且**不再回退全图**；
   实测 7.13 → 31.09 dB，与 eval 一致。
+
+## I-2026-12-17-sample-uv-prior  **待确认**
+
+- **现象**：`sample` 阶段按 UV 最近邻选择 hair/skin 分布；`avatars/074/front` 上
+  38,605 个已观测头部中 32,852 个（`opacity≥0.5`）参与统计，14,429 个未观测高斯里
+  UV 先验却选了 435 个 hair、13,994 个 skin。
+- **判断**：不是实现错误。FLAME UV 上后脑/后颈的 UV 大圈离正面 face 更近，
+  观测到的 dark/hair-like 主要在正面头皮、胡须、眉毛；只靠 UV 近邻没有“后脑是
+  头发”的知识。yaw 180° 因此被补成皮肤。
+- **结论**：先保留用户指定的“UV 最高置信度”行为并记录；若后脑应为头发，需要加
+  几何/法向/语义 scalp 先验，明确选择后再改 `sample` 阶段。

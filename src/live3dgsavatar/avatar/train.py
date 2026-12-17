@@ -1,14 +1,14 @@
-"""阶段训练：`fit` / `repair`（`extend` 随后）。
+"""阶段训练：`fit` / `repair`（`sample` 为非训练阶段，`extend` 随后）。
 
 ## 依赖与"填坑式"设计
 
 `fit` 是第一个阶段：avatar 目录不存在时由 fit 自动初始化（不再有独立 init）。
-`repair` 必须从同一 avatar 的 `fit` 继续；每个阶段只训一次，训练完即只读。
+`sample` 依赖同一 avatar 的 `fit`，只做先验采样不训练；`repair` 有 `sample` 时从 `sample` 继续，否则兼容旧包的 `fit`。训练阶段只训一次，训练完即只读。
 要改参数就重训（`--force`）或拷贝后重训（`copy --reset-from`），不从别的 avatar 借头层。
 
 ```text
-fit ──► repair ──► (extend)
-（填充式，每格一个只读模型；hotfix 例外，可有多份）
+fit ──► sample ──► repair ──► (extend)
+（sample 不训练；其余每格一个只读模型；hotfix 例外，可有多份）
 ```
 
 ## 产物
@@ -34,8 +34,15 @@ __all__ = ["STAGE_DEPS", "check_stage_ready", "run_stage"]
 STAGE_DEPS: dict[str, tuple[str, ...]] = {
     # fit 是第一个阶段，自动初始化；repair 必须从 fit 顺序开始。
     "fit": (),
+    # sample 是非训练阶段，只依赖 fit；repair 若看到 sample 则从它开始。
+    "sample": ("fit",),
     "repair": ("fit",),
 }
+
+
+def repair_base_stage(bundle) -> str:
+    """repair 的输入头层：有 sample 用它，否则沿用 fit（旧包仍可重训）。"""
+    return "sample" if bundle.has_model("sample") else "fit"
 
 
 def check_stage_ready(bundle, stage: str) -> None:
@@ -103,6 +110,10 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     from .bundle import ply_vertex_count, sha256_file
     from .init import fit_structure, run_init
 
+    if stage == "sample":
+        raise SystemExit(
+            "[error] sample 是非训练阶段，不通过 train 运行；"
+            "请运行仓库根的 avatar 脚本 sample 子命令")
     check_stage_ready(bundle, stage)
     # 设备是运行期事实：训练器读 cfg.runtime.device，init 用同一个值。
     cfg.set("runtime.device", str(device))
@@ -137,8 +148,9 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
                             device=device)
         start_ply = init_dir / "model.ply"
     else:
-        fit = bundle.model_entry("fit")
-        start_ply = bundle.root / fit["file"]
+        base_stage = repair_base_stage(bundle)
+        base = bundle.model_entry(base_stage)
+        start_ply = bundle.root / base["file"]
         structure = dict(bundle.profile.structure)
 
     # repair：修复图（avatar 内单例）
@@ -147,7 +159,8 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
         from .repair import ensure_repairs
 
         repairs_dir = ensure_repairs(bundle, cfg=cfg, dataset_dir=dataset_dir,
-                                     base_stage="fit", force=False)
+                                     base_stage=repair_base_stage(bundle),
+                                     force=False)
 
     # 训练器把"最佳模型"写到 models_dir；这里指到 bundle 内暂存，训完再搬。
     staging = bundle.root / ".staging" / "models"
@@ -200,7 +213,7 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     stages = [item for item in (profile.payload.get("stages") or [])
               if str(item.get("name")) != stage]
     stages.append({"name": stage, "dir": f"stages/{out_dir.name}",
-                   "from": None if stage == "fit" else "fit",
+                   "from": None if stage == "fit" else repair_base_stage(bundle),
                    "steps": int(resolved["iterations"]),
                    "resolved": resolved})
     profile.payload["stages"] = stages

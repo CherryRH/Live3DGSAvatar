@@ -14,7 +14,7 @@
 | `experiments/unified/` | **已隔离** | 原 `src/live3dgsavatar/unified`；3D 对照/复现，不进内核，见 `experiments/docs/UNIFIED.md` |
 | `experiments/growth/` | **已隔离** | 原 `src/live3dgsavatar/growth`；研究代码，见 `experiments/docs/GROWTH_STATUS.md` |
 | `experiments/torso/` | **已隔离** | 原 `data/torso_*` 与 `data/static_layer.py`；复合躯干仅作参考 |
-| `avatar/` | **新（B3）** | `fit/repair` 已接通；首次 fit 自动建包/初始化，profile 持形状/mask/runtime 记录，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
+| `avatar/` | **新（B3）** | `fit/sample/repair` 已接通（sample 为非训练先验采样阶段）；首次 fit 自动建包/初始化，profile 持形状/mask/runtime 记录，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（subject→name→stage），网格视图保留；见 `docs/APP.md` |
 | `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`；其余入口已进 `src/` 或 `experiments/` |
 | `submodules/` | **git submodules** | `SyncFix`、`RealDenseFace`（RDF）、`nersemble-data`、`nvdiffrast`、`fused-ssim`；`diff-gaussian-rasterization` 仍是 vendored（RGBAvatar 改版无独立上游）。权重/数据不入库，见 `submodules/ATTRIBUTION.md` |
@@ -24,7 +24,8 @@
 `pipeline/settings.py`（未登记键直接报错）→ `TrainSettings`。
 **已知例外（登记在案，新增不得复制）**：`config/__init__.py` 仍有
 `train.pipeline.*` 兜底、`build_settings` 仍有字面量默认值、`--model-config/--device`
-尚未接通。删掉它们是待办，不是新写法。
+尚未接通；非训练阶段 `sample` 的 `SampleSettings` 直接读 `sample.*`（不进
+`TrainSettings`，也不调用训练器）。删掉旧例外是待办，不是新写法。
 
 ## 2. 新东西放哪里
 

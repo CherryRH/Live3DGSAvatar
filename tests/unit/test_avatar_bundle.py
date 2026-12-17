@@ -100,7 +100,8 @@ def test_create_auto_numbers_on_collision(tmp_path) -> None:
 
 
 def test_stage_rank_orders_the_lifecycle() -> None:
-    assert stage_rank("init") < stage_rank("fit") < stage_rank("repair")
+    assert (stage_rank("init") < stage_rank("fit")
+            < stage_rank("sample") < stage_rank("repair"))
     assert stage_rank("repair") <= stage_rank("hotfix-2")
     assert stage_rank("hotfix-2") < stage_rank("extend")
 
@@ -152,10 +153,12 @@ def test_profile_stage_masks_are_independent() -> None:
     payload.pop("mask")
     payload["masks"] = {
         "fit": {"kind": "surface", "dilate": 4},
+        "sample": {"kind": "head", "dilate": 0},
         "repair": {"kind": "full", "dilate": 8},
     }
     profile = Profile.from_dict(payload)
     assert profile.mask_for("fit") == {"kind": "surface", "dilate": 4}
+    assert profile.mask_for("sample") == {"kind": "head", "dilate": 0}
     assert profile.mask_for("repair") == {"kind": "full", "dilate": 8}
     assert profile.mask == {}, "新包不再写全局 mask"
 
@@ -189,7 +192,7 @@ def test_profile_rejects_bad_stage_mask() -> None:
     payload.pop("mask")
     payload["masks"] = {"fit": {"kind": "full", "dilate": 8},
                         "torso": {"kind": "surface", "dilate": 8}}
-    with pytest.raises(ValueError, match="只允许 fit/repair"):
+    with pytest.raises(ValueError, match="只允许 fit/sample/repair"):
         Profile.from_dict(payload)
 
 

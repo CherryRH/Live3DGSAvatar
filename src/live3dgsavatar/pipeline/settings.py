@@ -305,6 +305,12 @@ _RECIPE_TO_CFG = {
     "training.split.monitor_frames": "train.pipeline.split.monitor_frames",
     "training.split.test_ratio": "train.pipeline.test_ratio",
     "training.merge_tex": "train.pipeline.merge_tex",
+    # ---- sample（非训练阶段）----
+    "sample.seed": "sample.seed",
+    "sample.visibility_frames": "sample.visibility_frames",
+    "sample.color_modes": "sample.color_modes",
+    "sample.uv_neighbors": "sample.uv_neighbors",
+    "sample.min_opacity": "sample.min_opacity",
     # ---- supervision ----
     "supervision.photometric.l1": "train.pipeline.l1",
     "supervision.photometric.ssim": "train.pipeline.ssim_weight",
