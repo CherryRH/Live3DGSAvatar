@@ -255,6 +255,12 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     base_w2c = camera.w2c[0].detach().cpu()
     yaws = [float(v) for v in str(args.camera_orbit_yaws).split(",")
             if str(v).strip()]
+    from live3dgsavatar.config import load_config
+    from live3dgsavatar.data.flame_head import head_face_mask
+    from live3dgsavatar.data.masks import head_ring
+    _cfg = load_config()
+    head_keep = head_face_mask(Path(str(_cfg.get("paths.flame_dir"))),
+                               head_ring(_cfg))
     from live3dgsavatar.core.metrics import sharpness as _sharpness
     from live3dgsavatar.evaluation import HOLE_THRESHOLD
 
@@ -270,7 +276,15 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
             ids = face_id_map(verts, _faces(scene), cam, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
         surf = (ids >= 0).cpu().numpy()
+        ids_np = ids.detach().cpu().numpy()
+        head_surf = np.zeros_like(surf)
+        head_surf[surf] = head_keep[ids_np[surf]]
         alpha = res.alpha[0, 0].cpu().numpy()
+        with torch.no_grad():
+            front = render_frame(avatar, avatar_rasterizer[0], mesh, weight, cam,
+                                 torch.zeros(1, 3, 1, 1, device="cuda"),
+                                 frontface=True)
+        alpha_front = front.alpha[0, 0].cpu().numpy()
         color = res.color[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy()
         white = color + (1.0 - alpha[..., None])
         filled = alpha > HOLE_THRESHOLD
@@ -282,6 +296,18 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
                          if surf.any() else 0.0),
             "hole": (float((alpha[surf] < HOLE_THRESHOLD).mean())
                      if surf.any() else 0.0),
+            "hole_front": (float((alpha_front[surf] < HOLE_THRESHOLD).mean())
+                           if surf.any() else 0.0),
+            "back_comp": (float((alpha_front[surf] < HOLE_THRESHOLD).mean()
+                                - (alpha[surf] < HOLE_THRESHOLD).mean())
+                          if surf.any() else 0.0),
+            "hole_head": (float((alpha[head_surf] < HOLE_THRESHOLD).mean())
+                          if head_surf.any() else 0.0),
+            "hole_head_front": (float((alpha_front[head_surf] < HOLE_THRESHOLD).mean())
+                                if head_surf.any() else 0.0),
+            "back_comp_head": (float((alpha_front[head_surf] < HOLE_THRESHOLD).mean()
+                                     - (alpha[head_surf] < HOLE_THRESHOLD).mean())
+                               if head_surf.any() else 0.0),
             "outside": float((filled & ~surf).sum()) / max(1, int(filled.sum())),
             "haze": float(((alpha > 0.05) & (alpha < 0.9)
                            & (white.mean(-1) < 0.9)).mean()),
@@ -322,6 +348,12 @@ def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     base = driver.base_index(train_only=n - held)
     yaws = [float(v) for v in str(args.large_angle_yaws).split(",")
             if str(v).strip()]
+    from live3dgsavatar.config import load_config
+    from live3dgsavatar.data.flame_head import head_face_mask
+    from live3dgsavatar.data.masks import head_ring
+    _cfg = load_config()
+    head_keep = head_face_mask(Path(str(_cfg.get("paths.flame_dir"))),
+                               head_ring(_cfg))
     from live3dgsavatar.tracking import view_turn
 
     # 纯头：头转（与 GT 同语义）。复合拓扑：整体旋转（相机绕模型中心转），
@@ -349,7 +381,15 @@ def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
             ids = face_id_map(verts, _faces(scene), cam, glctx, flip_y=False)
         ids = ids[0] if ids.ndim == 3 else ids
         surf = (ids >= 0).cpu().numpy()
+        ids_np = ids.detach().cpu().numpy()
+        head_surf = np.zeros_like(surf)
+        head_surf[surf] = head_keep[ids_np[surf]]
         alpha = res.alpha[0, 0].cpu().numpy()
+        with torch.no_grad():
+            front = render_frame(avatar, avatar_rasterizer[0], mesh, weight, cam,
+                                 torch.zeros(1, 3, 1, 1, device="cuda"),
+                                 frontface=True)
+        alpha_front = front.alpha[0, 0].cpu().numpy()
         color = res.color[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy()
         white = color + (1.0 - alpha[..., None])
         from live3dgsavatar.evaluation import HOLE_THRESHOLD
@@ -363,6 +403,18 @@ def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
                          if surf.any() else 0.0),
             "hole": (float((alpha[surf] < HOLE_THRESHOLD).mean())
                      if surf.any() else 0.0),
+            "hole_front": (float((alpha_front[surf] < HOLE_THRESHOLD).mean())
+                           if surf.any() else 0.0),
+            "back_comp": (float((alpha_front[surf] < HOLE_THRESHOLD).mean()
+                                - (alpha[surf] < HOLE_THRESHOLD).mean())
+                          if surf.any() else 0.0),
+            "hole_head": (float((alpha[head_surf] < HOLE_THRESHOLD).mean())
+                          if head_surf.any() else 0.0),
+            "hole_head_front": (float((alpha_front[head_surf] < HOLE_THRESHOLD).mean())
+                                if head_surf.any() else 0.0),
+            "back_comp_head": (float((alpha_front[head_surf] < HOLE_THRESHOLD).mean()
+                                     - (alpha[head_surf] < HOLE_THRESHOLD).mean())
+                               if head_surf.any() else 0.0),
             "outside": float((filled & ~surf).sum()) / max(1, int(filled.sum())),
             "haze": float(((alpha > 0.05) & (alpha < 0.9)
                            & (white.mean(-1) < 0.9)).mean()),
