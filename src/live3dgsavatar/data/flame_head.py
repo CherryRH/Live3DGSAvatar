@@ -16,27 +16,14 @@ ring 28–29 才到口腔边界，因此 ring 5 不会切到脸。眼睛/牙齿�
 
 from __future__ import annotations
 
-import pickle
 from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 import numpy as np
 
-from .. import compat  # noqa: F401  （FLAME pkl 含 chumpy 对象）
 from . import flame_topology
 
 __all__ = ["head_face_mask", "ring_vertices"]
-
-
-def _load_template(flame_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    geom_path, _ = flame_topology.asset_paths(Path(flame_dir))
-    if not geom_path.is_file():
-        raise FileNotFoundError(
-            f"缺少 FLAME 模型：{geom_path}（切 head 环需要模板顶点）")
-    with open(geom_path, "rb") as fh:
-        data = pickle.load(fh, encoding="latin1")
-    return (np.asarray(data["v_template"], dtype=np.float64),
-            np.asarray(data["f"], dtype=np.int64))
 
 
 def _neighbor_map(faces: np.ndarray) -> dict[int, set[int]]:
@@ -105,7 +92,7 @@ def _rings(verts: np.ndarray, base_faces: np.ndarray
 
 def ring_vertices(flame_dir: Path | str, ring: int) -> set[int]:
     """返回第 `ring` 层顶点集合；必须是一条干净的单一闭合环。"""
-    verts, base_faces = _load_template(Path(flame_dir))
+    verts, base_faces = flame_topology.load_template(Path(flame_dir))
     rings, _ = _rings(verts, base_faces)
     k = int(ring)
     if k < 0:
@@ -143,7 +130,7 @@ def head_face_mask(flame_dir: Path | str, ring: int) -> np.ndarray:
     追加的牙齿面。排除：颈部 ring 以下的肩胸裙边。
     """
     flame_dir = Path(flame_dir)
-    verts, base_faces = _load_template(flame_dir)
+    verts, base_faces = flame_topology.load_template(flame_dir)
     rings, dist = _rings(verts, base_faces)
     # 校验 ring（同时确保错误配置立即失败，而不是静默切错）
     ring_vertices(flame_dir, ring)

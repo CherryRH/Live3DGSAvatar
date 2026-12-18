@@ -95,22 +95,34 @@ def fingerprint(flame_dir: Path) -> str:
     return "|".join(parts)
 
 
-def build(flame_dir: Path) -> dict[str, torch.Tensor]:
-    """从 FLAME 资产构建拓扑（含牙齿扩展）。**只读 pickle，无需 FLAME 代码。**"""
-    geom_path, uv_path = asset_paths(flame_dir)
+def load_template(flame_dir: Path) -> tuple[np.ndarray, np.ndarray]:
+    """读 FLAME 模板顶点与基础面表（不含牙齿扩展）。
+
+    这里只做一次 pickle 读取，供需要模板坐标的消费者（head ring、语义区域）
+    共用；`build()` 也复用它，避免同一份 FLAME 资产被读两遍。
+    """
+    geom_path, _ = asset_paths(flame_dir)
     if not geom_path.exists():
         raise FileNotFoundError(
             f"缺少 FLAME 模型：{geom_path}\n"
             "需要 FLAME2020 的 generic_model.pkl 或 FLAME2023 的 flame2023.pkl；"
             "目录由 paths.flame_dir 指定")
+    with open(geom_path, "rb") as fh:
+        data = pickle.load(fh, encoding="latin1")
+    return (np.asarray(data["v_template"], dtype=np.float64),
+            np.asarray(data["f"], dtype=np.int64))
+
+
+def build(flame_dir: Path) -> dict[str, torch.Tensor]:
+    """从 FLAME 资产构建拓扑（含牙齿扩展）。**只读 pickle，无需 FLAME 代码。**"""
+    _, uv_path = asset_paths(flame_dir)
     if not uv_path.exists():
         raise FileNotFoundError(
             f"缺少 FLAME UV 资产：{uv_path}（随本项目提供，应已在仓库中）")
 
-    with open(geom_path, "rb") as fh:
-        data = pickle.load(fh, encoding="latin1")
-    faces = torch.from_numpy(np.asarray(data["f"], dtype=np.int64)).to(torch.int32)
-    n_verts = int(np.asarray(data["v_template"]).shape[0])
+    verts, base_faces = load_template(flame_dir)
+    faces = torch.from_numpy(base_faces).to(torch.int32)
+    n_verts = int(verts.shape[0])
 
     uv = np.load(uv_path)
     uvs = torch.from_numpy(np.asarray(uv["vt"], dtype=np.float32))
