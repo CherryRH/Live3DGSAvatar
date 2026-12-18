@@ -114,8 +114,8 @@ posterior_hair = (n_group_hair + k * p_local_hair) / (n_group + k)
 
 - `tests/unit/test_flame_regions.py`：分区覆盖、UV 映射、左右侧/牙齿、
   资产写回与脱离官方 mask 复用、缺文件报错。
-- `tests/unit/test_sample_stage.py`：组内 UV 防跨组扩散、组先验压过边界
-  skin 邻居、旧 UV 先验行为保留。
+- 历史 `tests/unit/test_sample_stage.py`：组内 UV 防跨组扩散、组先验压过边界
+  skin 邻居、旧 UV 先验行为保留（该测试已随 sample 阶段删除）。
 - `tests/unit/test_flame_head.py`：模板加载重构后的 head ring 回归。
 - `./avatar.sh verify avatars/074/front` 通过。
 - 全套单元测试：`pytest tests/unit` 为 607 passed / 2 skipped；
