@@ -53,6 +53,25 @@ def ensure_repairs(bundle, *, cfg, dataset_dir: Path, base_stage: str = "fit",
             f"[error] repair 需要一个稳定头层：{base_ply} 不存在；"
             f"先训练 fit 阶段")
 
+    from ..pipeline.settings import resolve_repair_source
+
+    source, external = resolve_repair_source(cfg)
+    if source == "external":
+        if external is None or not external.is_dir():
+            raise SystemExit(
+                f"[error] repair 外部伪GT目录不存在：{external}")
+        labels = sorted(external.glob("*.png"))
+        if not labels:
+            raise SystemExit(
+                f"[error] repair 外部伪GT目录没有 PNG：{external}")
+        from ..data.view_label import parse_view_label
+
+        for pth in labels:
+            parse_view_label(pth.stem)
+        print(f"[repair] 使用外部伪GT：{external}"
+              f"（{len(labels)} 张，跳过 SyncFix）")
+        return external
+
     root = repair_root(bundle)
     root.mkdir(parents=True, exist_ok=True)
     work = root / "_work"

@@ -9,7 +9,6 @@
 | `configs/dataset.yaml` | 数据集构建口径 |
 | `configs/fit_template.yaml` | fit 阶段**完整默认参数** + `structure`（首次 fit 写入 profile） |
 | `configs/repair_template.yaml` | repair 阶段**完整默认参数**；结构继承 fit |
-| `configs/sample_template.yaml` | sample 非训练阶段参数（分布采样与 UV 先验） |
 | `configs/instances/*.yaml` | 用户变体/覆盖（`--config`） |
 | `configs/local.yaml` | 本机覆盖（不入库） |
 
@@ -146,35 +145,24 @@ regularization
 旧公开路径 `regularization.geometry.*` 已在 2026-12-16 迁移到
 `regularization.shared.*` + `regularization.<domain>.*`；配置文件需同步更新。
 
-## 4. sample（非训练阶段，fit→repair 之间）
-
-`sample_template.yaml` 只含 `sample` 块；它不调用训练器、不反传：
-
-| 路径 | 含义 |
-|---|---|
-| `sample.seed` | 颜色 k-means 与采样的随机种子 |
-| `sample.visibility_frames` | 统计可见性用的训练帧数；`null`=全部帧 |
-| `sample.color_modes` | 观测颜色聚类数；最暗簇 = hair-like，其余 = skin |
-| `sample.uv_neighbors` | 未观测 texel 在同一语义组内做 UV 投票的邻居数 |
-| `sample.min_opacity` | 参与统计的观测高斯最低不透明度（0=不过滤） |
-
-阶段先标出 fit 前向可见的头部高斯，并按颜色把观测高斯分到 hair-like/skin 两类；
-未观测头部 texel 用**语义组先验 + 组内 UV 最近邻**选择类别（语义分区来自
-`data/flame_regions.py` + 官方 `FLAME_masks.pkl`，见 [`docs/DATA.md`](DATA.md)）：
-每组已观测样本的 hair/skin 计数作为类别先验，组内 UV 邻居作为局部证据，
-避免后脑因为 UV 贴着皮肤边缘而被整体判成皮肤。某组当前没有观测样本时才回退
-全局 kNN，回退行数写入
-`analysis.json` 的 `semantic_regions.global_fallback_queries`。
-然后从该类的经验分布采样 base 颜色、不透明度、尺度、旋转、位移
-（形变基暂不采样）。
-产物写入 `models/model_sample.ply` 和
-`stages/<NN>-sample/{analysis.json,sample.npz}`；`repair` 若看到 sample 会自动
-从它起步。
-
-## 5. repair 额外
+## 4. repair 额外
 
 repair 模板额外有 `training.densify`（默认 `enabled: false`）与
 `supervision.repair` 的完整生成/混采 block：
 `schedule`、`per_batch`、`alpha_weight`、`final_weight`、`version`、
 `auto_quantile`、`max_invented_px` 等。`supervision.repair.schedule` 在 fit 里也有
 （默认 `none`），所以阶段模板始终自足。
+
+伪GT来源由 `supervision.repair` 的三项控制：
+
+| 键 | 含义 |
+|---|---|
+| `source` | `syncfix`（默认，调用 SyncFix 生成修复图）或 `external`（直接读标签目录，跳过 SyncFix） |
+| `external_dir` | `source=external` 时的标签 PNG 目录；相对路径按仓库根解析 |
+| `motion` | `head`（转网格头：SyncFix / 人物转头视频）或 `orbit`（相机绕头转：相机轨道视频） |
+
+外部标签目录里的 PNG 用 `yaw±NN_pitch±NN_roll+0_frameNNNNN.png` 命名，
+训练从第一张的 `frameNNNNN` 取 base 帧；`motion=orbit` 时 yaw 标签是相机轨道角
+（与画面中头部的视觉转向相反，由构建脚本负责符号）。`source=syncfix` 只允许
+`motion=head`。运动语义应先用 face/FLAME landmark 对比确认；当前 Seedance
+视频按 `head` 训练，真正的相机轨道视频才用 `orbit`。

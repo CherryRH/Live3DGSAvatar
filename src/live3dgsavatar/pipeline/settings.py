@@ -222,6 +222,10 @@ class TrainSettings:
     # ---- 其它开关 ----
     force: bool = False
     dry_run: bool = False
+    #: repair 伪GT来源/运动语义；训练前已由 `resolve_repair_source` 校验。
+    repair_source: str = "syncfix"
+    repair_external_dir: str | None = None
+    repair_motion: str = "head"
 
 
 class TrainOverrides:
@@ -270,6 +274,38 @@ def _pick(args, name: str, cfg, key: str, default, cast):
 
 
 
+def resolve_repair_source(cfg) -> tuple[str, Path | None]:
+    """伪GT来源：`("syncfix", None)` 或 `("external", 绝对目录)`。"""
+    block = dict(cfg.get("train.pipeline.repair", {}) or {})
+    source = str(block.get("source", "syncfix"))
+    if source == "syncfix":
+        return "syncfix", None
+    if source != "external":
+        raise SystemExit(
+            f"[error] supervision.repair.source 只能是 syncfix/external，"
+            f"实际 {source!r}")
+    raw = block.get("external_dir")
+    if raw is None or str(raw).strip() == "":
+        raise SystemExit(
+            "[error] supervision.repair.source=external 时必须给 "
+            "supervision.repair.external_dir")
+    path = Path(str(raw)).expanduser()
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    return "external", path
+
+
+def resolve_repair_motion(cfg) -> str:
+    """伪GT帧的运动语义：head = 转网格头；orbit = 转相机。"""
+    block = dict(cfg.get("train.pipeline.repair", {}) or {})
+    motion = str(block.get("motion", "head"))
+    if motion not in ("head", "orbit"):
+        raise SystemExit(
+            f"[error] supervision.repair.motion 只能是 head/orbit，"
+            f"实际 {motion!r}")
+    return motion
+
+
 #: 新配方（training / supervision / regularization）的叶子 → 内部 cfg 路径。
 #: 内部路径保留旧名，避免把参数重组扩散到所有消费者（评测/修复图/UI 仍读
 #: `train.pipeline.*`）。**对外可写的键只有这里和 `_RECIPE_BLOCKS` 登记的键**。
@@ -305,12 +341,6 @@ _RECIPE_TO_CFG = {
     "training.split.monitor_frames": "train.pipeline.split.monitor_frames",
     "training.split.test_ratio": "train.pipeline.test_ratio",
     "training.merge_tex": "train.pipeline.merge_tex",
-    # ---- sample（非训练阶段）----
-    "sample.seed": "sample.seed",
-    "sample.visibility_frames": "sample.visibility_frames",
-    "sample.color_modes": "sample.color_modes",
-    "sample.uv_neighbors": "sample.uv_neighbors",
-    "sample.min_opacity": "sample.min_opacity",
     # ---- supervision ----
     "supervision.photometric.l1": "train.pipeline.l1",
     "supervision.photometric.ssim": "train.pipeline.ssim_weight",
@@ -377,6 +407,7 @@ _RECIPE_BLOCKS = {
         "every", "spill_weight", "hole_weight", "spill_margin", "alpha_min",
         "alpha_max", "min_px", "frames", "yaws"}),
     "supervision.repair": ("train.pipeline.repair", {
+        "source", "external_dir", "motion",
         "schedule", "per_batch", "alpha_weight", "final_weight", "version",
         "base_expression_weight", "auto_quantile", "auto_extrapolate",
         "yaw_only", "step", "min_yaw", "view_bg", "refs_auto", "max_hole_px",
@@ -724,6 +755,12 @@ def build_settings(args, cfg) -> TrainSettings:
     repair_alpha_weight = float(_pick(
         args, "repair_alpha_weight", cfg,
         "train.pipeline.repair.alpha_weight", 1.0, float))
+    repair_source, repair_external = resolve_repair_source(cfg)
+    repair_motion = resolve_repair_motion(cfg)
+    if repair_source == "syncfix" and repair_motion != "head":
+        raise SystemExit(
+            "[error] supervision.repair.source=syncfix 只支持 motion=head；"
+            "相机绕转需要 source=external")
 
     # mask 口径：profile/阶段模板 > 命令行覆盖。头层默认 surface。
     mask_block = cfg.get("train.pipeline.mask", {}) or {}
@@ -827,6 +864,10 @@ def build_settings(args, cfg) -> TrainSettings:
         offset_cap_tangent_mm=offset_cap_tangent_mm,
         repair_per_batch=repair_per_batch,
         repair_alpha_weight=repair_alpha_weight,
+        repair_source=repair_source,
+        repair_external_dir=(None if repair_external is None
+                             else str(repair_external)),
+        repair_motion=repair_motion,
         xyz_lr=xyz_lr,
         nv_enabled=nv_enabled, nv_every=nv["every"], nv_hole=nv["hole"],
         nv_spill=nv["spill"], nv_margin=nv["margin"],

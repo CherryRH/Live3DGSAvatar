@@ -90,6 +90,14 @@ supervision:
   # schedule/per_batch/final_weight 控制混采；alpha_weight 是修复帧的 alpha
   # 监督：目标是 surface ∩ 修复图 alpha，alpha 不参与就会学到“半透明贴片”。
   repair:
+    # 伪GT来源：syncfix = 由 SyncFix 生成；external = 直接读取已有标签目录。
+    # external 目录里的 PNG 用 yaw..._frameNNNNN 命名，训练不调用 SyncFix。
+    source: syncfix
+    external_dir: null
+    # 伪GT的运动语义：head = 转网格的头（SyncFix 修复图 / 人物转头视频）；
+    # orbit = 相机绕头转（相机轨道视频）。external 目录的创建者负责按该语义
+    # 写 yaw 标签；当前 Seedance 视频经 landmark 验证后使用 head。
+    motion: head
     schedule: ratio
     per_batch: 2
     alpha_weight: 1.0

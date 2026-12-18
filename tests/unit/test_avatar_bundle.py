@@ -101,7 +101,7 @@ def test_create_auto_numbers_on_collision(tmp_path) -> None:
 
 def test_stage_rank_orders_the_lifecycle() -> None:
     assert (stage_rank("init") < stage_rank("fit")
-            < stage_rank("sample") < stage_rank("repair"))
+            < stage_rank("repair"))
     assert stage_rank("repair") <= stage_rank("hotfix-2")
     assert stage_rank("hotfix-2") < stage_rank("extend")
 
@@ -153,12 +153,10 @@ def test_profile_stage_masks_are_independent() -> None:
     payload.pop("mask")
     payload["masks"] = {
         "fit": {"kind": "surface", "dilate": 4},
-        "sample": {"kind": "head", "dilate": 0},
         "repair": {"kind": "full", "dilate": 8},
     }
     profile = Profile.from_dict(payload)
     assert profile.mask_for("fit") == {"kind": "surface", "dilate": 4}
-    assert profile.mask_for("sample") == {"kind": "head", "dilate": 0}
     assert profile.mask_for("repair") == {"kind": "full", "dilate": 8}
     assert profile.mask == {}, "新包不再写全局 mask"
 
@@ -192,7 +190,7 @@ def test_profile_rejects_bad_stage_mask() -> None:
     payload.pop("mask")
     payload["masks"] = {"fit": {"kind": "full", "dilate": 8},
                         "torso": {"kind": "surface", "dilate": 8}}
-    with pytest.raises(ValueError, match="只允许 fit/sample/repair"):
+    with pytest.raises(ValueError, match="只允许 fit/repair"):
         Profile.from_dict(payload)
 
 
@@ -419,6 +417,35 @@ def test_repair_readiness_does_not_require_labels(tmp_path) -> None:
     bundle = _import(tmp_path)                      # 有 fit
     assert not (bundle.data_dir / "repairs" / "repairs").exists()
     check_stage_ready(bundle, "repair")             # 不抛：只依赖 fit
+
+
+def test_ensure_repairs_accepts_external_dir_without_syncfix(tmp_path) -> None:
+    from live3dgsavatar.avatar import ensure_repairs
+    from live3dgsavatar.config import load_config
+
+    bundle = _import(tmp_path)
+    labels = tmp_path / "video_repairs"
+    labels.mkdir()
+    (labels / "yaw+0_pitch+0_roll+0_frame00000.png").write_bytes(b"x")
+    cfg = load_config()
+    cfg.set("train.pipeline.repair.source", "external")
+    cfg.set("train.pipeline.repair.external_dir", str(labels))
+    assert ensure_repairs(
+        bundle, cfg=cfg, dataset_dir=tmp_path / "datasets" / "u1"
+    ) == labels
+
+
+def test_ensure_repairs_rejects_missing_external_dir(tmp_path) -> None:
+    from live3dgsavatar.avatar import ensure_repairs
+    from live3dgsavatar.config import load_config
+
+    bundle = _import(tmp_path)
+    cfg = load_config()
+    cfg.set("train.pipeline.repair.source", "external")
+    cfg.set("train.pipeline.repair.external_dir", str(tmp_path / "missing"))
+    with pytest.raises(SystemExit, match="外部伪GT目录不存在"):
+        ensure_repairs(bundle, cfg=cfg,
+                       dataset_dir=tmp_path / "datasets" / "u1")
 
 
 # ------------------------------------------------------------ 路径穿越 --

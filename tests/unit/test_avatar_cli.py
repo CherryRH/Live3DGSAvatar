@@ -126,13 +126,6 @@ def test_train_rejects_bad_eval_frames(tmp_path) -> None:
 
 
 
-def test_sample_command_is_a_non_training_entry() -> None:
-    args = cli.build_parser().parse_args(
-        ["sample", "av", "--device", "cpu", "--force"])
-    assert (str(args.dir), args.device, args.force) == ("av", "cpu", True)
-    assert not hasattr(args, "stage")
-
-
 def test_eval_has_explicit_mask_flags() -> None:
     args = cli.build_parser().parse_args(
         ["eval", "av", "--mask", "full", "--mask-dilate", "4"])

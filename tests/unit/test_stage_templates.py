@@ -42,7 +42,7 @@ def _settings(stage: str, *, instance: dict | None = None, bare: bool = False):
 
 
 def test_stage_files_exist_and_parse() -> None:
-    assert set(STAGE_NAMES) == {"fit", "repair", "sample"}
+    assert set(STAGE_NAMES) == {"fit", "repair"}
     for stage in STAGE_NAMES:
         assert stage_path(stage).is_file(), stage
         payload = load_stage(stage)
@@ -79,6 +79,30 @@ def test_repair_lr_scale_is_in_the_parsed_plan() -> None:
         0.005 * 0.2)
 
 
+def test_repair_external_pseudo_gt_settings() -> None:
+    settings = _settings("repair", instance={"supervision": {"repair": {
+        "source": "external",
+        "external_dir": "tmp/fake_video_labels",
+        "motion": "orbit",
+    }}})
+    assert settings.repair_source == "external"
+    assert settings.repair_external_dir == str(
+        REPO_ROOT / "tmp" / "fake_video_labels")
+    assert settings.repair_motion == "orbit"
+
+
+def test_repair_source_and_motion_are_validated() -> None:
+    with pytest.raises(SystemExit, match="source"):
+        _settings("repair", instance={"supervision": {"repair": {
+            "source": "bogus"}}})
+    with pytest.raises(SystemExit, match="motion"):
+        _settings("repair", instance={"supervision": {"repair": {
+            "source": "syncfix", "motion": "orbit"}}})
+    with pytest.raises(SystemExit, match="external_dir"):
+        _settings("repair", instance={"supervision": {"repair": {
+            "source": "external"}}})
+
+
 def test_instance_overrides_only_what_it_names() -> None:
     """块覆盖是合并：只改自己写到的键，其余沿用 fit 模板。"""
     instance = {
@@ -110,16 +134,6 @@ def test_fit_rgb_instance_is_the_full_mask_variant() -> None:
     cfg = load_config()
     apply_stage(cfg, "fit", instance)
     assert GeometrySpec.from_config(cfg).active is False
-
-
-def test_sample_template_is_the_non_training_prior() -> None:
-    sample = load_stage("sample")
-    assert sample["recipe"] == "sample"
-    assert "structure" not in sample
-    cfg = load_config()
-    apply_stage(cfg, "sample")
-    assert cfg.get("sample.color_modes") == 3
-    assert cfg.get("sample.min_opacity") == pytest.approx(0.5)
 
 
 def test_fit_template_declares_structure_and_repair_does_not() -> None:

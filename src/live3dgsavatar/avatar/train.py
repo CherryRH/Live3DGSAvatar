@@ -1,14 +1,14 @@
-"""阶段训练：`fit` / `repair`（`sample` 为非训练阶段，`extend` 随后）。
+"""阶段训练：`fit` / `repair`（`extend` 随后）。
 
 ## 依赖与"填坑式"设计
 
 `fit` 是第一个阶段：avatar 目录不存在时由 fit 自动初始化（不再有独立 init）。
-`sample` 依赖同一 avatar 的 `fit`，只做先验采样不训练；`repair` 有 `sample` 时从 `sample` 继续，否则兼容旧包的 `fit`。训练阶段只训一次，训练完即只读。
+`repair` 依赖同一 avatar 的 `fit`。训练阶段只训一次，训练完即只读。
 要改参数就重训（`--force`）或拷贝后重训（`copy --reset-from`），不从别的 avatar 借头层。
 
 ```text
-fit ──► sample ──► repair ──► (extend)
-（sample 不训练；其余每格一个只读模型；hotfix 例外，可有多份）
+fit ──► repair ──► (extend)
+（每格一个只读模型；hotfix 例外，可有多份）
 ```
 
 ## 产物
@@ -34,15 +34,13 @@ __all__ = ["STAGE_DEPS", "check_stage_ready", "run_stage"]
 STAGE_DEPS: dict[str, tuple[str, ...]] = {
     # fit 是第一个阶段，自动初始化；repair 必须从 fit 顺序开始。
     "fit": (),
-    # sample 是非训练阶段，只依赖 fit；repair 若看到 sample 则从它开始。
-    "sample": ("fit",),
     "repair": ("fit",),
 }
 
 
 def repair_base_stage(bundle) -> str:
-    """repair 的输入头层：有 sample 用它，否则沿用 fit（旧包仍可重训）。"""
-    return "sample" if bundle.has_model("sample") else "fit"
+    """repair 的输入头层：固定从同 avatar 的 fit 继续。"""
+    return "fit"
 
 
 def check_stage_ready(bundle, stage: str) -> None:
@@ -110,10 +108,6 @@ def run_stage(bundle, *, stage: str, dataset_dir: Path, cfg,
     from .bundle import ply_vertex_count, sha256_file
     from .init import fit_structure, run_init
 
-    if stage == "sample":
-        raise SystemExit(
-            "[error] sample 是非训练阶段，不通过 train 运行；"
-            "请运行仓库根的 avatar 脚本 sample 子命令")
     check_stage_ready(bundle, stage)
     # 设备是运行期事实：训练器读 cfg.runtime.device，init 用同一个值。
     cfg.set("runtime.device", str(device))

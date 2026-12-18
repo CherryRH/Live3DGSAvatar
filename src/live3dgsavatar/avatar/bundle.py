@@ -56,7 +56,7 @@ def model_name(stage: str) -> str:
     return f"{MODEL_PREFIX}{stage}.ply"
 
 #: 阶段执行顺序（`hotfix` 用前缀匹配，可有多份）。
-_STAGE_ORDER = ("init", "fit", "sample", "repair", "hotfix", "extend")
+_STAGE_ORDER = ("init", "fit", "repair", "hotfix", "extend")
 
 
 def stage_rank(stage: str) -> int:

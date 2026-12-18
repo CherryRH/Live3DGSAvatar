@@ -27,8 +27,7 @@ SCHEMA = "avatar/2"
 PROFILE_NAME = "profile.yaml"
 
 #: 阶段。`init` 只建包不产模型；其余每个阶段都有产物与评测。
-#: `sample` 是 fit→repair 之间的非训练先验采样阶段。
-STAGES: tuple[str, ...] = ("init", "fit", "sample", "repair", "extend")
+STAGES: tuple[str, ...] = ("init", "fit", "repair", "extend")
 #: 预留：热更新阶段（讨论中，接口先留）。
 RESERVED_STAGES: tuple[str, ...] = ("hotfix",)
 
@@ -93,7 +92,7 @@ class Profile:
 
     @property
     def masks(self) -> dict:
-        """阶段 mask 表：fit/repair（可选 sample）（kind=surface/head/full）。"""
+        """阶段 mask 表：fit/repair（kind=surface/head/full）。"""
         return {str(k): dict(v or {})
                 for k, v in (self.payload.get("masks") or {}).items()}
 
@@ -177,8 +176,8 @@ class Profile:
                  "mask 不能为空：需要 masks（fit/repair）或旧全局 mask")
         if isinstance(masks, dict) and masks:
             for stage in masks:
-                _require(str(stage) in ("fit", "sample", "repair"),
-                         f"masks 只允许 fit/sample/repair，实际 {stage!r}")
+                _require(str(stage) in ("fit", "repair"),
+                         f"masks 只允许 fit/repair，实际 {stage!r}")
             _require({"fit", "repair"} <= set(masks),
                      f"masks 必须同时给出 fit/repair，实际 {sorted(masks)}")
             for stage, spec in masks.items():

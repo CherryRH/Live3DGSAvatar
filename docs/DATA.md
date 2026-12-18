@@ -164,9 +164,8 @@ mouth_inside  teeth
 `mouth_inside`、`teeth`。`scalp_top/back/side` 是官方 `scalp` 在模板坐标里的
 派生切分（y>0.06 为头顶，其余 z<-0.06 为后脑）；官方没有“头顶/后脑”独立 mask。
 面的标签按三个顶点多数票，`face_purity` 记录票数；UV 面与网格面一一对应，
-UV 顶点标签由面角映射。采样用粗粒度组（`scalp_*` 合并成 `scalp`），
-每组观测样本的类别计数作先验、组内 UV 邻居作局部证据，避免后脑从 UV
-相邻的 `face` / 肤色边缘借到肤色。
+UV 顶点标签由面角映射。粗粒度组（`scalp_*` 合并成 `scalp`）保留给纹理分析/
+统计使用；`sample` 阶段已移除，语义资产不再进入训练路径。
 
 资产带 `REGION_VERSION` 与 FLAME 拓扑指纹，模板或官方 masks 更新会自动重建。
 有有效资产时不需要保留 `FLAME_masks.pkl`；要重建则必须放回官方文件。

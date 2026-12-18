@@ -214,3 +214,30 @@
   才回退全局 kNN。074/front 重跑后未观测 scalp 11,730 个全部选 hair（总
   `chosen_hair` 435→11,730），yaw 180° 背面不再是肤色。后脑仍无 GT，语义正确性
   只做视觉核对。详见 [`docs/DATA.md`](DATA.md)、[`docs/CONFIG.md`](CONFIG.md)。
+  **后续**：用户认为采样效果仍不理想，`sample` 阶段已整体删除（代码/模板/入口/
+  profile 项），语义分区资产保留为分析工具；repair 改为从 360° 视频生成伪GT
+  继续训练，见下一节。
+
+## I-2026-12-18-video-pseudo-gt  **进行中**
+
+- **现象**：Seedance 2.0 Lite 生成的 8 秒 360° 环绕视频
+  （`videos/074/074_generated.mp4`）视觉质量好，可直接作为 repair 的伪GT；
+  当前 repair 只支持 SyncFix 修复图（头转、相机不动）。
+- **判断**：先按相机绕头（`motion=orbit`）训练，16 相机前向弧指标提升，但 360°
+  背面/侧面出现内部眼球、透明破洞。用 FLAME 5 点 landmark 对比生成帧后发现，
+  视频更接近人物/头转动而不是相机轨道：视觉 yaw +45°/+90° 时 head-turn 的
+  landmark 平均误差约 21/42 px，orbit 约 182/287 px。需要外部伪GT目录，并区分
+  `motion=head` 与 `motion=orbit`。
+- **选项**：A 覆盖 `front` 旧 repair；B 新建副本保留旧 repair。
+- **结论**：选 A，已接 `supervision.repair.source=external` 与
+  `motion=head|orbit`，不调用 SyncFix；旧 repair 的数值证据保存在
+  `tmp/inspect/074-front-old-repair-eval.json`。`front` 当前用
+  `motion=head` 的外部标签（`data/repairs_video_head/repairs`，60 张、base
+  frame 0）从 fit 重训：16 相机 PSNR 中位/均值 23.27/24.19 dB、SSIM
+  0.7031/0.7239、LPIPS 0.1071/0.1233；fit 为 22.73/23.12、SSIM
+  0.7045/0.7217、LPIPS 0.1134/0.1328，旧 repair 为 23.25/23.90、SSIM
+  0.6955/0.7142、LPIPS 0.1078/0.1231（旧 repair 来自更早 fit，对比不严格）。
+  head 版 360° 背面/侧面已变成头发，但仍有白色破洞；orbit 版 PSNR/SSIM
+  更高（23.53/24.50）但 360° 背面不可用。因此尚未达到“非常好”，下一步需要
+  头/发 mask、覆盖加密或逐帧姿态/对齐验证；暂不设为默认。详见
+  [`report/2026-12-18-video-pseudo-gt-front-repair.md`](../report/2026-12-18-video-pseudo-gt-front-repair.md)。

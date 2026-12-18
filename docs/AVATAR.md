@@ -2,7 +2,7 @@
 
 一个 **avatar 目录 = 一次训练的全部产物**。设计动机与取舍见
 [`report/2026-12-13-avatar-redesign.md`](../report/2026-12-13-avatar-redesign.md)；
-本文件只描述**当前实现**（`fit`/`sample`/`repair` 已通，首次 `fit` 自动初始化；`extend`/`hotfix` 未接入）。
+本文件只描述**当前实现**（`fit`/`repair` 已通，首次 `fit` 自动初始化；`extend`/`hotfix` 未接入）。
 
 ## 1. 目录
 
@@ -11,20 +11,20 @@ avatars/<subject>/<name>-<N>/
 ├── profile.yaml              # 唯一契约（只读，schema avatar/2）
 ├── models/model_<stage>.ply  # 一个阶段 = 一个**可渲染**模型（只读；结构在 profile）
 ├── extensions/<id>/          # 与头层解耦的扩展资产（躯干/肩壳），P2 接入
-├── stages/<NN>-<stage>/      # 阶段过程：fit/repair 的 checkpoints、history.json；sample 的分析结果
+├── stages/<NN>-<stage>/      # 阶段过程：fit/repair 的 checkpoints、history.json
 ├── data/                     # 派生缓存（repairs/masks/images.npy），可删
 │   └── repairs/              # repair 阶段的修复图（**avatar 内单例**）
 ├── eval/<stage>/<run>/       # 每个阶段模型自己的评测证据
 └── provenance/               # dataset/inputs 指纹 + legacy + CHECKSUMS.sha256
 ```
 
-**为什么一阶段一个模型**：`fit`、`sample`、`repair`、`hotfix-N` 是同一头层的不同版本，
+**为什么一阶段一个模型**：`fit`、`repair`、`hotfix-N` 是同一头层的不同版本，
 但各自是完整的可渲染模型；同一阶段留多份会把产物与实验过程混在一起。
 **模型训练完即只读**；要重训/续训就 `copy` 出一个新 avatar（序号 +1）再训练，
 "分叉"因此自然成立。`extend`（躯干/肩壳）是扩展资产 + 组装出的复合模型
 （`models/<name>`，`kind=composite`），**不改写头层**。
 
-模型目录名就是阶段名：`models/fit`、`models/sample`、`models/repair`、`models/hotfix-1`。
+模型目录名就是阶段名：`models/fit`、`models/repair`、`models/hotfix-1`。
 `profile.selected` 指向当前头层（默认加载的那一个）。
 
 `<N>`：同名重训自动加序号（`avatar` → `avatar-2`），不覆盖。
@@ -36,11 +36,10 @@ avatars/<subject>/<name>-<N>/
 | `profile.yaml` | 唯一契约：**structure / masks / runtime** + models / selected / 数据集指纹 / 阶段参数 / 溯源（不含评测摘要） | 首次 fit 自动建包/train/copy/import | 全部命令、GUI | 否 |
 | `models/model_<stage>.ply` | 高斯参数（**只读**；PLY 自描述结构） | 该阶段训练/采样 | `Avatar.load` | 否 |
 | `profile.structure` | 形状（tex/D/K/MLP/SH），第一次 fit 初始化时从 `fit_template.yaml` 写入并固定 | 首次 `fit` | 训练、`Avatar.load` | 否 |
-| `profile.masks.fit/sample/repair` | 阶段 mask 口径（**评测记录**；训练输入来自模板/--config；sample 用 fit 的 mask） | 训练/采样成功后回写 | `avatar eval` | 否 |
+| `profile.masks.fit/repair` | 阶段 mask 口径（**评测记录**；训练输入来自模板/--config） | 训练成功后回写 | `avatar eval` | 否 |
 | `profile.runtime` | 驱动维度/切片、默认背景 | 首次 fit/import | GUI、实时驱动 | 否 |
 | `stages/00-init/` | fit 的内部 UV 初始化起点（**不可渲染**，不登记为 profile 阶段） | 首次 `fit` | `fit` | 否（重训才用） |
 | `stages/<NN>-fit/` | 训练过程：checkpoints、`history.json`、日志 | `fit` | 人、复现 | 是（`gc --keep-checkpoints`） |
-| `stages/<NN>-sample/` | 先验分析：`analysis.json`、`sample.npz` | `sample` | 人、复现 | 否（分析证据） |
 | `extensions/` | 扩展资产（P2） | `extend` | 组装复合模型 | 是（可重建） |
 | `data/*` | 数据集派生缓存 | build/repairs | 训练、评测 | 是（重建） |
 | `eval/<model>/<run>/*` | 评测证据 | `avatar eval` | 报告、对比 | 否 |
@@ -60,10 +59,8 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 # rgb 变体 = 实例覆盖（不是新模板）
 ./avatar.sh train avatars/user1/avatar-rgb --stage fit --config configs/instances/fit_rgb.yaml
 
-# sample：fit→repair 之间的非训练阶段；分析观测分布并采样未观测头部高斯
-./avatar.sh sample avatars/user1/avatar [--config /tmp/my_sample.yaml]
-
-# repair：在 sample 之上补大角度（若没有 sample 则退回 fit；修复图自动生成到 data/repairs/）
+# repair：从 fit 继续补大角度；修复图自动生成到 data/repairs/
+# （配置 supervision.repair.source=external 时跳过 SyncFix，直接读外部伪GT目录）
 ./avatar.sh train avatars/user1/avatar --stage repair
 ./avatar.sh repair avatars/user1/avatar [--force]   # 只生成修复图，不训练
 
@@ -97,15 +94,14 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 - **形状/初始化分离**：`fit_template.yaml` 的 `structure` 只有形状（tex/D/K/MLP/SH），
   第一次 fit 时写进 `profile.structure` 后固定；球/盘状初始化
   （`init_scaling` / `init_scale_tangent|normal`）也是 fit 模板参数。
-- 参数模板：`configs/fit_template.yaml`、`configs/sample_template.yaml`、`configs/repair_template.yaml` 是该阶段
+- 参数模板：`configs/fit_template.yaml`、`configs/repair_template.yaml` 是该阶段
   **唯一默认来源**；用户复制后通过 `--config` 覆盖（包括 mask.kind/dilate 与首次
   fit 的 structure）。mask 训练时来自模板/实例，训练成功后回写
   `profile.masks[stage]` 作为评测口径；profile 不再是训练输入源。
 - `fit` / `repair` 复用现有训练器（`pipeline/train_head.run`），但产物落在 bundle：
   checkpoints/history 进 `stages/<NN>-<stage>/`，可渲染模型进 `models/<stage>/`（只读）。
-  `sample` 不调用训练器，只读 fit 模型、写 `analysis.json`/`sample.npz` 与新的只读模型。
-- **阶段是填坑式的**：`fit` 是第一个阶段（自动建包/初始化）；`sample` 是非训练阶段，依赖同 avatar 的 `fit`；`repair` 依赖 `fit`，若已有 `sample` 则自动从 `sample` 起步（没有则沿用 `fit`，兼容旧包）。不提供"从其他 avatar 借头层"的入口（要复用就先 `copy` 整个 avatar）。
-  只有第一次 fit 可以初始化；`sample`/`repair` 对不存在的 avatar 不能自行初始化。
+- **阶段是填坑式的**：`fit` 是第一个阶段（自动建包/初始化）；`repair` 依赖同 avatar 的 `fit`。不提供"从其他 avatar 借头层"的入口（要复用就先 `copy` 整个 avatar）。
+  只有第一次 fit 可以初始化；`repair` 对不存在的 avatar 不能自行初始化。
 - `repair` 的修复图落在 `<avatar>/data/repairs/`（`manifest.json` + `repairs/`），
   **不再写 `datasets/<对象>/repair/`**；失效判定复用 `data/repair_cache`，由
   `make_repairs --ensure` 决定是否重建。
@@ -132,7 +128,7 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 | I8 | 同名自动加序号 | `next_bundle_name` |
 | I9 | `profile.yaml` 只读 | 写后 `chmod 444` + 校验和 |
 | I10 | 每个阶段模型可独立评测 | `eval/<stage>/` 按阶段分目录 |
-| I14 | 阶段依赖同 avatar 的上一阶段 | `check_stage_ready`：fit 自动初始化；sample→fit；repair→fit（有 sample 时从 sample 起步） |
+| I14 | 阶段依赖同 avatar 的上一阶段 | `check_stage_ready`：fit 自动初始化；repair→fit |
 | I15 | 修复图只存 avatar 内一份 | `data/repairs/`；数据集目录不再写入 |
 | I16 | 形状/口径/驱动只在 profile 里 | `Avatar.load` 只读 `profile.structure/masks[stage]/runtime` + `model_<stage>.ply` |
 | I11 | 一阶段一模型；训练完只读 | profile 校验 + 目录 `chmod 444` |
@@ -148,8 +144,7 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 |---|---|---|
 | `fit` | 已实现（自动初始化） | `models/model_fit.ply`（只读）+ `stages/01-fit/` |
 | 旧 `init` | 仅兼容旧包加载 | `stages/01-init/`；新包不再生成 |
-| `sample` | 已实现（非训练） | `models/model_sample.ply` + `stages/<NN>-sample/{analysis.json,sample.npz}` |
-| `repair` | 已实现 | `models/model_repair.ply`（独立新头层）+ `stages/02-repair/` + `data/repairs/` |
+| `repair` | 已实现 | `models/model_repair.ply`（独立新头层）+ `stages/<NN>-repair/` + `data/repairs/` |
 | `extend` | 待接入 | `extensions/<id>/` + 组装出的复合模型（`kind=composite`） |
 | `hotfix` | 预留 | `models/hotfix-N/`（可多份，都可渲染） |
 
@@ -188,7 +183,7 @@ P1 期间 `models/`、`output/` 仍是旧入口（`train_*.sh`、`render_test.py
 commands/avatar.py::_do_train
   1. 读用户 --config（可省略；默认用 configs/<stage>_template.yaml）
   2. cfg = load_config()；apply_stage(cfg, stage, instance)  # 阶段模板 + 实例
-  3. 依赖检查 check_stage_ready（fit 自动初始化；sample→fit；repair→fit，有 sample 时从 sample 起步）
+  3. 依赖检查 check_stage_ready（fit 自动初始化；repair→fit）
   4. 构造 TrainJob（结构/起点/修复图/输出目录；mask 由模板/--config 解析）
   5. pipeline/job.py::run_job(job)
        ├─ job_args(job)：解析器默认值 + job 字段 + 覆盖（**不解析 argv**）
@@ -234,7 +229,9 @@ bundle 不再有每模型 `mask.json`：`avatar eval` 显式把阶段 mask 传�
 修复图生成依赖 SyncFix 自己的 conda 环境与 5 GB checkpoint（`src/live3dgsavatar/repair/generate.py`
 内部再起 `syncfix` 子进程）。所以 `avatar/repair.py` 以 subprocess 调脚本，
 只负责把输出钉在 `<bundle>/data/repairs/`。后续可把"选角度/渲染/验收/抠图"
-下沉到 `data/repairs/`，这条 subprocess 自然消失。
+下沉到 `data/repairs/`，这条 subprocess 自然消失。`supervision.repair.source=external`
+时 `ensure_repairs` 直接校验并返回 `external_dir`，不启动 SyncFix；训练按
+`motion=head|orbit` 选择转网格头或转相机来生成伪GT帧。
 
 ### 7.4 关键接口
 
@@ -242,10 +239,10 @@ bundle 不再有每模型 `mask.json`：`avatar eval` 显式把阶段 mask 传�
 # 阶段编排
 run_stage(bundle, *, stage, dataset_dir, cfg, instance, model_config,
           iterations, device, force) -> Path
-check_stage_ready(bundle, stage) -> None          # fit 自动初始化；sample→fit；repair→fit
+check_stage_ready(bundle, stage) -> None          # fit 自动初始化；repair→fit
 
 # 修复图
-repair_base_stage(bundle) -> str                  # sample / fit
+repair_base_stage(bundle) -> str                  # 固定为 fit
 ensure_repairs(bundle, *, cfg, dataset_dir, base_stage, force=False) -> Path
 
 # 包与契约

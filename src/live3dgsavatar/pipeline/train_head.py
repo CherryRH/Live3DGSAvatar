@@ -269,28 +269,32 @@ def run_settings(settings, ctx, cfg) -> int:
         w2c_data[:3, :3] = scene.R.detach().cpu()
         w2c_data[:3, 3] = scene.T.detach().cpu()
         K_data = scene.K.detach().cpu()
-        # 修复图是"头转、胸不动"：网格必须用同一套 pose 驱动重建，
-        # 相机保持数据集相机；没有 RDF 跟踪结果才退回相机绕转。
+        # SyncFix 修复图和人物转头视频用"转网格头"：网格用同一套 pose 驱动，
+        # 相机保持数据集相机；相机轨道视频用 `motion=orbit`。没有 pose 驱动时
+        # 也退回相机绕转。
         driver = pose_driver
+        motion = str(getattr(settings, "repair_motion", "head"))
+        use_orbit = motion == "orbit" or driver is None
+        print(f"  伪GT   : {len(labels)} 张，motion={motion}")
         repair_batches = []
         for pth in labels:
             info = parse_view_label(pth.stem)
             yaw = float(info["yaw"])
             pitch = float(info["pitch"]) if info.get("pitch") is not None else 0.0
-            if driver is not None:
-                turned = driver.turn(base_idx, yaw, pitch)
-                mesh_t = turned.mesh.unsqueeze(0)
-                weight_t = turned.weight.unsqueeze(0)
-                view = w2c_data
-                cam = Camera(K=K_data, w2c=w2c_data.unsqueeze(0),
-                             width=scene.width, height=scene.height).to("cuda")
-            else:
+            if use_orbit:
                 R_target = (rotation_x(0.0) @ rotation_y(yaw))[:3, :3]
                 view = orbit_w2c_matrix(w2c_data, center, R_target @ head_R.T)
                 cam = Camera(K=K_data, w2c=view.unsqueeze(0),
                              width=scene.width, height=scene.height).to("cuda")
                 mesh_t = base_mesh.unsqueeze(0)
                 weight_t = base_weight.unsqueeze(0)
+            else:
+                turned = driver.turn(base_idx, yaw, pitch)
+                mesh_t = turned.mesh.unsqueeze(0)
+                weight_t = turned.weight.unsqueeze(0)
+                view = w2c_data
+                cam = Camera(K=K_data, w2c=w2c_data.unsqueeze(0),
+                             width=scene.width, height=scene.height).to("cuda")
             with torch.no_grad():
                 ids = face_id_map(mesh_t.cuda(),
                                   scene.faces.cuda(), cam, glctx, flip_y=False)
