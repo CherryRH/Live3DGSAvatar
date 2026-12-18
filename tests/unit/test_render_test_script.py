@@ -12,9 +12,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -529,7 +532,7 @@ def test_render_cli_has_multicam_switch() -> None:
                            "--no-multicam"]).no_multicam is True
 
 
-def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
+def test_run_multicam_loops_each_camera(tmp_path) -> None:
     m = _impl()
     root = tmp_path / "074"
     test = root / "test"
@@ -553,15 +556,15 @@ def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
         }), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(m, "run", fake_run)
-    from types import SimpleNamespace
+    with patch.object(m, "run", fake_run):
+        from types import SimpleNamespace
 
-    args = SimpleNamespace(
-        data=root, dataset="074", multicam=True, _skip_multicam=False,
-        output_dir=out, frames=200, frame_mode="stratified",
-        frame_offset=0, test_ratio=0.3, seed=0)
-    cfg = {"paths.image_subdir": "images"}
-    summary = m._run_multicam(args, cfg, out)
+        args = SimpleNamespace(
+            data=root, dataset="074", multicam=True, _skip_multicam=False,
+            output_dir=out, frames=200, frame_mode="stratified",
+            frame_offset=0, test_ratio=0.3, seed=0)
+        cfg = {"paths.image_subdir": "images"}
+        summary = m._run_multicam(args, cfg, out)
     assert summary is not None
     assert summary["num_cameras"] == 2
     assert len(calls) == 2
@@ -573,7 +576,7 @@ def test_run_multicam_loops_each_camera(tmp_path, monkeypatch) -> None:
     assert summary["aggregate"]["fit"]["psnr"]["n"] == 2
 
 
-def test_multicam_table_is_printed(capsys) -> None:
+def test_multicam_table_is_printed() -> None:
     m = _impl()
     cameras = [
         {"name": "cam_00", "frames": 200, "metrics": {"fit": {
@@ -588,8 +591,10 @@ def test_multicam_table_is_printed(capsys) -> None:
         "ssim": {"median": 0.85, "mean": 0.85},
         "lpips": {"median": 0.15, "mean": 0.15},
     }}
-    m._print_multicam_table(cameras, agg)
-    out = capsys.readouterr().out
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        m._print_multicam_table(cameras, agg)
+    out = buf.getvalue()
     assert "cam_00" in out and "20.00" in out and "0.8000" in out
     assert "cam_01" in out and "22.00" in out and "0.9000" in out
     assert "均值" in out and "21.00" in out
