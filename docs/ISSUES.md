@@ -241,3 +241,12 @@
   更高（23.53/24.50）但 360° 背面不可用。因此尚未达到“非常好”，下一步需要
   头/发 mask、覆盖加密或逐帧姿态/对齐验证；暂不设为默认。详见
   [`report/2026-12-18-video-pseudo-gt-front-repair.md`](../report/2026-12-18-video-pseudo-gt-front-repair.md)。
+- **后续 RDF 验证**：用 RDF offline tracker（vits）在 193 帧对齐视频上跑，
+  193/193 帧有结果；固定 074 的 `K/w2v` 后输出 074 世界的逐帧 5023 顶点
+  （`tmp/rdf_074cam.npz`）。正脸 5 点 landmark 约 7.7–8.2 px，侧脸约
+  20–25 px；背面无可靠 face landmark，但可视化里网格跟随头部。RDF 网格
+  不含头发，且 frame 0 与 074 base 有约 6 cm 的深度/尺度差、去质心后约
+  5.5 mm 的顶点差。结论：逐帧跟踪可行，但下一步应先把它做成与 `datasets/074`
+  并列的逐帧伪GT数据（mesh/blend_weight/K/w2v），并决定 identity/尺度对齐；
+  仍不重训。详见
+  [`report/2026-12-18-rdf-video-tracking-validation.md`](../report/2026-12-18-rdf-video-tracking-validation.md)。
