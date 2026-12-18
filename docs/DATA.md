@@ -147,6 +147,33 @@ K / w2c       [B,...] 可选，逐样本相机
 
 `mesh_and_weight()` 返回 `(mesh, blend_weight)`；rot6d 归一化后供前向与绑定共用。
 
+### 语义区域（`flame_regions.py`）
+
+官方 `FLAME_masks.zip` 解出的 `FLAME_masks.pkl` 给出有重叠的顶点集合
+（`eye_region`、`neck`、左右眼球/耳、`forehead`、`lips`、`nose`、`scalp`、
+`boundary`、`face` 等）。把它放到 `paths.flame_dir` 后，`data/flame_regions.py`
+会生成一套**互斥**的顶点/面/UV 分区，并缓存到同目录的 `flame_regions.npz`：
+
+```text
+eyeball  ear  eye_region  lips  nose  forehead  scalp  face  neck
+mouth_inside  teeth
+```
+
+细粒度区域为左右眼球、左右耳、`eye_region`、`lips`、`nose`、`forehead`、
+`scalp_top`/`scalp_back`/`scalp_side`、`face`、`neck`/`neck_base`、
+`mouth_inside`、`teeth`。`scalp_top/back/side` 是官方 `scalp` 在模板坐标里的
+派生切分（y>0.06 为头顶，其余 z<-0.06 为后脑）；官方没有“头顶/后脑”独立 mask。
+面的标签按三个顶点多数票，`face_purity` 记录票数；UV 面与网格面一一对应，
+UV 顶点标签由面角映射。采样用粗粒度组（`scalp_*` 合并成 `scalp`），
+每组观测样本的类别计数作先验、组内 UV 邻居作局部证据，避免后脑从 UV
+相邻的 `face` / 肤色边缘借到肤色。
+
+资产带 `REGION_VERSION` 与 FLAME 拓扑指纹，模板或官方 masks 更新会自动重建。
+有有效资产时不需要保留 `FLAME_masks.pkl`；要重建则必须放回官方文件。
+`FLAME_masks.zip` 由 FLAME 官网提供
+（<https://files.is.tue.mpg.de/tbolkart/FLAME/FLAME_masks.zip>）；这些资产沿
+`data/*` 不入库。
+
 ### 头区域 mask（`head_masks.npz`）
 
 `data/flame_head.py` 从 FLAME 颈根开放环（ring 0）沿网格 BFS 取顶点环：

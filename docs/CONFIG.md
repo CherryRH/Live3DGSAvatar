@@ -155,13 +155,20 @@ regularization
 | `sample.seed` | 颜色 k-means 与采样的随机种子 |
 | `sample.visibility_frames` | 统计可见性用的训练帧数；`null`=全部帧 |
 | `sample.color_modes` | 观测颜色聚类数；最暗簇 = hair-like，其余 = skin |
-| `sample.uv_neighbors` | 未观测 texel 在 UV 上投票的邻居数 |
+| `sample.uv_neighbors` | 未观测 texel 在同一语义组内做 UV 投票的邻居数 |
 | `sample.min_opacity` | 参与统计的观测高斯最低不透明度（0=不过滤） |
 
 阶段先标出 fit 前向可见的头部高斯，并按颜色把观测高斯分到 hair-like/skin 两类；
-未观测头部 texel 用 UV 最近邻选择类别，然后从该类经验分布采样 base 颜色、
-不透明度、尺度、旋转、位移（形变基暂不采样）。产物写入 `models/model_sample.ply`
-和 `stages/<NN>-sample/{analysis.json,sample.npz}`；`repair` 若看到 sample 会自动
+未观测头部 texel 用**语义组先验 + 组内 UV 最近邻**选择类别（语义分区来自
+`data/flame_regions.py` + 官方 `FLAME_masks.pkl`，见 [`docs/DATA.md`](DATA.md)）：
+每组已观测样本的 hair/skin 计数作为类别先验，组内 UV 邻居作为局部证据，
+避免后脑因为 UV 贴着皮肤边缘而被整体判成皮肤。某组当前没有观测样本时才回退
+全局 kNN，回退行数写入
+`analysis.json` 的 `semantic_regions.global_fallback_queries`。
+然后从该类的经验分布采样 base 颜色、不透明度、尺度、旋转、位移
+（形变基暂不采样）。
+产物写入 `models/model_sample.ply` 和
+`stages/<NN>-sample/{analysis.json,sample.npz}`；`repair` 若看到 sample 会自动
 从它起步。
 
 ## 5. repair 额外

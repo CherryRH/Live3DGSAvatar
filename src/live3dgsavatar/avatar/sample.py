@@ -6,8 +6,9 @@
 2. 对已观测且不透明度足够高的高斯做颜色聚类（默认 3 个 Lab/颜色模式；
    这里用 RGB，最简单且不引入额外依赖），最暗的一簇作为 hair-like，
    其余作为 skin。这样胡须、眉毛会和头发落在同一簇，不做单独处理；
-3. 在 UV 上对每个未观测头部 texel 取最近的已观测 texel 投票，得到 hair/skin
-   先验及置信度；
+3. 用 FLAME 语义区域（`data/flame_regions.py`）分组：每组已观测样本的
+   hair/skin 计数作类别先验，组内 UV 最近邻作局部证据，得到 hair/skin
+   先验及置信度；组内没有观测样本时才回退全局 kNN，并在 analysis 里记录；
 4. 分别从已观测 hair/skin 类的经验分布采样 base 参数：颜色、不透明度、
    尺度、旋转、位移。各字段独立采样，保留向量字段内部的联合分布；
    形变基（color_b/xyz_b/rotation_b）保持原值（未观测行通常为 0）。
@@ -27,7 +28,7 @@ import torch
 
 __all__ = [
     "SampleSettings", "run_sample", "fit_color_modes", "uv_class_prior",
-    "sample_base_fields",
+    "uv_class_prior_by_group", "sample_base_fields",
 ]
 
 
@@ -150,24 +151,33 @@ def fit_color_modes(rgb: np.ndarray, k: int, seed: int
     return (labels != 0).astype(np.int8), centers
 
 
-def uv_class_prior(observed_uv: np.ndarray, observed_class: np.ndarray,
-                   query_uv: np.ndarray, neighbors: int
-                   ) -> tuple[np.ndarray, np.ndarray]:
-    """UV 最近邻投票；返回 `(binary_class, confidence)`。
-
-    class 0 = hair-like，1 = skin；confidence 是选中类别的距离加权票数占比。
-    """
-    from scipy.spatial import cKDTree
-
+def _uv_inputs(observed_uv: np.ndarray, query_uv: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray]:
     obs_uv = np.asarray(observed_uv, dtype=np.float64)
     query = np.asarray(query_uv, dtype=np.float64)
-    cls = np.asarray(observed_class, dtype=np.int8)
     if obs_uv.ndim != 2 or obs_uv.shape[1] != 2:
         raise ValueError(f"observed_uv 应为 [n,2]，实际 {obs_uv.shape}")
     if query.ndim != 2 or query.shape[1] != 2:
         raise ValueError(f"query_uv 应为 [n,2]，实际 {query.shape}")
     if not len(obs_uv):
         raise ValueError("没有可用于 UV 推断的已观测高斯")
+    return obs_uv, query
+
+
+def _knn_class_vote(observed_uv: np.ndarray, observed_class: np.ndarray,
+                    query_uv: np.ndarray, neighbors: int
+                    ) -> tuple[np.ndarray, np.ndarray]:
+    from scipy.spatial import cKDTree
+
+    obs_uv, query = _uv_inputs(observed_uv, query_uv)
+    cls = np.asarray(observed_class, dtype=np.int8)
+    if len(cls) != len(obs_uv):
+        raise ValueError(
+            f"observed_class 行数 {len(cls)} 与 observed_uv {len(obs_uv)} 不一致")
+    if int(neighbors) < 1:
+        raise ValueError(f"UV 邻居数必须为正：{neighbors}")
+    if not len(query):
+        return np.empty(0, dtype=np.int8), np.empty(0, dtype=np.float32)
     k = min(int(neighbors), len(obs_uv))
     tree = cKDTree(obs_uv)
     # workers=-1 在本机 scipy 上可用；不依赖它时退化为单线程。
@@ -185,6 +195,71 @@ def uv_class_prior(observed_uv: np.ndarray, observed_class: np.ndarray,
     p_hair = hair_w / np.maximum(total, 1e-12)
     out = (p_hair < 0.5).astype(np.int8)   # p_hair>=0.5 -> hair
     return out, np.maximum(p_hair, 1.0 - p_hair).astype(np.float32)
+
+
+def uv_class_prior(observed_uv: np.ndarray, observed_class: np.ndarray,
+                   query_uv: np.ndarray, neighbors: int
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """UV 最近邻投票；返回 `(binary_class, confidence)`。
+
+    class 0 = hair-like，1 = skin；confidence 是选中类别的距离加权票数占比。
+    """
+    return _knn_class_vote(observed_uv, observed_class, query_uv, neighbors)
+
+
+def uv_class_prior_by_group(
+    observed_uv: np.ndarray, observed_class: np.ndarray,
+    observed_group: np.ndarray, query_uv: np.ndarray, query_group: np.ndarray,
+    neighbors: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """语义组先验 + 组内 UV 最近邻，返回 `(class, confidence, fallback)`。
+
+    每组已观测样本的类别计数作为先验（每个观测样本一票），组内 UV 邻居
+    作为 `k=min(uv_neighbors, 观测数)` 票的证据；某组完全没有观测样本时，
+    该组查询回退全局 kNN，`fallback` 记录这些行，调用方必须写进分析结果。
+    这样后脑（scalp）不会因为 UV 上贴着边缘肤色就被整体判成皮肤。
+    """
+    obs_uv = np.asarray(observed_uv, dtype=np.float64)
+    query = np.asarray(query_uv, dtype=np.float64)
+    cls_src = np.asarray(observed_class, dtype=np.int8)
+    obs_group = np.asarray(observed_group)
+    query_group_arr = np.asarray(query_group)
+    if obs_group.ndim != 1 or len(obs_group) != len(obs_uv):
+        raise ValueError(
+            f"observed_group 应为 [{len(obs_uv)}]，实际 {obs_group.shape}")
+    if query_group_arr.ndim != 1 or len(query_group_arr) != len(query):
+        raise ValueError(
+            f"query_group 应为 [{len(query)}]，实际 {query_group_arr.shape}")
+    if len(cls_src) != len(obs_uv):
+        raise ValueError(
+            f"observed_class 行数 {len(cls_src)} 与 observed_uv {len(obs_uv)} 不一致")
+    obs_uv, query = _uv_inputs(obs_uv, query)
+
+    out = np.empty(len(query), dtype=np.int8)
+    confidence = np.empty(len(query), dtype=np.float32)
+    fallback = np.zeros(len(query), dtype=bool)
+    for g in np.unique(query_group_arr):
+        query_mask = query_group_arr == g
+        observed_mask = obs_group == g
+        if not bool(observed_mask.any()):
+            fallback[query_mask] = True
+            continue
+        local_class, local_conf = _knn_class_vote(
+            obs_uv[observed_mask], cls_src[observed_mask],
+            query[query_mask], neighbors)
+        observed_cls = cls_src[observed_mask]
+        n_group = int(observed_cls.size)
+        n_hair = int((observed_cls == 0).sum())
+        local_p_hair = np.where(local_class == 0, local_conf, 1.0 - local_conf)
+        k = min(int(neighbors), n_group)
+        posterior_hair = (n_hair + k * local_p_hair) / (n_group + k)
+        out[query_mask] = (posterior_hair < 0.5).astype(np.int8)
+        confidence[query_mask] = np.maximum(
+            posterior_hair, 1.0 - posterior_hair)
+    if bool(fallback.any()):
+        out[fallback], confidence[fallback] = _knn_class_vote(
+            obs_uv, cls_src, query[fallback], neighbors)
+    return out, confidence, fallback
 
 
 def sample_base_fields(
@@ -343,6 +418,7 @@ def _run_sample_impl(bundle, *, dataset_dir: Path, cfg, settings: SampleSettings
                      device: str) -> Path:
     from ..core.avatar import AvatarConfig, SH_C0
     from ..core.io import load_ply, save_ply
+    from ..data import flame_regions
     from ..data.scene import load_scene
 
     dev = torch.device(device)
@@ -393,11 +469,27 @@ def _run_sample_impl(bundle, *, dataset_dir: Path, cfg, settings: SampleSettings
     valid_np = valid.detach().cpu().numpy()
     uv_all = np.zeros((len(valid_np), 2), dtype=np.float32)
     uv_all[valid_np] = uv
+    flame_dir = Path(str(cfg.get("paths.flame_dir")))
+    regions = flame_regions.load(flame_dir)
+    fid_np = fid.detach().cpu().numpy()
+    face_group = regions.face_groups()
+    region_group = np.full(len(fid_np), -1, dtype=np.int16)
+    region_group[valid_np] = face_group[fid_np[valid_np]]
     obs_sel = eligible & valid_np
     unobs_sel = unobserved & valid_np
-    query_class, confidence = uv_class_prior(
-        uv_all[obs_sel], class_id[obs_sel], uv_all[unobs_sel],
-        settings.uv_neighbors)
+    query_class, confidence, region_fallback = uv_class_prior_by_group(
+        uv_all[obs_sel], class_id[obs_sel], region_group[obs_sel],
+        uv_all[unobs_sel], region_group[unobs_sel], settings.uv_neighbors)
+    query_full = np.full(len(head), -1, dtype=np.int8)
+    query_full[unobs_sel] = query_class
+    fallback_full = np.zeros(len(head), dtype=bool)
+    fallback_full[unobs_sel] = region_fallback
+    semantic = _semantic_region_summary(
+        regions=regions, region_group=region_group, eligible=eligible,
+        unobserved=unobserved, observed_class=class_id,
+        query_class=query_full,
+        fallback=fallback_full,
+        asset=str(flame_regions.asset_path(flame_dir)))
 
     # 采样字段（独立字段、向量字段内部联合）。
     sampled = sample_base_fields(
@@ -448,13 +540,15 @@ def _run_sample_impl(bundle, *, dataset_dir: Path, cfg, settings: SampleSettings
         labels=class_id, centers=centers, unobserved=unobserved,
         query_class=query_class, confidence=confidence, opacity=opacity_p,
         rgb=rgb, log_scale=log_scale, rotation=rotation, xyz=xyz,
-        observed_face=observed_face, unobs_sel=unobs_sel)
+        observed_face=observed_face, unobs_sel=unobs_sel,
+        semantic=semantic)
     (stage_dir / "analysis.json").write_text(
         json.dumps(analysis, indent=2, ensure_ascii=False), encoding="utf-8")
     np.savez(stage_dir / "sample.npz", head=head, observed=observed,
              eligible=eligible, class_id=class_id, unobserved=unobserved,
              uv_confidence=confidence, query_class=query_class,
-             observed_face=observed_face)
+             observed_face=observed_face, region_group=region_group,
+             region_fallback=fallback_full)
 
     profile = bundle.profile
     profile.payload["models"] = [
@@ -487,6 +581,8 @@ def _run_sample_impl(bundle, *, dataset_dir: Path, cfg, settings: SampleSettings
     print(f"[sample] {len(sel)} 个未观测头部高斯完成采样 → {target}")
     print(f"        观测头部 {int((observed & head).sum())}，"
           f"参与统计 {int(eligible.sum())}（opacity≥{settings.min_opacity:g}）")
+    print(f"        语义组先验 + 组内 UV；全局回退 "
+          f"{int(region_fallback.sum())} 行（同组无观测样本）")
     return target
 
 
@@ -512,7 +608,8 @@ def _analysis(*, settings: SampleSettings, head: np.ndarray, observed: np.ndarra
               opacity: np.ndarray, rgb: np.ndarray, log_scale: np.ndarray,
               rotation: np.ndarray, xyz: np.ndarray,
               observed_face: np.ndarray,
-              unobs_sel: np.ndarray) -> dict[str, Any]:
+              unobs_sel: np.ndarray,
+              semantic: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for c, name in ((0, "hair"), (1, "skin")):
         m = eligible & (labels == c)
@@ -559,4 +656,42 @@ def _analysis(*, settings: SampleSettings, head: np.ndarray, observed: np.ndarra
             "method": "per-field empirical bootstrap; basis untouched",
             "joint_fields": False,
         },
+        "semantic_regions": semantic,
+    }
+
+
+def _semantic_region_summary(
+    *, regions, region_group: np.ndarray, eligible: np.ndarray,
+    unobserved: np.ndarray, observed_class: np.ndarray,
+    query_class: np.ndarray,
+    fallback: np.ndarray, asset: str,
+) -> dict[str, Any]:
+    """把按语义组的先验/采样结果整理进 analysis.json。"""
+    by_group: dict[str, Any] = {}
+    for gid, name in enumerate(regions.group_names):
+        mask = region_group == gid
+        unobs = mask & unobserved
+        observed = mask & eligible
+        if not bool((mask & (eligible | unobserved)).any()):
+            continue
+        by_group[str(name)] = {
+            "eligible_observed": int(observed.sum()),
+            "observed_hair": int((observed & (observed_class == 0)).sum()),
+            "observed_skin": int((observed & (observed_class == 1)).sum()),
+            "unobserved": int(unobs.sum()),
+            "chosen_hair": int((unobs & (query_class == 0)).sum()),
+            "chosen_skin": int((unobs & (query_class == 1)).sum()),
+            "global_fallback": int((unobs & fallback).sum()),
+        }
+    return {
+        "asset": asset,
+        "fingerprint": regions.fingerprint,
+        "source_sha256": regions.source_sha256,
+        "group_names": list(regions.group_names),
+        "method": (
+            "每组已观测 hair/skin 计数作类别先验，组内 UV 最近邻作局部证据；"
+            "组内无观测时回退全局 kNN"
+        ),
+        "by_group": by_group,
+        "global_fallback_queries": int(fallback.sum()),
     }

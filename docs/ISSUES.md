@@ -200,7 +200,7 @@
   （`surface_masks.npz` + dilate）∩ 前景，且**不再回退全图**；
   实测 7.13 → 31.09 dB，与 eval 一致。
 
-## I-2026-12-17-sample-uv-prior  **待确认**
+## I-2026-12-17-sample-uv-prior  **已解决**
 
 - **现象**：`sample` 阶段按 UV 最近邻选择 hair/skin 分布；`avatars/074/front` 上
   38,605 个已观测头部中 32,852 个（`opacity≥0.5`）参与统计，14,429 个未观测高斯里
@@ -208,5 +208,9 @@
 - **判断**：不是实现错误。FLAME UV 上后脑/后颈的 UV 大圈离正面 face 更近，
   观测到的 dark/hair-like 主要在正面头皮、胡须、眉毛；只靠 UV 近邻没有“后脑是
   头发”的知识。yaw 180° 因此被补成皮肤。
-- **结论**：先保留用户指定的“UV 最高置信度”行为并记录；若后脑应为头发，需要加
-  几何/法向/语义 scalp 先验，明确选择后再改 `sample` 阶段。
+- **结论**：用户选择基于 FLAME 官方 `FLAME_masks.pkl` 做通用语义分区资产
+  （`data/flame_regions.py` + `data/FLAME2023/flame_regions.npz`）。`sample`
+  改为“语义组先验（组内已观测 hair/skin 计数）+ 组内 UV 局部证据”，组内无观测
+  才回退全局 kNN。074/front 重跑后未观测 scalp 11,730 个全部选 hair（总
+  `chosen_hair` 435→11,730），yaw 180° 背面不再是肤色。后脑仍无 GT，语义正确性
+  只做视觉核对。详见 [`docs/DATA.md`](DATA.md)、[`docs/CONFIG.md`](CONFIG.md)。
