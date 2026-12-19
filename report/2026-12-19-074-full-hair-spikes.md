@@ -1,71 +1,85 @@
 # 074 full-mask fit 头发边缘白色尖刺诊断
 
-## 现象
+## 现象与最新 A/B
 
-用户把两个模板改成：
+用户已把 `mask.kind` 改为 `full`，并把：
 
-- `mask.kind: full`（fit/repair）
-- 增大 position/scale/color 平滑，`scale.soft=0.01`
+- `color.smooth` 设为 0；
+- `color.post_step.diffuse` 设为 0（关闭 post-step UV 颜色扩散）；
+- 限制 scale（当前模型最大线性尺度约 5 mm）。
 
-并从零训练 `front/fit`（4000 步）。camera 8 的正常视角看起来正常，但
-novel view 的头发边缘出现大量白色/浅灰尖刺伸入背景。
+重训后 `front/fit` 仍有头发边缘白色尖刺。因此问题不在微分颜色平滑、
+不在 post-step 颜色扩散，也不在 scale 上限。
 
-当前自动评测（`full` mask）：
+当前模型（2026-12-19 17:14，frame 108）统计：
 
-- camera 8：`PSNR(mask) 34.49`、`PSNR(full) 20.87`、LPIPS 0.101。
-- 16 相机：PSNR 中位/均值 22.29 / 22.89，SSIM 0.7253 / 0.7354，
-  LPIPS 0.1823 / 0.2105（比之前的 head-mask 多视角 fit 的 23.29/24.09、
-  LPIPS 0.0819/0.0963 差）。
+- scale 最大值 5 mm；
+- 仍有 **36 个高 opacity、浅色高斯**绑定在 `scalp_top` / `scalp_back` /
+  `scalp_side`（base 颜色本身 30 个），base RGB 最高约 2.7；
+- 它们投影到 camera 8 时目标像素是暗色头发，训练视角下被前景遮挡，
+  novel yaw 才露出来。
 
-## 直接证据
+对比 `biden`（干净模型）也会检测到 47 个浅色 scalp 高斯；`bala` 只有 1 个。
+所以“浅色 scalp 高斯数量”本身不是充分条件；关键是这些高斯在 074 是否
+被头发盖住、以及在 novel view 是否露出来。
 
-在 color.smooth 关闭后的当前模型 `model_fit.ply`（frame 108）里，统计到：
+## 074 与其他数据集的客观差异
 
-- 有 **38 个高 opacity、浅色高斯**绑定在 `scalp_top` / `scalp_back` /
-  `scalp_side` 上（base 颜色本身有 32 个）；经 SH DC 转 RGB 后 base 颜色约
-  为 **0.6–2.5**（部分超过 1），opacity 0.55–1.0。
-- 这些高斯投影回 camera 8 时，目标像素的 RGB 只有约 **0.09–0.17**（头发），
-  但它们被前景头发遮挡；在 novel yaw（±15°/30°/45°）时露出来，就是白色
-  尖刺。
-- 图像 alpha 里 **不存在** alpha>0.5 且 RGB>220 的白色前景像素；背景在
-  训练里是黑底。所以白色不是“GT 白色背景”直接学出来的，而是模型自己产生
-  的浅色头发高斯。
+| | 074 | bala | biden |
+|---|---:|---:|---:|
+| 图像尺寸 | 550×802 | 512×512 | 512×512 |
+| fg alpha | **soft matte**（前景约 254，边缘有抗锯齿） | hard 0/255 | hard 0/255 |
+| 每帧软边像素（0.02<a<0.98） | **22,527** | 2,865 | 2,435 |
+| 软边目标 RGB 均值（合成到黑底） | **0.17** | 0.063 | 0.11 |
+| 训练 yaw 范围 | **−16.8°…14.7°** | −50.4°…39.9° | −3.3°…12.6° |
+| 前景占比 | 0.559（含蓝衬衫/肩） | 0.321（头/颈） | 0.255（头/颈） |
+
+另外：
+
+- 074 源图是**白底**，source `fg_masks` 是软 matte；正常 RGBA 的
+  `alpha=0` 像素 RGB 已被清成黑色，但**半透明边缘**仍携带白底合成后的
+  灰色。
+- 074 的 16 台相机全在正面弧，camera 8 是最正脸；训练只用 camera 8，
+  **没有后脑视角**，头发顶部/后侧在训练中基本未观测。
+- 074 的 `full` 前景包含**蓝衬衫/肩**，而 `bala`/`biden` 是头/颈 crop。
+  当前模型仍是 FLAME 头/颈壳，没有躯干/头发几何。
 
 ## 原因判断
 
-最直接的是**两件事叠加**：
+074 确实不是“同分布的另一组数据”；白刺是下面三件事叠加，而不是 scale 或颜色正则：
 
-1. **`full` mask 把头发/背景纳入监督**。当前模型仍是 FLAME 头/颈壳，
-   没有头发几何；头发只能由绑定在 scalp 上的高斯向外偏移/拉长来解释。
-   这些头发高斯在训练相机下很多处于遮挡/未观测状态，颜色和 opacity
-   没有足够约束；切换到 novel view 就表现为尖刺。`full` 之前用 `head`
-   时，大量头发边缘不在损失域里，问题不明显。
-2. **颜色扩散仍然存在**。用户把 `color.smooth` 恢复为 0 重训后，尖刺
-   没有消失；当前模型里仍有 38 个浅色 scalp 高斯。color.smooth 是
-   可微的颜色邻域平滑；真正持续把颜色灌进 **unobserved** 行的是
-   `color.post_step.diffuse=1.0`（每 500 步 32 次，只更新未观测行，
-   且不受 `color_sigma` 门控）。未观测的 scalp/hair 高斯会被 UV 邻居
-   （skin/eye/hairline）的浅色污染。position/scale smooth 只约束几何，
-   不能阻止颜色扩散。
+1. **长头发 + 窄视角覆盖**。074 是深色长发，训练 camera 8 的 yaw 只有
+   ±17°，且没有后脑相机；头发顶部/后侧没有观测。FLAME 头壳没有头发几何，
+   `full` 迫使 scalp 高斯承担头发；未观测区域的浅色/头皮色高斯在 novel
+   view 从头发边缘露出，形成尖刺。bala 的 yaw 到 ±50°，头发侧面被观测；
+   biden 是短发，scalp 本来就该可见——所以它们干净。
+2. **软 alpha + 白底与二值 alpha target 不一致**。`full` 的
+   `target_alpha = batch.mask = alpha > 0.5`，但颜色 target 是按**连续
+   alpha** 合成到黑底的白底图像。于是软边像素有非零灰色 target（均值
+   0.17），而 alpha target 是 0（背景）或 1（前景）；`full` 又把背景
+   L1 权重设成 1。模型只能在“高 opacity/浅色”之间折中，训练出浅色
+   边缘高斯。其他数据集的 hard alpha 没有这种非零背景 target。
+3. **头/颈壳 + full 的衬衫/肩**。074 的 `full` 前景 56% 含衬衫/肩，
+   bala/biden 只有头/颈。模型没有躯干表示，额外的背景/衣物监督会进一步
+   拉长/污染头部高斯。画面里最明显的是头发边缘，但这条也属于 074 的
+   dataset/protocol 差异。
 
-3. **alpha 前景外监督确实在生效，但看不到这些高斯**。训练时
-   `alpha_target = batch.mask`（GT 前景），`alpha_global=True`，所以
-   camera 8 上可见的背景像素 target alpha=0；但白刺高斯在 camera 8
-   被头发遮挡（目标投影像素在前景内、alpha 目标为 1）。到了 novel
-   view 才进入背景，而 novel view 没有 GT alpha；现有 `nv_spill=0.05`
-   只惩罚表面外 **半透明带 0.05–0.6**，对这些高 opacity（0.55–1.0）
-   白色尖刺基本不生效，`nv_hole=0`。
+alpha 前景外监督本身是生效的：`alpha_global=True`，给定
+`alpha_target=batch.mask`；训练相机 8 上**可见**背景的 target 是 0。
+白刺高斯在 camera 8 被头发挡住（投影像素落在前景，target alpha=1）；
+到了 novel view 才进入背景，而 novel view 没有 GT alpha；`nv_spill`
+只惩罚表面外 0.05–0.6 半透明带，高 opacity 白刺不被罚。所以不是 alpha
+监督关闭，而是它管不到“遮挡 + novel view”的组合。
 
-## 建议验证顺序
+## 建议的验证顺序
 
-不是先加更多正则，而是先定位颜色扩散/未观测高斯：
+1. **先做 074 硬 alpha 对照**：把 source fg matte 阈值化为 0/255（并确保
+   软边前景 RGB 是去白底后的前景色），重建一份临时数据集，同样 full
+   重训。若白色消失/减少，则确认软 alpha + 白底是颜色来源。
+2. **再按头/颈 crop 对照**：把 074 的衬衫/肩从训练前景去掉（或仅裁头/颈），
+   重训。若明显改善，说明 head-only FLAME + full 的躯干是放大器。
+3. **若仍留尖刺**，就是长头发/窄视角覆盖的几何问题：要么回到 `head`
+   mask（只训头壳），要么给头发/躯干增加表示，或增加训练视角/后脑覆盖。
+4. 不建议继续加颜色平滑或只压 scale；这两项已经做过 A/B，白刺仍在。
 
-1. `color.smooth` 已经做过 A/B（设为 0，尖刺仍在），所以下一步先做
-   `color.post_step.diffuse` 从 1.0 临时设 0；可同时把 `shared.color_sigma`
-   设成正数，但它只影响 loss 的 color_smooth，不影响 post-step 扩散。
-2. 如果颜色尖刺消失但几何尖刺仍在，说明剩下的是 `full` 下无头发几何的
-   问题；这时要么回到 `head`，要么为头发/躯干增加表示。
-3. 若目标仍是头发/全前景，需要在 `full` 下补头发/躯干的表示；否则
-   head-only FLAME 只能把头发当成 scalp 高斯的延伸，novel view 尖刺难避免。
-
-当前没有继续改动用户更新的两个模板；本次只记录诊断与清理 fg 相关旧资产。
+本次没有改动用户的模板、数据集或模型；只记录诊断和跨数据集证据。

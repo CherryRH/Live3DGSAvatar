@@ -295,22 +295,22 @@
 - **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，
   novel view 的头发边缘出现白色尖刺；camera 8 `PSNR(mask)=34.49`，
   16 相机 PSNR 中位/均值 22.29/22.89，LPIPS 0.1823/0.2105。
-- **判断**：初始 full fit 模型统计到 14 个高 opacity、浅色（SH→RGB 最高约 2.5）
-  的 scalp_top/back/side 高斯；它们投到 camera 8 的目标头发像素是暗色
-  (RGB 约 0.09–0.17)，但在训练视角被遮挡，novel view 才露出来。原因不是
-  图像白背景（GT alpha 无白色前景），而是：(1) `full` 把头发/背景纳入
-  监督，而头/颈壳没有头发几何，只能用 scalp 高斯外延；(2) 新增的
-  `color.smooth=0.01` 在 `shared.color_sigma=0.0` 下对所有 UV 邻接对
-  等权平滑，加上既有 `color.post_step.diffuse=1.0`，把 skin/eye/hairline
-  浅色扩散到未观测/被遮挡的 scalp 高斯。几何平滑不约束颜色。
-- **后续 A/B**：用户把 `color.smooth` 设为 0 重训后尖刺仍在；当前模型仍有
-  38 个浅色 scalp 高斯（base 32 个），说明微分颜色平滑不是唯一来源。
-  仍开启的 `color.post_step.diffuse=1.0` 只更新未观测行，且不受
-  `color_sigma` 门控。alpha 前景外监督本身有效，但被遮挡高斯的像素在
-  training camera 的目标 alpha 是前景 1；novel view 没有 GT alpha，
-  `nv_spill=0.05` 只罚 0.05–0.6 半透明带，高 opacity 白刺不被罚。
-- **选项**：A. 先做短 A/B：`color.smooth=0` 或 `color_sigma>0`，再看
-  `post_step.color.diffuse=0`；B. 回到 `head` 只训头壳；C. 保留 `full`
-  并为头发/躯干增加表示。未改用户的模板。
-- **结论**：待定；最优先验证 A。详见
+- **后续 A/B**：用户关闭 `color.smooth`、关闭 `color.post_step.diffuse`、
+  限制 scale 后重训，白刺仍在；当前模型最大尺度约 5 mm，仍有 36 个
+  浅色 scalp 高斯（base 30 个）。所以不是颜色平滑/扩散或 scale 上限。
+  alpha 前景外监督本身有效，但被遮挡高斯的像素在 training camera 的
+  目标 alpha 是前景 1；novel view 没有 GT alpha，`nv_spill=0.05` 只罚
+  0.05–0.6 半透明带，高 opacity 白刺不被罚。
+- **074 数据差异**：与其他干净数据集相比，074 是长发 + 训练 yaw 只有
+  ±17°（无后脑视角）+ `full` 含衬衫/肩；`source fg_masks` 是**软 matte**
+  + 白底（软边像素/帧 22,527，软边目标均值 0.17；bala/biden 约
+  2.4–2.9k / 0.06–0.11，hard alpha、头/颈 crop）。`full` 用二值
+  `alpha>0.5` 作 alpha target，但颜色 target 按连续 alpha 合成白底，
+  软边背景产生非零灰色 target；这与其他数据集的 hard alpha 不一致。
+  biden 也会检测到 47 个浅色 scalp 高斯但干净，说明浅色 scalp 本身不是
+  充分条件；074 的长发/窄覆盖让它们从 hair edge 露出。
+- **选项**：A. 做 074 hard-alpha 对照（阈值化 source fg matte、去白底）；
+  B. 做 074 头/颈 crop 对照（去掉衬衫/肩）；C. 回到 `head` 只训头壳；
+  D. 保留 `full` 并补头发/躯干表示或增加训练视角。未改用户的模板。
+- **结论**：待定；先做 A/B 数据对照；详见
   [`report/2026-12-19-074-full-hair-spikes.md`](../report/2026-12-19-074-full-hair-spikes.md)。

@@ -183,7 +183,7 @@ regularization:
       unseen: 0.0
     post_step:
       # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。
-      diffuse: 1.0
+      diffuse: 0.0
       residual: false
 
   basis:
