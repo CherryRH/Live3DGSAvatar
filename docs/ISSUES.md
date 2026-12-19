@@ -295,22 +295,26 @@
 - **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，
   novel view 的头发边缘出现白色尖刺；camera 8 `PSNR(mask)=34.49`，
   16 相机 PSNR 中位/均值 22.29/22.89，LPIPS 0.1823/0.2105。
-- **后续 A/B**：用户关闭 `color.smooth`、关闭 `color.post_step.diffuse`、
-  限制 scale 后重训，白刺仍在；当前模型最大尺度约 5 mm，仍有 36 个
-  浅色 scalp 高斯（base 30 个）。所以不是颜色平滑/扩散或 scale 上限。
-  alpha 前景外监督本身有效，但被遮挡高斯的像素在 training camera 的
-  目标 alpha 是前景 1；novel view 没有 GT alpha，`nv_spill=0.05` 只罚
-  0.05–0.6 半透明带，高 opacity 白刺不被罚。
-- **074 数据差异**：与其他干净数据集相比，074 是长发 + 训练 yaw 只有
-  ±17°（无后脑视角）+ `full` 含衬衫/肩；`source fg_masks` 是**软 matte**
-  + 白底（软边像素/帧 22,527，软边目标均值 0.17；bala/biden 约
-  2.4–2.9k / 0.06–0.11，hard alpha、头/颈 crop）。`full` 用二值
-  `alpha>0.5` 作 alpha target，但颜色 target 按连续 alpha 合成白底，
-  软边背景产生非零灰色 target；这与其他数据集的 hard alpha 不一致。
-  biden 也会检测到 47 个浅色 scalp 高斯但干净，说明浅色 scalp 本身不是
-  充分条件；074 的长发/窄覆盖让它们从 hair edge 露出。
-- **选项**：A. 做 074 hard-alpha 对照（阈值化 source fg matte、去白底）；
-  B. 做 074 头/颈 crop 对照（去掉衬衫/肩）；C. 回到 `head` 只训头壳；
-  D. 保留 `full` 并补头发/躯干表示或增加训练视角。未改用户的模板。
-- **结论**：待定；先做 A/B 数据对照；详见
+- **更正**：白色高斯在正面全高斯渲染中可见，没有被头发遮挡；之前“遮挡/
+  软 alpha/白底”的判断撤回。074 的 images/fg_mask 是干净的。
+- **实际原因**：`fit` 模板 `training.optimization.update_front_only: true`；
+  训练/验证 `ForwardBundle` 启用 `frontface=True`，会剔除背面高斯并
+  detach 背面行。但 evaluation/showcase/GUI 默认没有启用 frontface：
+  `render_core`/`render_showcase` 只有显式 `--frontface` 才做；
+  `app/session.py::_frontface` 初始为 False。当前模型 36 个浅色 scalp
+  高斯中 20 个在 camera 8 是背面；全高斯渲染有白刺，`frontface_gaussians`
+  后白刺基本消失（同帧对比 `tmp/inspect/current_cam8_00108_all.png` 与
+  `current_cam8_00108_front.png`）。训练从未给这些背面行梯度，所以颜色/
+  opacity 一直未被干净图片约束。其他数据集也 `update_front_only=true`，
+  但背面高斯较暗/不显眼；074 长发 + 训练 yaw 窄使其更明显。
+  注意：frontface 只隐藏绑定面背向相机的高斯；在 head yaw ±30° 等
+  novel pose，侧后方高斯会变成正面，仍有残留白刺（见
+  `tmp/inspect/frontface_yaw+30.png`）；这是 074 训练 yaw 只有 ±17°、
+  长发背面未观测的第二层问题。
+- **选项**：A. 先对齐渲染口径：eval 加 `--frontface`，或让
+  eval/showcase/GUI 自动读取训练时的 `update_front_only`；B. 若要求全视角
+  模型本身无白刺，设 `update_front_only=false` 重训，让背面进入前向/损失，
+  并增加训练 yaw 覆盖。
+  不需要对 074 做 hard-alpha/head-crop。
+- **结论**：待定；先对齐 frontface 渲染口径；详见
   [`report/2026-12-19-074-full-hair-spikes.md`](../report/2026-12-19-074-full-hair-spikes.md)。

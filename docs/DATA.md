@@ -335,11 +335,6 @@ datasets/074/test/            测试：16 台相机，各自全 0–350（每台
 - 训练只用 camera 8；测试 16 台相机共享这份多视角 RDF mesh/blend_weight，
   各自 `K/w2v` 取自 `transforms.json`。图像 alpha 取自 source `fg_masks`，
   仅用于渲染/监督，不参与 RDF 跟踪。
-- 074 的 source `fg_masks` 是**软 matte + 白底**；与 `bala`/`biden` 等
-  hard 0/255 alpha、头/颈 crop 的数据不同。`full` 训练用
-  `alpha>0.5` 作 alpha target、颜色却按连续 alpha 合成白底，软边会产生
-  非零灰色背景 target（见 `docs/ISSUES.md` 的 full-hair-spikes）；
-  full 使用 074 前应做 hard-alpha 或头/颈 crop 对照。
 - 旧的 `tmp/convert_nersemble074.py`、`tmp/convert_nersemble074_fulltest.py`
   使用 GaussianAvatars 预处理的 `static_offset`（头发包络壳），已不再用于当前
   074；它们只保留为历史参考。
