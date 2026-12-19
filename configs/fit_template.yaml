@@ -179,7 +179,7 @@ regularization:
   color:
     loss:
       # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
-      smooth: 0.01
+      smooth: 0.0
       unseen: 0.0
     post_step:
       # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。

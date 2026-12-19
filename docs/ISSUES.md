@@ -295,7 +295,7 @@
 - **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，
   novel view 的头发边缘出现白色尖刺；camera 8 `PSNR(mask)=34.49`，
   16 相机 PSNR 中位/均值 22.29/22.89，LPIPS 0.1823/0.2105。
-- **判断**：当前模型统计到 14 个高 opacity、浅色（SH→RGB 最高约 2.5）
+- **判断**：初始 full fit 模型统计到 14 个高 opacity、浅色（SH→RGB 最高约 2.5）
   的 scalp_top/back/side 高斯；它们投到 camera 8 的目标头发像素是暗色
   (RGB 约 0.09–0.17)，但在训练视角被遮挡，novel view 才露出来。原因不是
   图像白背景（GT alpha 无白色前景），而是：(1) `full` 把头发/背景纳入
@@ -303,6 +303,12 @@
   `color.smooth=0.01` 在 `shared.color_sigma=0.0` 下对所有 UV 邻接对
   等权平滑，加上既有 `color.post_step.diffuse=1.0`，把 skin/eye/hairline
   浅色扩散到未观测/被遮挡的 scalp 高斯。几何平滑不约束颜色。
+- **后续 A/B**：用户把 `color.smooth` 设为 0 重训后尖刺仍在；当前模型仍有
+  38 个浅色 scalp 高斯（base 32 个），说明微分颜色平滑不是唯一来源。
+  仍开启的 `color.post_step.diffuse=1.0` 只更新未观测行，且不受
+  `color_sigma` 门控。alpha 前景外监督本身有效，但被遮挡高斯的像素在
+  training camera 的目标 alpha 是前景 1；novel view 没有 GT alpha，
+  `nv_spill=0.05` 只罚 0.05–0.6 半透明带，高 opacity 白刺不被罚。
 - **选项**：A. 先做短 A/B：`color.smooth=0` 或 `color_sigma>0`，再看
   `post_step.color.diffuse=0`；B. 回到 `head` 只训头壳；C. 保留 `full`
   并为头发/躯干增加表示。未改用户的模板。

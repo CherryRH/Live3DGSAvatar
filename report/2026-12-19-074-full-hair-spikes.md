@@ -19,11 +19,11 @@ novel view 的头发边缘出现大量白色/浅灰尖刺伸入背景。
 
 ## 直接证据
 
-在当前模型 `model_fit.ply`（frame 108）里，统计到：
+在 color.smooth 关闭后的当前模型 `model_fit.ply`（frame 108）里，统计到：
 
-- 有 **14 个高 opacity、浅色高斯**绑定在 `scalp_top` / `scalp_back` /
-  `scalp_side` 上，经 SH DC 转 RGB 后 base 颜色约为 **0.6–2.5**（部分已经
-  超过 1），opacity 0.55–1.0。
+- 有 **38 个高 opacity、浅色高斯**绑定在 `scalp_top` / `scalp_back` /
+  `scalp_side` 上（base 颜色本身有 32 个）；经 SH DC 转 RGB 后 base 颜色约
+  为 **0.6–2.5**（部分超过 1），opacity 0.55–1.0。
 - 这些高斯投影回 camera 8 时，目标像素的 RGB 只有约 **0.09–0.17**（头发），
   但它们被前景头发遮挡；在 novel yaw（±15°/30°/45°）时露出来，就是白色
   尖刺。
@@ -40,24 +40,31 @@ novel view 的头发边缘出现大量白色/浅灰尖刺伸入背景。
    这些头发高斯在训练相机下很多处于遮挡/未观测状态，颜色和 opacity
    没有足够约束；切换到 novel view 就表现为尖刺。`full` 之前用 `head`
    时，大量头发边缘不在损失域里，问题不明显。
-2. **颜色平滑现在没有颜色相似度门控**。新参数把 `color.smooth` 从 0 调到
-   0.01，但 `shared.color_sigma=0.0`：代码在 `color_sigma<=0` 时把邻域权重
-   全部设成 1，于是 UV 邻接的 hair/scalp 会和 skin/eye/hairline 一起做
-   全局颜色平滑。已有 `color.post_step.diffuse=1.0` 也会做无门控扩散。
-   这会把浅色皮肤/眼球颜色扩散到头发边缘，产生浅色/白色头发高斯。
-   同一 commit 里新增的 position/scale smooth 只约束几何；它不能约束
-   颜色扩散，所以尖刺不会因此消失。
+2. **颜色扩散仍然存在**。用户把 `color.smooth` 恢复为 0 重训后，尖刺
+   没有消失；当前模型里仍有 38 个浅色 scalp 高斯。color.smooth 是
+   可微的颜色邻域平滑；真正持续把颜色灌进 **unobserved** 行的是
+   `color.post_step.diffuse=1.0`（每 500 步 32 次，只更新未观测行，
+   且不受 `color_sigma` 门控）。未观测的 scalp/hair 高斯会被 UV 邻居
+   （skin/eye/hairline）的浅色污染。position/scale smooth 只约束几何，
+   不能阻止颜色扩散。
 
-另外，`full` 的 alpha 目标仍是 `alpha > 0.5` 的二值 GT 前景；hairline
-的半透明边缘会被要求接近不透明，模型更容易在边缘生成"实心"浅色高斯。
+3. **alpha 前景外监督确实在生效，但看不到这些高斯**。训练时
+   `alpha_target = batch.mask`（GT 前景），`alpha_global=True`，所以
+   camera 8 上可见的背景像素 target alpha=0；但白刺高斯在 camera 8
+   被头发遮挡（目标投影像素在前景内、alpha 目标为 1）。到了 novel
+   view 才进入背景，而 novel view 没有 GT alpha；现有 `nv_spill=0.05`
+   只惩罚表面外 **半透明带 0.05–0.6**，对这些高 opacity（0.55–1.0）
+   白色尖刺基本不生效，`nv_hole=0`。
 
 ## 建议验证顺序
 
-不是先加更多正则，而是先定位颜色扩散：
+不是先加更多正则，而是先定位颜色扩散/未观测高斯：
 
-1. 用短训练做 A/B：只把 `color.smooth` 恢复为 0，或把 `shared.color_sigma`
-   设成正值（如 0.05–0.2），保持 `full` 和其余参数；观察尖刺是否消失。
-2. 如果仍存在，再把 `color.post_step.diffuse` 从 1.0 临时设 0 做对照。
+1. `color.smooth` 已经做过 A/B（设为 0，尖刺仍在），所以下一步先做
+   `color.post_step.diffuse` 从 1.0 临时设 0；可同时把 `shared.color_sigma`
+   设成正数，但它只影响 loss 的 color_smooth，不影响 post-step 扩散。
+2. 如果颜色尖刺消失但几何尖刺仍在，说明剩下的是 `full` 下无头发几何的
+   问题；这时要么回到 `head`，要么为头发/躯干增加表示。
 3. 若目标仍是头发/全前景，需要在 `full` 下补头发/躯干的表示；否则
    head-only FLAME 只能把头发当成 scalp 高斯的延伸，novel view 尖刺难避免。
 

@@ -191,7 +191,7 @@ regularization:
 
   color:
     loss:
-      smooth: 0.01
+      smooth: 0.0
       unseen: 0.0
     post_step:
       diffuse: 0.0
