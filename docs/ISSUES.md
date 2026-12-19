@@ -252,6 +252,16 @@
   [`report/2026-12-18-rdf-video-tracking-validation.md`](../report/2026-12-18-rdf-video-tracking-validation.md)。
 - **当前状态**：用户随后清掉旧 `datasets/074`、`avatars/074` 和 `models`，
   先按下一节从 images 重建 RDF 头壳；视频伪GT暂不进入当前训练。
+- **2026-12-19 ±90° 复验**：在当前 clean fit 上只取 `abs(yaw)<=90°` 的
+  29 张生成帧（head 语义、外部修复目录、不调用 SyncFix）训练 repair。
+  结果仍未显示清晰的 16 相机泛化提升：full mask 下 fit→repair 的 16 相机
+  PSNR 中位 21.83→21.81、均值 22.33→22.59，SSIM 提升但 LPIPS
+  0.1885→0.1949 变差；camera 8/full 图明显改善、白色背面尖刺消失。
+  repair 同时把 `update_front_only` 改为 false，生成帧贡献尚未隔离；下一步
+  需要同一设置下不加生成帧的对照。详见
+  [`report/2026-12-19-074-video-repair-pm90.md`](../report/2026-12-19-074-video-repair-pm90.md)。
+  同时修复了 repair 分支在 `mask.kind=full` 时误读 mask 文件的问题
+  （loss 仍按 full；`MixedHardSource` 的内部 surface 字段回退到 surface mask）。
 
 ## I-2026-12-19-074-rdf-head-shell  **进行中**
 

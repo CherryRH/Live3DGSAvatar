@@ -321,11 +321,16 @@ def run_settings(settings, ctx, cfg) -> int:
                 K=K_data.unsqueeze(0), w2c=view.unsqueeze(0),
                 surface=surf))
         from live3dgsavatar.data.masks import FrameMasks as _FrameMasks
-        from live3dgsavatar.data.masks import mask_filename
+        from live3dgsavatar.data.masks import MaskSpec, mask_filename
         _repair_mask_spec = settings.mask
-        _FrameMasks.ensure(Path(data_dir), _repair_mask_spec)
+        # MixedHardSource needs a surface mask for the real frames even when
+        # the repair loss itself uses full-frame supervision. `full` has no
+        # mask file; use the FLAME surface for this internal field.
+        _surface_spec = (_repair_mask_spec if _repair_mask_spec.enabled
+                         else MaskSpec(kind="surface", dilate=0))
+        _FrameMasks.ensure(Path(data_dir), _surface_spec)
         from live3dgsavatar.data.artifact import ARTIFACT_FINGERPRINT_KEY
-        with _np.load(Path(data_dir) / mask_filename(_repair_mask_spec.kind)) as d:
+        with _np.load(Path(data_dir) / mask_filename(_surface_spec.kind)) as d:
             surface_masks = {
                 int(k): torch.from_numpy(d[k].copy()).bool()
                 for k in d.files if k != ARTIFACT_FINGERPRINT_KEY}
