@@ -37,7 +37,9 @@
 
 ## 2. mask
 
-- 纯头模型：默认 `head`（FLAME 颈部顶点环 ring=5 以上，不膨胀）；只对头负责。
+- 纯头模型：可选 `head`（FLAME 颈部顶点环 ring=5 以上，不膨胀）或 `full`（整张图，
+  背景权重由 `mask_weight` 决定）；当前模板默认 `full`，只对头负责的模型也可显式
+  选回 `head`。
   `head_masks.npz` 是 **FLAME 头部的二维投影轮廓**，不是皮肤/头发分割：
   落在头轮廓内的头发、耳朵会包含在 mask 里，轮廓外的侧后头发、颈以下和
   衣服不包含。模型本身也不是硬裁剪的高斯层，`showcase` 仍是完整渲染。
@@ -168,5 +170,4 @@ GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`-
 ## 7. 区域指标
 
 区域掩码/区域损失已整体移除（不再生成 `region_masks.npz`，也没有 `--regions`）。
-头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源；
-`mask.kind=fg` 则使用数据集自己的 GT 前景 alpha（`fg_masks.npz`）。
+头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源。

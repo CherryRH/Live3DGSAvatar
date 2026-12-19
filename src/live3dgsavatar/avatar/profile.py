@@ -92,7 +92,7 @@ class Profile:
 
     @property
     def masks(self) -> dict:
-        """阶段 mask 表：fit/repair（kind=surface/head/fg/full）。"""
+        """阶段 mask 表：fit/repair（kind=surface/head/full）。"""
         return {str(k): dict(v or {})
                 for k, v in (self.payload.get("masks") or {}).items()}
 
@@ -183,14 +183,14 @@ class Profile:
             for stage, spec in masks.items():
                 _require(isinstance(spec, dict) and bool(spec),
                          f"masks.{stage} 不能为空")
-                _require(str(spec.get("kind")) in ("surface", "head", "fg", "full"),
-                         f"masks.{stage}.kind 只能是 surface/head/fg/full，"
+                _require(str(spec.get("kind")) in ("surface", "head", "full"),
+                         f"masks.{stage}.kind 只能是 surface/head/full，"
                          f"实际 {spec.get('kind')!r}")
                 _require(int(spec.get("dilate", -1)) >= 0,
                          f"masks.{stage}.dilate 不能为负")
         if isinstance(legacy_mask, dict) and legacy_mask:
-            _require(str(legacy_mask.get("kind")) in ("surface", "head", "fg", "full"),
-                     "mask.kind 只能是 surface/head/fg/full，实际 %r"
+            _require(str(legacy_mask.get("kind")) in ("surface", "head", "full"),
+                     "mask.kind 只能是 surface/head/full，实际 %r"
                      % (legacy_mask.get("kind"),))
             _require(int(legacy_mask.get("dilate", -1)) >= 0,
                      "mask.dilate 不能为负")

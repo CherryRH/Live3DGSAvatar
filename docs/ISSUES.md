@@ -284,7 +284,27 @@
     0.0819 / 0.0963；camera 8 `PSNR(mask) 34.38`。单目 RDF 的 14.75/16.38
     已保留为对照。详见
     [`report/2026-12-19-074-rdf-multiview.md`](../report/2026-12-19-074-rdf-multiview.md)。
-  - mask 路线：用户指出 FLAME head mask 会把 RDF 误差带进模型，要求 mask
-    从 GT 来；已新增 `mask.kind=fg`（`fg_masks.npz` 从图像 alpha 生成，不经过
-    FLAME/RDF），当前多视角复评仍用 `head`、未用 fg 重训；下一步讨论是否
-    切到 fg（以及 fg 是否包含衣服/躯干）。
+  - mask 路线：`fg` 最后没有采用（RGBA images 的 alpha 已经给出 GT 前景；
+    `full` 的 alpha 目标与其等价，若要排除背景光度项可设 `mask_weight=0`）。
+    fg 的代码/资产已撤回，保持旧 `full` / `head`。用户随后把两个模板改成
+    `mask.kind=full` 并把几何/颜色平滑、scale soft 调大，重训了 `front/fit`；
+    当前 fit 的头发边缘出现白色尖刺，原因见后续诊断。
+
+## I-2026-12-19-074-full-hair-spikes  **进行中**
+
+- **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，
+  novel view 的头发边缘出现白色尖刺；camera 8 `PSNR(mask)=34.49`，
+  16 相机 PSNR 中位/均值 22.29/22.89，LPIPS 0.1823/0.2105。
+- **判断**：当前模型统计到 14 个高 opacity、浅色（SH→RGB 最高约 2.5）
+  的 scalp_top/back/side 高斯；它们投到 camera 8 的目标头发像素是暗色
+  (RGB 约 0.09–0.17)，但在训练视角被遮挡，novel view 才露出来。原因不是
+  图像白背景（GT alpha 无白色前景），而是：(1) `full` 把头发/背景纳入
+  监督，而头/颈壳没有头发几何，只能用 scalp 高斯外延；(2) 新增的
+  `color.smooth=0.01` 在 `shared.color_sigma=0.0` 下对所有 UV 邻接对
+  等权平滑，加上既有 `color.post_step.diffuse=1.0`，把 skin/eye/hairline
+  浅色扩散到未观测/被遮挡的 scalp 高斯。几何平滑不约束颜色。
+- **选项**：A. 先做短 A/B：`color.smooth=0` 或 `color_sigma>0`，再看
+  `post_step.color.diffuse=0`；B. 回到 `head` 只训头壳；C. 保留 `full`
+  并为头发/躯干增加表示。未改用户的模板。
+- **结论**：待定；最优先验证 A。详见
+  [`report/2026-12-19-074-full-hair-spikes.md`](../report/2026-12-19-074-full-hair-spikes.md)。

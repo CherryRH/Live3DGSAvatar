@@ -71,7 +71,7 @@ supervision:
     lpips_from: 5000
     mask_weight: 1.0
   mask:
-    kind: head
+    kind: full
     dilate: 0
   alpha:
     weight: 0.2
@@ -154,7 +154,7 @@ regularization:
 
   position:
     loss:
-      smooth: 0.0
+      smooth: 0.001
       smooth_normal: 0.0
       smooth_tangent: 0.0
       basis_smooth: 0.0
@@ -172,7 +172,7 @@ regularization:
 
   scale:
     loss:
-      smooth: 0.0
+      smooth: 0.001
       soft: 0.0
       soft_mm: 4.0
     constraint:
@@ -191,7 +191,7 @@ regularization:
 
   color:
     loss:
-      smooth: 0.0
+      smooth: 0.01
       unseen: 0.0
     post_step:
       diffuse: 0.0

@@ -91,7 +91,7 @@ supervision:
   # 训练 mask：kind/dilate 只决定“损失算在哪里”；训练成功后写进 profile
   # 作为评测记录，不是训练时再读 profile。
   mask:
-    kind: head
+    kind: full
     dilate: 0
   alpha:
     weight: 0.2
@@ -133,7 +133,7 @@ regularization:
   position:
     loss:
       # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
-      smooth: 0.0001
+      smooth: 0.001
       smooth_normal: 0.0
       smooth_tangent: 0.0
       # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
@@ -154,8 +154,8 @@ regularization:
 
   scale:
     loss:
-      smooth: 0.0
-      soft: 0.0
+      smooth: 0.001
+      soft: 0.01
       soft_mm: 4.0
     constraint:
       # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
@@ -179,7 +179,7 @@ regularization:
   color:
     loss:
       # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
-      smooth: 0.0
+      smooth: 0.01
       unseen: 0.0
     post_step:
       # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。

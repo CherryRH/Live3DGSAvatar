@@ -161,16 +161,6 @@ def test_profile_stage_masks_are_independent() -> None:
     assert profile.mask == {}, "新包不再写全局 mask"
 
 
-def test_profile_accepts_fg_mask_kind() -> None:
-    payload = _payload()
-    payload.pop("mask")
-    payload["masks"] = {
-        "fit": {"kind": "fg", "dilate": 0},
-        "repair": {"kind": "head", "dilate": 0},
-    }
-    assert Profile.from_dict(payload).mask_for("fit") == {"kind": "fg", "dilate": 0}
-
-
 def test_profile_stage_masks_fall_back_to_legacy_global() -> None:
     profile = Profile.from_dict(_payload())
     assert profile.mask_for("fit") == {"kind": "surface", "dilate": 16}

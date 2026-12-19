@@ -22,14 +22,13 @@ def ensure_dataset_assets(
     force: bool = False,
     surface: bool = True,
     head: bool = True,
-    fg: bool = True,
     cache: bool = True,
 ) -> dict:
     """补齐数据集的轻资产，返回已生成的文件名。
 
     失败只降级（打印 warning），不中断数据集构建：mask 可以稍后重跑。
     """
-    from ...data.masks import (build_fg_masks, build_head_masks, build_surface_masks,
+    from ...data.masks import (build_head_masks, build_surface_masks,
                                head_ring as resolve_head_ring)
 
     data_dir = Path(data_dir)
@@ -59,17 +58,6 @@ def ensure_dataset_assets(
             }
         except Exception as exc:                      # noqa: BLE001
             _warn(f"head mask 生成失败：{type(exc).__name__}: {exc}")
-
-    if fg:
-        try:
-            path = build_fg_masks(data_dir, force=force)
-            manifest["masks"]["fg"] = {
-                "file": path.name,
-                "frames": _count_frames(path),
-                "note": "GT 图像 alpha 前景（不依赖 FLAME/RDF 几何）",
-            }
-        except Exception as exc:                      # noqa: BLE001
-            _warn(f"fg mask 生成失败：{type(exc).__name__}: {exc}")
 
     cache_path = data_dir / "images.npy"
     if cache and (force or not cache_path.is_file()):

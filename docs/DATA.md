@@ -183,16 +183,10 @@ ring 5 是跳过肩胸裙边后的干净单闭合颈部环（26 顶点、组内�
 
 - 生成：`build_dataset` 的轻资产补全自动写 `datasets/<对象>/head_masks.npz`
   （`masks.json` 记录 ring）；训练/评测缺文件时 `FrameMasks.ensure` 自动补。
-- 训练口径：`profile.masks.fit/repair` 的 `kind=head`，默认 `dilate=0`
-  （不再用 16px 膨胀）；**不覆盖** `surface_masks.npz`。
+- 训练口径：`profile.masks.fit/repair` 可用 `kind=head`（默认 `dilate=0`）或
+  `full`；当前 fit/repair 模板默认 `full`，`head` 保留为头壳专用口径。
+  `head` 不覆盖 `surface_masks.npz`。
 - 旧的 `mask.kind=surface` 保留作对照（FLAME 完整表面，含肩胸裙边）。
-
-### GT 前景 mask（`fg_masks.npz`）
-
-`mask.kind=fg` 从数据集图像的 alpha（GT `fg_mask`）生成 `fg_masks.npz`，
-不经过 FLAME/RDF 几何；每个相机/帧使用自己的前景。`build_dataset` 的轻资产
-补全和 `FrameMasks.ensure` 都会自动生成。它不覆盖 `head_masks.npz`，也不替代
-`surface_masks.npz`；训练/评测通过 `profile.masks` 显式选择。
 
 ## 5. 姿态
 

@@ -62,9 +62,9 @@ def test_stage_templates_are_self_sufficient() -> None:
         assert not diff, f"{stage} 依赖 train.yaml 兜底：{diff}"
 
 
-def test_fit_defaults_are_the_head_surface_recipe() -> None:
+def test_fit_defaults_are_the_full_mask_recipe() -> None:
     settings = _settings("fit")
-    assert settings.mask.kind == "head" and settings.mask.dilate == 0
+    assert settings.mask.kind == "full" and settings.mask.dilate == 0
     assert settings.iterations == 20000
     assert settings.ssim_weight == pytest.approx(0.1)
     assert settings.nv_enabled, "fit 默认应启用新视角监督（base 效果）"

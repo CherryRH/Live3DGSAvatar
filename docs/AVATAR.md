@@ -78,7 +78,7 @@ cp configs/fit_template.yaml /tmp/my_fit.yaml
 # 方式 3：从头训一个新 avatar（换数据集/结构/全新实验）
 ./avatar.sh train avatars/user2/avatar --stage fit --config ...
 
-# 评测（写进 eval/<stage>/<run>/，并登记校验和；默认 profile 的 head mask 内 + 全图两项）
+# 评测（写进 eval/<stage>/<run>/，并登记校验和；默认 profile mask 内 + 全图两项）
 ./avatar.sh eval avatars/user1/avatar --stage fit --frames 200 [--no-lpips]
 
 # 查看 / 校验 / 回收

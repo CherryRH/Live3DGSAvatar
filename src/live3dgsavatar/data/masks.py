@@ -7,11 +7,11 @@
 "训练按 mask、指标按全图"——PSNR 掉到 11 dB、早停选错模型，而模型本身没问题。
 所以 mask 必须是一个**可序列化、可复现、随模型一起存**的对象：
 
-- `MaskSpec`：`kind`（`full` / `surface` / `head` / `fg`）+ `dilate`。训练时解析一次，
+- `MaskSpec`：`kind`（`full` / `surface` / `head`）+ `dilate`。训练时解析一次，
   写进 `models/<对象>/<版本>/mask.json`；评估脚本读同一个文件，不再猜。
 - `FrameMasks`：`datasets/<对象>/<kind>_masks.npz` 的按帧访问（外扩在读取时做，
   所以一份未膨胀的 mask 能配任意 `dilate`，不用为每个半径存一份）。
-- `build_surface_masks` / `build_head_masks` / `build_fg_masks`：生成入口（建数据集时自动补齐 /
+- `build_surface_masks` / `build_head_masks`：生成入口（建数据集时自动补齐 /
   训练前 ensure）。
 
 数据侧约定（`datasets/<对象>/`）：
@@ -20,7 +20,6 @@
 |---|---|---|
 | `surface_masks.npz` | 每帧 FLAME 可见表面（`%05d`，原始未外扩） | `kind=surface` 的底 |
 | `head_masks.npz` | FLAME 可见表面 ∩ 颈部环以上（`mask.kind=head`） | 头壳/颈部的训练与评测域 |
-| `fg_masks.npz` | 从 GT 图像 alpha 读取的前景（`mask.kind=fg`） | 以数据为准的前景域 |
 | `repair/masks/*.png` | 修复图的 alpha | 只给修复图用 |
 
 原则：**mask 只在数据侧生成一次，训练/评估只读不写**；外扩半径这种策略参数
@@ -36,27 +35,23 @@ from pathlib import Path
 import numpy as np
 import torch
 
-__all__ = ["MASK_FULL", "MASK_SURFACE", "MASK_HEAD", "MASK_FG", "MaskSpec", "FrameMasks",
-           "SURFACE_MASKS_FILE", "HEAD_MASKS_FILE", "FG_MASKS_FILE", "mask_filename",
-           "build_surface_masks", "build_head_masks", "build_fg_masks",
+__all__ = ["MASK_FULL", "MASK_SURFACE", "MASK_HEAD", "MaskSpec", "FrameMasks",
+           "SURFACE_MASKS_FILE", "HEAD_MASKS_FILE", "mask_filename",
+           "build_surface_masks", "build_head_masks",
            "write_mask_record", "read_mask_record"]
 
 MASK_FULL = "full"
 MASK_SURFACE = "surface"
 MASK_HEAD = "head"
-MASK_FG = "fg"
-_KINDS = (MASK_FULL, MASK_SURFACE, MASK_HEAD, MASK_FG)
+_KINDS = (MASK_FULL, MASK_SURFACE, MASK_HEAD)
 
 #: `surface_masks.npz` 的文件名（数据侧约定，不要改）
 SURFACE_MASKS_FILE = "surface_masks.npz"
 #: `head_masks.npz` 的文件名（FLAME 颈部环以上的头区域）
 HEAD_MASKS_FILE = "head_masks.npz"
-FG_MASKS_FILE = "fg_masks.npz"
-_MASK_FILES = {MASK_SURFACE: SURFACE_MASKS_FILE, MASK_HEAD: HEAD_MASKS_FILE,
-               MASK_FG: FG_MASKS_FILE}
+_MASK_FILES = {MASK_SURFACE: SURFACE_MASKS_FILE, MASK_HEAD: HEAD_MASKS_FILE}
 #: 各口径未显式给 dilate 时的默认（head 精确覆盖，不加膨胀）。
-_DEFAULT_DILATE = {MASK_SURFACE: 12, MASK_HEAD: 0, MASK_FG: 0,
-                   MASK_FULL: 12}
+_DEFAULT_DILATE = {MASK_SURFACE: 12, MASK_HEAD: 0, MASK_FULL: 12}
 
 #: 头部切环的配置键（`dataset.masks.head_ring`）
 HEAD_RING_KEY = "dataset.masks.head_ring"
@@ -70,8 +65,7 @@ class MaskSpec:
 
     Args:
         kind: `surface` = FLAME 可见表面；`head` = 颈部顶点环以上的 FLAME
-            头部表面（不含肩胸裙边）；`fg` = GT 图像 alpha 前景（不依赖
-            FLAME/RDF 几何）；`full` = 全图。
+            头部表面（不含肩胸裙边）；`full` = 全图前景。
         dilate: `surface` / `head` 的外扩像素（0 = 不外扩）。
     """
 
@@ -87,17 +81,12 @@ class MaskSpec:
     @property
     def enabled(self) -> bool:
         """是否真的在收窄损失范围。"""
-        return self.kind in (MASK_SURFACE, MASK_HEAD, MASK_FG)
+        return self.kind in (MASK_SURFACE, MASK_HEAD)
 
     def describe(self) -> str:
         if not self.enabled:
             return "全图前景"
-        if self.kind == MASK_HEAD:
-            base = "FLAME 头区域"
-        elif self.kind == MASK_FG:
-            base = "GT 前景"
-        else:
-            base = "FLAME 支撑面"
+        base = "FLAME 头区域" if self.kind == MASK_HEAD else "FLAME 支撑面"
         if int(self.dilate) <= 0:
             return base
         return f"{base} +{int(self.dilate)}px"
@@ -130,13 +119,11 @@ class MaskSpec:
                     kind = MASK_SURFACE
                 elif text == "head":
                     kind = MASK_HEAD
-                elif text in ("fg", "foreground"):
-                    kind = MASK_FG
                 elif text in ("full", "off"):
                     kind = MASK_FULL
                 else:
                     raise ValueError(
-                        f"mask 只能是 surface/head/fg/full/off，实际 {text!r}")
+                        f"mask 只能是 surface/head/full/off，实际 {text!r}")
                 dilate = base.dilate if kind == base.kind else _DEFAULT_DILATE[kind]
                 raw = (getattr(args, "mask_dilate", None)
                        if getattr(args, "mask_dilate", None) is not None
@@ -276,8 +263,6 @@ class FrameMasks:
         if not path.is_file():
             if spec.kind == MASK_HEAD:
                 build_head_masks(Path(data_dir), size=size, force=False)
-            elif spec.kind == MASK_FG:
-                build_fg_masks(Path(data_dir), force=False)
             else:
                 build_surface_masks(Path(data_dir), size=size, force=False)
         return cls(path, spec)
@@ -435,41 +420,6 @@ def build_head_masks(data_dir: Path, *, ring: int | None = None,
     return _build_masks(data_dir, out, kind=MASK_HEAD, size=size, force=force,
                         device=device, face_keep=face_keep,
                         extra_params={"ring": ring})
-
-
-def build_fg_masks(data_dir: Path, *, force: bool = False) -> Path:
-    """从 GT 图像的 alpha 生成 `fg_masks.npz`（`mask.kind=fg`）。
-
-    这条口径不经过 FLAME/RDF 几何：它忠实于数据集自己的前景 alpha。
-    NeRSemble 的 `fg_mask`（经 dataset 的 RGBA alpha 保存）就是唯一来源。
-    """
-    data_dir = Path(data_dir)
-    if not (data_dir / "render_inputs.npz").is_file():
-        raise FileNotFoundError(f"不是数据集目录（缺 render_inputs.npz）：{data_dir}")
-    out = data_dir / FG_MASKS_FILE
-    if out.is_file() and not force:
-        return out
-    from PIL import Image
-
-    from .artifact import artifact_fingerprint, save_npz
-    from .rgba import FG_ALPHA
-
-    with np.load(data_dir / "render_inputs.npz", allow_pickle=True) as d:
-        names = ([str(n) for n in d["names"]] if "names" in d.files
-                 else [f"{i:05d}" for i in range(int(d["mesh"].shape[0]))])
-    masks: dict[str, np.ndarray] = {}
-    for i, name in enumerate(names):
-        stem = name[:-4] if name.lower().endswith(".png") else name
-        path = data_dir / "images" / f"{stem}.png"
-        with Image.open(path) as im:
-            if "A" not in im.getbands():
-                raise ValueError(f"fg mask 需要图像带 alpha：{path}")
-            alpha = np.asarray(im.getchannel("A"))
-        masks[f"{i:05d}"] = alpha > int(round(float(FG_ALPHA) * 255.0))
-    save_npz(out, masks, fingerprint=artifact_fingerprint(
-        data_dir, params={"kind": MASK_FG, "threshold": float(FG_ALPHA)}))
-    print(f"  fg_mask {len(masks)}/{len(names)}", flush=True)
-    return out
 
 
 def write_mask_record(model_dir: Path, spec: MaskSpec, *,

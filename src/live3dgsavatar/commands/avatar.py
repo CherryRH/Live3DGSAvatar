@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--frame-mode", default=None,
                     help="取帧方式（缺省用 render_test 的默认：stratified）")
     ev.add_argument("--frames", type=int, default=None)
-    ev.add_argument("--mask", choices=("surface", "head", "fg", "full"), default=None,
+    ev.add_argument("--mask", choices=("surface", "head", "full"), default=None,
                     help="显式覆盖评测 mask（缺省用 profile.masks[该阶段]）")
     ev.add_argument("--mask-dilate", type=int, default=None)
     ev.add_argument("--no-lpips", action="store_true")

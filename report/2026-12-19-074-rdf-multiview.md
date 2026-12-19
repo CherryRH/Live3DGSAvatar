@@ -44,7 +44,6 @@ datasets/074/
   rdf_tracking.npz      多视角 RDF 原始 x/verts
   head_masks.npz
   surface_masks.npz
-  fg_masks.npz          新：GT alpha 前景（当前 fit 未使用）
   test/                 16 台相机，各 351 帧
 ```
 
@@ -52,17 +51,14 @@ datasets/074/
 快照在 `tmp/inspect/model_fit_cam8_head.ply`、`tmp/inspect/eval_fit_cam8_head/`；
 当前 `avatars/074/front` 是多视角 RDF fit，无 repair。
 
-## 关于 mask/fg 的现状
+## 关于 mask 与后续复评
 
-本次复评仍使用当前 fit 模板的 `mask.kind=head`，目的是隔离“只改跟踪视角”的
-变量。用户提出的 GT 前景 mask 已经实现为新的 mask kind：
+本次复评记录的是 `mask.kind=head` 的受控结果。用户随后确认不新增 `fg`：
+RGBA images 的 alpha 已经给出 GT 前景，`full` 的 alpha 目标与 fg 等价；
+若想排除背景光度项，设置 `supervision.photometric.mask_weight=0` 即可。
 
-- `MASK_FG = "fg"`；`fg_masks.npz` 从数据集图像的 alpha（NeRSemble 的
-  `fg_mask`）生成，不经过 FLAME/RDF 几何。
-- `build_dataset`/`ensure_dataset_assets` 会生成 fg 资产；训练/评测可用
-  `mask.kind=fg` 显式选择。
-- 当前 `datasets/074` 的根和 16 台测试相机都已生成 fg mask，但当前 fit 仍是
-  `head`，还没有用 fg 重训。
-
-因此下一步的路线问题是：是否把 fit 的 mask 切到 `fg`（GT 前景）并重训，以及
-fg 是否要包含衣服/躯干；这会改变监督域，不能和当前 head-mask 指标直接对比。
+用户后来把两个模板改为 `mask.kind=full`，并增大几何/颜色平滑与 scale soft，
+重新训练了 `front/fit`（4000 步）。该版本的 16 相机指标为 PSNR 22.29/22.89、
+SSIM 0.7253/0.7354、LPIPS 0.1823/0.2105；camera 8 `PSNR(mask) 34.49`、
+`PSNR(full) 20.87`。同时头发边缘出现白色尖刺；根因诊断见后续记录
+[`report/2026-12-19-074-full-hair-spikes.md`](2026-12-19-074-full-hair-spikes.md)。
