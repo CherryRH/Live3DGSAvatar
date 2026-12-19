@@ -16,11 +16,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=0, help="最多处理多少帧；0 全部")
     p.add_argument("--stride", type=int, default=1, help="抽帧后每 N 帧取一帧")
     p.add_argument("--size", type=int, default=512, help="输出方形边长")
-    p.add_argument("--head-factor", type=float, default=2.75,
-                   help="方形裁剪边长 / 头宽；默认 2.75 只保留头颈，"
-                        "超出原图宽度时用背景色补成方形")
-    p.add_argument("--top-margin", type=float, default=0.08,
-                   help="头顶到裁剪上边的距离占裁剪边长比例")
+    p.add_argument("--head-factor", type=float, default=None,
+                   help="手动覆盖：方形裁剪边长 / 头宽（默认自适应头肩构图，"
+                        "不填写时用脸框+肩宽估计；仅在特殊视频上覆盖）")
+    p.add_argument("--top-margin", type=float, default=None,
+                   help="手动覆盖：头顶到裁剪上边的距离占裁剪边长比例；"
+                        "默认自适应，按脸高留空间")
     p.add_argument("--stat-stride", type=int, default=10,
                    help="每隔多少帧估一次人像 bbox（其余线性插值）")
     p.add_argument("--matte-model", default="u2net")

@@ -8,8 +8,10 @@ dataset:
     limit: 0
     stride: 1
     size: 512
-    head_factor: 2.75
-    top_margin: 0.08
+    # null = 自适应头肩构图（脸框定头顶 margin/下巴位置，肩宽定取景宽度）。
+    # 仅在特殊视频上显式覆盖；正常拍摄不要逐条调这两个值。
+    head_factor: null
+    top_margin: null
     # 默认保留上衣（SegFormer 去衣效果不稳定，作为显式可选项）。
     # 需要去衣时加 `--remove-clothes`；需要肩部/全图目标时保留本值 true。
     keep_clothes: true

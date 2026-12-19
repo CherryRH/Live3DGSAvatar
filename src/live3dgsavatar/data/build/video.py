@@ -16,6 +16,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+#: Automatic head-and-shoulders framing.  The face box gives a stable
+#: anatomical scale independent of hair volume / clothing:
+#: top margin above the head, chin-to-bottom "collarbone" distance, and a
+#: shoulder-width prior (face width × ratio) that must fit inside the crop.
+AUTO_TOP_MARGIN = 0.08          # × face box height
+AUTO_CHIN_BELOW = 0.25          # × face box height
+AUTO_SHOULDER_RATIO = 1.9       # shoulder width / face width
+AUTO_SHOULDER_COVER = 0.80      # crop side / estimated shoulder width
+
 def resolve_video(path: Path) -> Path:
     path = path.expanduser()
     if path.is_file():
@@ -86,21 +95,52 @@ def person_stats(alpha: np.ndarray) -> dict:
             "head_width": head_width, "person_height": float(h)}
 
 
-def smooth_stats(stats: list[dict], step: int, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """把稀疏统计线性插值 + 中值平滑到每帧。"""
+def face_stats(rgb: np.ndarray, face_app) -> dict:
+    """Estimate face box landmarks for head-and-shoulders framing.
+
+    Returns NaN when no face is detected; the caller interpolates across
+    sparse stat frames and falls back to the legacy head-width crop if the
+    whole clip has no usable face.
+    """
+    import cv2
+
+    faces = face_app.get(cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR))
+    if not faces:
+        return {"face_center": np.nan, "face_bottom": np.nan,
+                "face_width": np.nan, "face_height": np.nan}
+    face = max(faces, key=lambda f: float(
+        max(0.0, f.bbox[2] - f.bbox[0]) * max(0.0, f.bbox[3] - f.bbox[1])))
+    x0, y0, x1, y1 = (float(v) for v in face.bbox)
+    return {"face_center": (x0 + x1) / 2.0, "face_bottom": y1,
+            "face_width": max(1.0, x1 - x0),
+            "face_height": max(1.0, y1 - y0)}
+
+
+def smooth_stats(stats: list[dict], step: int, n: int,
+                 keys: tuple[str, ...] = ("top", "center", "head_width")
+                 ) -> tuple[np.ndarray, ...]:
+    """把稀疏统计线性插值 + 中值平滑到每帧。
+
+    Face-derived keys may contain NaN for frames where detection failed;
+    they are interpolated from the valid samples.  If a key is entirely
+    missing, its output is all-NaN so the caller can fall back.
+    """
     from scipy.ndimage import median_filter
 
-    keys = ("top", "center", "head_width")
     xs = np.arange(len(stats)) * step
     xs = np.minimum(xs, n - 1)
     out = []
     for k in keys:
-        v = np.asarray([s[k] for s in stats], np.float64)
+        v = np.asarray([s.get(k, np.nan) for s in stats], np.float64)
         xi = np.arange(n)
-        arr = np.interp(xi, xs, v)
+        valid = np.isfinite(v)
+        if not bool(valid.any()):
+            out.append(np.full(n, np.nan))
+            continue
+        arr = np.interp(xi, xs[valid], v[valid])
         arr = median_filter(arr, size=5, mode="nearest")
         out.append(arr)
-    return out[0], out[1], out[2]
+    return tuple(out)
 
 
 def clean_alpha(rgba: np.ndarray, *, erode: int, feather: float,
@@ -209,6 +249,14 @@ def run(args) -> int:
     from rembg import new_session, remove
 
     session = new_session(args.matte_model)
+    use_auto = args.head_factor is None and args.top_margin is None
+    face_app = None
+    if use_auto:
+        from insightface.app import FaceAnalysis
+
+        face_app = FaceAnalysis(name="buffalo_l",
+                                providers=["CPUExecutionProvider"])
+        face_app.prepare(ctx_id=-1, det_size=(640, 640))
     stats = []
     for j, i in enumerate(take[::max(1, args.stat_stride)]):
         im = Image.open(files[i]).convert("RGB")
@@ -218,6 +266,8 @@ def run(args) -> int:
         a = np.asarray(remove(small, session=session))[..., 3]
         a = np.asarray(Image.fromarray(a).resize(im.size, Image.BILINEAR))
         st = person_stats(a.astype(np.float32) / 255.0)
+        if face_app is not None:
+            st.update(face_stats(np.asarray(im), face_app))
         stats.append(st)
         total_stats = len(range(0, len(take), args.stat_stride))
         if (j + 1) % 50 == 0 or (j + 1) == total_stats:
@@ -226,21 +276,62 @@ def run(args) -> int:
         raise SystemExit("[error] 没有可统计的帧")
     top_s, center_s, width_s = smooth_stats(
         stats, max(1, args.stat_stride), len(take))
+    face_center_s, face_bottom_s, face_width_s, face_height_s = smooth_stats(
+        stats, max(1, args.stat_stride), len(take),
+        keys=("face_center", "face_bottom", "face_width", "face_height"))
 
-    # 全片稳定裁剪尺度：用较宽的头（90 分位）保证近景不切头。
-    # 方形边长可以大于原图宽度；超出的左右用背景色补齐，保持 1:1 像素，
-    # 不做非等比缩放（否则 FLAME 脸会被拉伸）。
+    # 全片稳定裁剪尺度。自适应模式用脸框定义“头肩构图”：
+    # 头顶留 AUTO_TOP_MARGIN 个脸高；下沿到下巴以下 AUTO_CHIN_BELOW 个脸高；
+    # 左右至少覆盖 80% 肩宽（肩宽用 1.9×脸宽估计，避免 U2Net 漏掉衣服肩部）。
+    # side 取全片 p90，避免转头时逐帧变焦；top/center 仍逐帧跟随。
+    face_ok = (bool(np.isfinite(face_height_s).all())
+               and bool((face_height_s > 0).all()))
     head_ref = float(np.percentile(width_s, 90))
-    side = int(round(args.head_factor * head_ref))
-    side = max(512, side)
-    print(f"裁剪：{side}px 方形（原图宽 {im.width}），"
-          f"头宽参考 {head_ref:.0f}px，顶部 margin {args.top_margin:.0%}",
-          flush=True)
+    if use_auto and face_ok:
+        req = []
+        for j in range(len(take)):
+            top_j = top_s[j] - AUTO_TOP_MARGIN * face_height_s[j]
+            bottom_j = face_bottom_s[j] + AUTO_CHIN_BELOW * face_height_s[j]
+            vertical = bottom_j - top_j
+            shoulder = (AUTO_SHOULDER_RATIO * face_width_s[j]
+                        / AUTO_SHOULDER_COVER)
+            req.append(max(512.0, vertical, shoulder))
+        side = max(512, int(round(float(np.percentile(req, 90)))))
+        crop_mode = "auto"
+        print(f"裁剪：自适应头肩 {side}px 方形（原图宽 {im.width}），"
+              f"头顶 {AUTO_TOP_MARGIN:.0%} 脸高，下巴下 "
+              f"{AUTO_CHIN_BELOW:.0%} 脸高，肩宽 {AUTO_SHOULDER_RATIO:.1f}×脸宽 / "
+              f"覆盖 {AUTO_SHOULDER_COVER:.0%}", flush=True)
+    elif use_auto:
+        # No usable face (e.g. back-facing clip): keep a conservative
+        # head-and-shoulders crop.  Do not silently fall back to the old
+        # tight 2.75 recipe.
+        side = max(512, int(round(2.0 * head_ref)))
+        crop_mode = "fallback"
+        print(f"[warn] 未检测到人脸，回退头宽裁剪：head_factor=2.0，"
+              f"top_margin=0.06（原图宽 {im.width}）", flush=True)
+    else:
+        head_factor = (args.head_factor if args.head_factor is not None
+                       else 2.75)
+        side = max(512, int(round(head_factor * head_ref)))
+        crop_mode = "manual"
+        top_margin = (args.top_margin if args.top_margin is not None
+                      else 0.08)
+        print(f"裁剪：{side}px 方形（原图宽 {im.width}），"
+              f"头宽参考 {head_ref:.0f}px，顶部 margin "
+              f"{top_margin:.0%}", flush=True)
 
     tasks = []
     for j, i in enumerate(take):
-        cx = int(round(center_s[j]))
-        top = int(round(top_s[j] - args.top_margin * side))
+        if crop_mode == "auto":
+            cx = int(round(face_center_s[j]))
+            top = int(round(top_s[j] - AUTO_TOP_MARGIN * face_height_s[j]))
+        elif crop_mode == "fallback":
+            cx = int(round(center_s[j]))
+            top = int(round(top_s[j] - 0.06 * side))
+        else:
+            cx = int(round(center_s[j]))
+            top = int(round(top_s[j] - top_margin * side))
         top = max(-side + 1, min(top, 4096))  # 源高度这里只用于 pad 坐标
         left = int(round(cx - side / 2))
         tasks.append((str(files[i]), str(inp / f"{j:05d}.png"),
@@ -271,7 +362,12 @@ def run(args) -> int:
     (out / "crop_stats.json").write_text(
         json.dumps({"video": str(video), "fps": args.fps, "size": args.size,
                     "crop": side, "head_factor": args.head_factor,
-                    "top_margin": args.top_margin, "frames": records},
+                    "top_margin": args.top_margin, "crop_mode": crop_mode,
+                    "auto": {"top_margin_face": AUTO_TOP_MARGIN,
+                             "chin_below_face": AUTO_CHIN_BELOW,
+                             "shoulder_ratio": AUTO_SHOULDER_RATIO,
+                             "shoulder_cover": AUTO_SHOULDER_COVER},
+                    "frames": records},
                    ensure_ascii=False, indent=1), encoding="utf-8")
     if not args.keep_raw:
         shutil.rmtree(raw)

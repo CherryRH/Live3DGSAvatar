@@ -34,6 +34,27 @@ def test_smooth_stats_has_one_value_per_frame() -> None:
     assert top[0] == 10.0 and width[-1] >= width[0]
 
 
+def test_smooth_stats_interpolates_missing_face_stats() -> None:
+    m = _load()
+    nan = float("nan")
+    stats = [
+        {"face_center": 20.0, "face_bottom": 30.0,
+         "face_width": 15.0, "face_height": 20.0},
+        {"face_center": nan, "face_bottom": nan,
+         "face_width": nan, "face_height": nan},
+        {"face_center": 24.0, "face_bottom": 36.0,
+         "face_width": 17.0, "face_height": 23.0},
+    ]
+    keys = ("face_center", "face_bottom", "face_width", "face_height")
+    out = m.smooth_stats(stats, 5, 12, keys=keys)
+    assert all(a.shape == (12,) for a in out)
+    assert all(np.isfinite(a).all() for a in out)
+    empty = m.smooth_stats(
+        [{"face_height": nan}, {"face_height": nan}], 5, 4,
+        keys=("face_height",))
+    assert np.isnan(empty[0]).all()
+
+
 def test_resolve_video_accepts_bare_stem(tmp_path: Path) -> None:
     m = _load()
     video = tmp_path / "crh_1.mp4"
