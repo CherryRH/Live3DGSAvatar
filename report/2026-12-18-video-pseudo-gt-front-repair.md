@@ -1,5 +1,10 @@
 # Seedance 360° 视频作为 front repair 伪GT
 
+> **历史实验**：随后用户清掉了旧 `datasets/074`、旧 `avatars/074` 和
+> `models`，并决定当前 074 从原始 images 用 RDF 重建 stock FLAME 头壳；
+> 旧的 static_offset 数据集和本报告的 `front/repair` 均不再是当前产物。
+> 当前状态见 [`report/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)。
+
 ## 结论
 
 `sample` 阶段已移除，语义分区资产 `data/flame_regions.py` 保留为分析工具。

@@ -250,3 +250,35 @@
   并列的逐帧伪GT数据（mesh/blend_weight/K/w2v），并决定 identity/尺度对齐；
   仍不重训。详见
   [`report/2026-12-18-rdf-video-tracking-validation.md`](../report/2026-12-18-rdf-video-tracking-validation.md)。
+- **当前状态**：用户随后清掉旧 `datasets/074`、`avatars/074` 和 `models`，
+  先按下一节从 images 重建 RDF 头壳；视频伪GT暂不进入当前训练。
+
+## I-2026-12-19-074-rdf-head-shell  **进行中**
+
+- **现象**：074 原 GT 使用 GaussianAvatars/NeRSemble 预处理网格，`flame_param`
+  带 `static_offset`。对第一帧统计，`scalp_top` 位移中位约 29 mm、p95 约
+  46 mm，`face` 约 0.95 mm；它把头皮推到头发外轮廓，后脑随之变形。RDF 的
+  stock FLAME 只输出头壳，没有这个静态偏移；把两者直接混入同一个 fit，会在
+  同一批 scalp 顶点上给出两套几何。
+- **判断**：static_offset 能包住头发，但改变后脑/头顶静态形状、丢头发体积细节，
+  对短步数快速 fit 不是可用的几何先验。我们优先保证 RDF 能追踪的头壳范围内质量，
+  不使用该预处理网格。
+- **选项**：A. 继续用 GaussianAvatars 的 static_offset 网格；B. 只用原始
+  images 重新 RDF 跟踪，训练 stock FLAME 头壳。选 B。
+- **结论**：用户已清理旧 `datasets/074`、旧 `avatars/074` 和 `models`；
+  `datasets/074` 现由 `tmp/rebuild_074_rdf.py` 从 raw images 重建：
+  - 跟踪输入只有 camera 8 的 RGB images；RDF 用 `vitb`，输出 stock FLAME
+    mesh/weights，无 static_offset。
+  - 训练 camera 8、351 帧；测试 16 台相机、每台 351 帧，共享 camera 8 的 RDF
+    mesh/weights，各相机 `K/w2v` 取自 source calibration。
+  - 不再使用 `tmp/convert_nersemble074*.py` 的 NeRSemble FLAME/static_offset。
+  - fit 从零训练完成：10500 步、最佳 9499；camera 8 `PSNR(mask) 33.56 dB`；
+    16 相机中位/均值仅 **14.75 / 16.38 dB**（旧 NeRSemble 预处理 fit 为
+    22.73 / 23.12 dB，测试 mask 不同，不可严格对比）。
+  - 原因：camera 8 单目 RDF 的 3D 深度/尺度/头姿不是多视角一致的；16 台测试
+    共用 camera 8 的 RDF mesh/weights，侧向相机立即暴露误差。旧 074 的高多
+    相机指标来自 NeRSemble 16 视角共享跟踪。
+  - 下一步需拍板：是否用 16 台相机的 images 做 **多视角 RDF**（仍为 stock
+    FLAME、无 static_offset；训练仍 camera 8、评测仍 16 台），还是接受
+    camera 8 单目头壳。详见
+    [`report/2026-12-19-074-rdf-images-only.md`](../report/2026-12-19-074-rdf-images-only.md)。

@@ -279,6 +279,9 @@ preprocess_nersemble_v2.py` 可对 raw v2 做 16 路共享跟踪，输出
   相机/网格组织与我们的单相机 `render_inputs.npz` 不同；要直接用于本仓库
   需要先做格式转换（计划 `experiments/nersemble/`）。它更适合复现
   GaussianAvatars 的多视角训练，不适合原样喂给当前单相机 fit。
+- 当前 074 **不使用** 这个 `static_offset`：它把 `scalp_top` 顶点整体外推
+  （中位约 29 mm、p95 约 46 mm）来包住头发，会同时改变后脑/头顶的静态形状；
+  与 RDF 的 stock FLAME 头壳不同几何。当前重建方式见 10.5。
 
 ### 10.3 Mono FLAME Avatar Benchmark（当前单相机管线的首选入口）
 
@@ -324,8 +327,16 @@ datasets/074/test/            测试：16 台相机，各自全 0–350（每台
 - camera 8 在训练和测试中都出现（且都是全 0–350），所以 `cam_08` 的数值会偏高，
   只作同相机对照；其余 15 台相机训练时未见，是做泛化对比的重点。
 - 相机 8 是原 val 相机（最正脸）；074 的 15 个相机全在正面弧，**没有后脑视角**。
-- 单相机转换与全量测试集转换用本地临时脚本（`tmp/convert_nersemble074.py`、
-  `tmp/convert_nersemble074_fulltest.py`），与 `build_dataset` 的 RDF 路径分开。
+- 当前 074 用本地脚本 `tmp/rebuild_074_rdf.py` 从**原始 images 重建**：只把
+  camera 8 的 RGB images 送 RDF 逐帧跟踪（`tmp/rdf_track_real074.py`，vitb），
+  `render_inputs.npz` 写 RDF 的 **stock FLAME** mesh/blend_weight；不使用
+  NeRSemble `flame_param` 的 shape/static_offset。
+- 测试集 16 台相机共享 camera 8 的 RDF mesh/blend_weight，各自 `K/w2v` 取自
+  `transforms.json`；图像 alpha 取自 source `fg_masks`，仅用于渲染/监督，
+  不参与 RDF 跟踪。
+- 旧的 `tmp/convert_nersemble074.py`、`tmp/convert_nersemble074_fulltest.py`
+  使用 GaussianAvatars 预处理的 `static_offset`（头发包络壳），已不再用于当前
+  074；它们只保留为历史参考。
 - 图像保持原始 550×802；mask builder 已按 x/y 分别缩放 K（非方图修复）。
 
 ### 10.6 074 all-camera 单目训练集（上限实验）

@@ -1,5 +1,9 @@
 # Seedance 视频的 RDF 追踪验证
 
+> **历史验证**：该验证使用的是旧的 `datasets/074` 背景；用户随后清掉旧
+> 数据集/模型，当前 074 已按 images-only RDF 重建（见
+> [`report/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)）。
+
 ## 结论
 
 **RDF 可以跟踪这段 193 帧的 360° 视频。** 使用 RDF 的 offline tracker
