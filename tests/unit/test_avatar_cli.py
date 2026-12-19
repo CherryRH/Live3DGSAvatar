@@ -132,6 +132,11 @@ def test_eval_has_explicit_mask_flags() -> None:
     assert (args.mask, args.mask_dilate) == ("full", 4)
 
 
+def test_eval_accepts_fg_mask() -> None:
+    args = cli.build_parser().parse_args(["eval", "av", "--mask", "fg"])
+    assert args.mask == "fg"
+
+
 def test_train_defaults_to_fit_stage_from_system_config(tmp_path) -> None:
     path = _profile_path(tmp_path)
     calls = {"stage": []}

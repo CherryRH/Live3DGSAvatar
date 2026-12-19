@@ -389,7 +389,7 @@ def run_settings(settings, ctx, cfg) -> int:
                              else mask_weight)
     loss_terms = [f"L1×{l1_weight:g}（背景权重 {effective_mask_weight:.2f}）"]
     if territory:
-        loss_terms.append(f"地盘=FLAME 支撑面+{territory_dilate}px（网格外不看）")
+        loss_terms.append(f"地盘={mask_spec.describe()}（网格外不看）")
     if nv_spill > 0:
         loss_terms.append(f"nv_spill {nv_spill:g}")
     if nv_hole > 0:

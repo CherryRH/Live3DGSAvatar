@@ -1,5 +1,9 @@
 # 074 从 images-only 的 RDF 头壳重建与 fit
 
+> **已被下一步取代**：该版本的 16 台测试相机共享的是 camera 8 单目 RDF
+> 几何，多相机只有 14.75/16.38 dB。随后改为 16 台相机联合 RDF 多视角跟踪，
+> 当前结果见 [`report/2026-12-19-074-rdf-multiview.md`](2026-12-19-074-rdf-multiview.md)。
+
 ## 结论
 
 按用户决定，当前 `datasets/074` 不再使用 GaussianAvatars/NeRSemble 预处理

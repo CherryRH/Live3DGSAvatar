@@ -116,8 +116,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         "需同时给 --subject/--work-name 作为报告名")
     p.add_argument("--profile", action="store_true",
                    help="额外输出 deform / 光栅化分阶段耗时（诊断用）")
-    p.add_argument("--mask", choices=("full", "surface", "head"), default=None,
-                   help="指标 mask 口径（full/surface/head）；缺省读模型的 "
+    p.add_argument("--mask", choices=("full", "surface", "head", "fg"), default=None,
+                   help="指标 mask 口径（full/surface/head/fg）；缺省读模型的 "
                         "mask.json，复合拓扑没有记录时用 full，纯头缺省 surface")
     p.add_argument("--mask-dilate", type=int, default=None,
                    help="mask 外扩像素（缺省用模型记录里的）")

@@ -83,7 +83,7 @@ regularization                 参数域正则/约束/后处理
 | `supervision.photometric.l1` / `ssim` / `lpips` | 像素/感知损失权重 |
 | `supervision.photometric.lpips_from` | 第几步启用 LPIPS |
 | `supervision.photometric.mask_weight` | mask 外的光度权重（0=不看背景） |
-| `supervision.mask.kind` / `dilate` | 训练损失的 mask 域；成功后写 `profile.masks[stage]` |
+| `supervision.mask.kind` / `dilate` | 训练损失的 mask 域（`surface` / `head` / `fg` / `full`）；成功后写 `profile.masks[stage]` |
 | `supervision.alpha.weight` | alpha 监督权重；`outside` 压 mask 外 alpha |
 | `supervision.novel_view.*` | 新视角 spill/hole 监督 |
 | `supervision.repair.*` | 修复图混采（`schedule`/`per_batch`/`final_weight`/`alpha_weight`）与生成参数 |

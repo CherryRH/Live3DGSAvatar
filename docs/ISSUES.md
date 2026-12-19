@@ -278,7 +278,13 @@
   - 原因：camera 8 单目 RDF 的 3D 深度/尺度/头姿不是多视角一致的；16 台测试
     共用 camera 8 的 RDF mesh/weights，侧向相机立即暴露误差。旧 074 的高多
     相机指标来自 NeRSemble 16 视角共享跟踪。
-  - 下一步需拍板：是否用 16 台相机的 images 做 **多视角 RDF**（仍为 stock
-    FLAME、无 static_offset；训练仍 camera 8、评测仍 16 台），还是接受
-    camera 8 单目头壳。详见
-    [`report/2026-12-19-074-rdf-images-only.md`](../report/2026-12-19-074-rdf-images-only.md)。
+  - 随后已按用户要求做 **16 台相机的联合 RDF 多视角跟踪**（仍为 stock
+    FLAME、无 static_offset），重建 `datasets/074` 并从零重训 fit：16 相机
+    PSNR 中位/均值 **23.29 / 24.09 dB**，SSIM 0.6947 / 0.7118，LPIPS
+    0.0819 / 0.0963；camera 8 `PSNR(mask) 34.38`。单目 RDF 的 14.75/16.38
+    已保留为对照。详见
+    [`report/2026-12-19-074-rdf-multiview.md`](../report/2026-12-19-074-rdf-multiview.md)。
+  - mask 路线：用户指出 FLAME head mask 会把 RDF 误差带进模型，要求 mask
+    从 GT 来；已新增 `mask.kind=fg`（`fg_masks.npz` 从图像 alpha 生成，不经过
+    FLAME/RDF），当前多视角复评仍用 `head`、未用 fg 重训；下一步讨论是否
+    切到 fg（以及 fg 是否包含衣服/躯干）。

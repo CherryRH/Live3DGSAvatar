@@ -168,4 +168,5 @@ GT → 算指标/拼视频 → 丢弃。渲染图和 GT **不驻留内存**，`-
 ## 7. 区域指标
 
 区域掩码/区域损失已整体移除（不再生成 `region_masks.npz`，也没有 `--regions`）。
-头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源。
+头部评测口径由 `mask.kind=head`（FLAME 颈部环以上）提供，与训练同源；
+`mask.kind=fg` 则使用数据集自己的 GT 前景 alpha（`fg_masks.npz`）。

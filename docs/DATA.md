@@ -187,6 +187,13 @@ ring 5 是跳过肩胸裙边后的干净单闭合颈部环（26 顶点、组内�
   （不再用 16px 膨胀）；**不覆盖** `surface_masks.npz`。
 - 旧的 `mask.kind=surface` 保留作对照（FLAME 完整表面，含肩胸裙边）。
 
+### GT 前景 mask（`fg_masks.npz`）
+
+`mask.kind=fg` 从数据集图像的 alpha（GT `fg_mask`）生成 `fg_masks.npz`，
+不经过 FLAME/RDF 几何；每个相机/帧使用自己的前景。`build_dataset` 的轻资产
+补全和 `FrameMasks.ensure` 都会自动生成。它不覆盖 `head_masks.npz`，也不替代
+`surface_masks.npz`；训练/评测通过 `profile.masks` 显式选择。
+
 ## 5. 姿态
 
 `pose.py`：
@@ -327,13 +334,13 @@ datasets/074/test/            测试：16 台相机，各自全 0–350（每台
 - camera 8 在训练和测试中都出现（且都是全 0–350），所以 `cam_08` 的数值会偏高，
   只作同相机对照；其余 15 台相机训练时未见，是做泛化对比的重点。
 - 相机 8 是原 val 相机（最正脸）；074 的 15 个相机全在正面弧，**没有后脑视角**。
-- 当前 074 用本地脚本 `tmp/rebuild_074_rdf.py` 从**原始 images 重建**：只把
-  camera 8 的 RGB images 送 RDF 逐帧跟踪（`tmp/rdf_track_real074.py`，vitb），
-  `render_inputs.npz` 写 RDF 的 **stock FLAME** mesh/blend_weight；不使用
-  NeRSemble `flame_param` 的 shape/static_offset。
-- 测试集 16 台相机共享 camera 8 的 RDF mesh/blend_weight，各自 `K/w2v` 取自
-  `transforms.json`；图像 alpha 取自 source `fg_masks`，仅用于渲染/监督，
-  不参与 RDF 跟踪。
+- 当前 074 用本地脚本 `tmp/rebuild_074_rdf.py` 从**原始 images 重建**：16 台
+  相机的 RGB images 都送入 RDF 多视角跟踪（`tmp/rdf_track_074_multiview.py`，
+  vitb，`GNFlameOptimizer.fit_sequence_mv`），得到一份 shared **stock FLAME**
+  mesh/blend_weight；不使用 NeRSemble `flame_param` 的 shape/static_offset。
+- 训练只用 camera 8；测试 16 台相机共享这份多视角 RDF mesh/blend_weight，
+  各自 `K/w2v` 取自 `transforms.json`。图像 alpha 取自 source `fg_masks`，
+  仅用于渲染/监督，不参与 RDF 跟踪。
 - 旧的 `tmp/convert_nersemble074.py`、`tmp/convert_nersemble074_fulltest.py`
   使用 GaussianAvatars 预处理的 `static_offset`（头发包络壳），已不再用于当前
   074；它们只保留为历史参考。

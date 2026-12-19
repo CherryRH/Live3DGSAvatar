@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from live3dgsavatar.data.masks import (FrameMasks, MaskSpec, _mask_intrinsics,
-                                       head_ring,
+                                       build_fg_masks, head_ring,
                                        mask_filename, read_mask_record,
                                        write_mask_record)
 
@@ -59,6 +59,15 @@ def test_mask_spec_rejects_bad_kind() -> None:
         MaskSpec(dilate=-1)
 
 
+def test_mask_spec_fg_is_a_territory() -> None:
+    spec = MaskSpec(kind="fg", dilate=0)
+    assert spec.enabled and spec.dilate == 0
+    assert spec.describe() == "GT 前景"
+    args = SimpleNamespace(mask="fg", mask_dilate=None,
+                           territory=None, territory_dilate=None)
+    assert MaskSpec.resolve(args, None).kind == "fg"
+
+
 # ------------------------------------------------------------- 读取 --
 def _write_masks(path, frames=2, size=16):
     masks = {}
@@ -105,6 +114,23 @@ def test_describe() -> None:
     assert "12" in MaskSpec(dilate=12).describe()
     assert MaskSpec(kind="full").describe() == "全图前景"
     assert "支撑面" in MaskSpec(dilate=0).describe()
+
+
+def test_fg_masks_build_from_gt_alpha(tmp_path) -> None:
+    from PIL import Image
+
+    (tmp_path / "images").mkdir()
+    alpha = np.zeros((8, 8), np.uint8)
+    alpha[2:6, 2:6] = 255
+    rgba = np.dstack([np.zeros((8, 8, 3), np.uint8), alpha])
+    Image.fromarray(rgba, mode="RGBA").save(tmp_path / "images" / "00000.png")
+    np.savez(tmp_path / "render_inputs.npz", names=np.array(["00000"]))
+    build_fg_masks(tmp_path, force=True)
+    mk = FrameMasks.open(tmp_path, MaskSpec(kind="fg", dilate=0))
+    assert mk is not None
+    mask = mk.mask(0)
+    assert int(mask.sum()) == 16
+    assert bool(mask[0, 0, 3, 3])
 
 
 # ------------------------------------------------- 指标口径同源 --
