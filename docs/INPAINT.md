@@ -177,6 +177,12 @@ seed、峰值显存与耗时；`--save-generated` 可保存未合成的原生成
   mask 仍是原生 latent mask。`edit` 的 mask 是输出合成约束，不是 latent mask。
 - 实测 `edit` 路径在 20/30 步时会把头发整体压黑；当前补洞默认用 `native`
   （原生 mask + 参考图条件），不要默认用 `edit` 输出长毛发。
+- 大洞风险：用 `074/front` fit 在 camera yaw ±120° 做未观测高斯 mask 时，
+  mask 约占头部 45–50%；`native` + 参考图在 20 步内会在 mask 里生成第二张脸，
+  明确“不要生成脸”、去掉参考图或先把源 mask 填黑都未解决。小 mask（0°/±60°）
+  则几乎不改变画面，本次也没有显示可见增益。当前不能直接当后脑生成器；
+  多角度演示记录见
+  [`report/2026-12-20-front-qwen-inpaint-demo.md`](../report/2026-12-20-front-qwen-inpaint-demo.md)。
 - Transformers 5.x 把视觉塔命名为 `model.visual.*`，而 Unsloth checkpoint 的
   `llm_int8_skip_modules` 只有 `visual`；loader 会显式补 `model.visual`，
   否则视觉塔会被误换成 4-bit Linear 并在 forward 报 FP4 状态错误。
