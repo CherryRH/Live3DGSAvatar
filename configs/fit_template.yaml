@@ -44,7 +44,7 @@ training:
     lr_scale: 1.0
     blend_start: 0
     # 训练时只让朝向相机的绑定面高斯接收梯度；渲染仍用全部高斯。
-    update_front_only: true
+    update_front_only: false
     # 各组学习率计划。start=初始 lr；final=衰减终点（null=常数）；
     # steps=指数衰减步数。scene_extent 只缩放 xyz/xyz_b。
     lr:
@@ -133,7 +133,7 @@ regularization:
   position:
     loss:
       # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
-      smooth: 0.001
+      smooth: 0.0
       smooth_normal: 0.0
       smooth_tangent: 0.0
       # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
@@ -154,8 +154,8 @@ regularization:
 
   scale:
     loss:
-      smooth: 0.001
-      soft: 0.01
+      smooth: 0.0
+      soft: 0.0
       soft_mm: 4.0
     constraint:
       # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
@@ -190,5 +190,5 @@ regularization:
     loss:
       # 残差能量：opacity 加权、位置除以尺度；color_b 默认权重更高。
       energy: 0.0
-      rotation: 0.1
-      color: 1.0
+      rotation: 0.0
+      color: 0.0

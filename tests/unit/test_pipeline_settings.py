@@ -232,7 +232,7 @@ def test_settings_have_no_torso_layer_fields(tmp_path) -> None:
 
 
 def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
-    """旧 `base` 配方已被 `configs/fit_template.yaml` 取代（默认 = 旧 base 效果）。"""
+    """`fit_template.yaml` 保持干净基线：不做正则、不启用前后表面分离。"""
     from live3dgsavatar.pipeline.stages import load_stage
 
     recipe = load_stage("fit")
@@ -243,10 +243,17 @@ def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert s.ssim_weight == pytest.approx(0.1)
     assert s.alpha_weight == pytest.approx(0.2)
     assert s.nv_spill == pytest.approx(0.05)
+    assert s.update_front_only is False
     spec = GeometrySpec.from_config(cfg)
-    assert spec.active
+    assert not spec.active
     assert spec.skin_offset_mm == pytest.approx(12.0)
-    assert spec.offset_smooth == pytest.approx(0.001)
+    assert spec.offset_smooth == pytest.approx(0.0)
+    assert spec.scale_smooth == pytest.approx(0.0)
+    assert spec.scale_soft == pytest.approx(0.0)
+    assert spec.color_smooth == pytest.approx(0.0)
+    assert spec.basis_energy == pytest.approx(0.0)
+    assert spec.basis_energy_rotation == pytest.approx(0.0)
+    assert spec.basis_energy_color == pytest.approx(0.0)
     assert spec.uv_diffuse == pytest.approx(0.0)
     assert spec.uv_diffuse_residual is False
     assert spec.uv_diffuse_position == pytest.approx(0.0)
@@ -326,8 +333,26 @@ def test_l1_comes_from_stage_template(tmp_path) -> None:
 
 
 def test_update_front_only_comes_from_config(tmp_path) -> None:
-    # fit 模板默认就是半头壳前向；实例/覆盖仍可关闭。
+    # 当前 clean baseline 默认关闭前后表面分离；实例/覆盖仍可开启。
     s = build_settings(_args(), _cfg(tmp_path))
-    assert s.update_front_only is True
-    cfg = _cfg(tmp_path, **{"train.pipeline.update_front_only": False})
-    assert build_settings(_args(), cfg).update_front_only is False
+    assert s.update_front_only is False
+    cfg = _cfg(tmp_path, **{"train.pipeline.update_front_only": True})
+    assert build_settings(_args(), cfg).update_front_only is True
+
+
+def test_repair_stage_is_a_clean_baseline(tmp_path) -> None:
+    from live3dgsavatar.pipeline.stages import load_stage
+
+    cfg = _cfg(tmp_path)
+    apply_recipe(cfg, load_stage("repair"))
+    s = build_settings(_args(), cfg)
+    assert s.update_front_only is False
+    spec = GeometrySpec.from_config(cfg)
+    assert not spec.active
+    assert spec.offset_smooth == pytest.approx(0.0)
+    assert spec.scale_smooth == pytest.approx(0.0)
+    assert spec.scale_soft == pytest.approx(0.0)
+    assert spec.color_smooth == pytest.approx(0.0)
+    assert spec.basis_energy == pytest.approx(0.0)
+    assert spec.basis_energy_rotation == pytest.approx(0.0)
+    assert spec.basis_energy_color == pytest.approx(0.0)

@@ -59,7 +59,7 @@ regularization                 参数域正则/约束/后处理
 | `training.loop.prefetch_workers` / `max_frames` | 取数 |
 | `training.optimization.scene_extent` | 位置类学习率的场景尺度 |
 | `training.optimization.lr_scale` / `blend_start` | 全组 lr 缩放、基混合起点 |
-| `training.optimization.update_front_only` | 训练半头壳：前向只保留朝向相机的高斯（背面 opacity=0），训练/验证都不再由背面补洞（默认 true；`fit_template`） |
+| `training.optimization.update_front_only` | 训练半头壳：前向只保留朝向相机的高斯（背面 opacity=0），训练/验证都不再由背面补洞（当前模板为干净基线，默认 false） |
 | `training.optimization.lr.<group>.start` / `.final` / `.steps` | 逐组初始 lr、衰减终点、衰减步数（`.final: null`=常数；给了非空 `.final` 必须给 `.steps`） |
 | `training.optimization.freeze.<group>` | 按 `ParameterPlan` 参数组冻结；true=不进优化器 |
 | `training.split.mode` / `monitor_frames` / `test_ratio` | 训练/监控划分 |
@@ -110,6 +110,8 @@ regularization
   推断全局 alpha/扩散的范围。
 - 没有公开的 `geometry.enabled`；要关闭某个 loss 把权重设 0。
   `ScaleCap` / `OffsetBound` / `OpacityFloor` 属于各自域的 `constraint`，每步执行。
+- 当前 `fit_template` / `repair_template` 为干净基线：`regularization` 的
+  `loss` 权重、`constraint` 和 `post_step` 均为 0；需要时显式开启。
 
 | 路径 | 含义 |
 |---|---|

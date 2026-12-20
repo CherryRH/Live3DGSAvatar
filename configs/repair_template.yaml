@@ -154,7 +154,7 @@ regularization:
 
   position:
     loss:
-      smooth: 0.001
+      smooth: 0.0
       smooth_normal: 0.0
       smooth_tangent: 0.0
       basis_smooth: 0.0
@@ -172,7 +172,7 @@ regularization:
 
   scale:
     loss:
-      smooth: 0.001
+      smooth: 0.0
       soft: 0.0
       soft_mm: 4.0
     constraint:
@@ -200,5 +200,5 @@ regularization:
   basis:
     loss:
       energy: 0.0
-      rotation: 0.1
-      color: 1.0
+      rotation: 0.0
+      color: 0.0
