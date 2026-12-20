@@ -363,3 +363,7 @@ datasets/074_allcams/
 - 生成脚本：本地 `tmp/build_074_allcams.py`（一次性；把各相机的 mask/图像/
   逐帧相机拼起来）。上限模型与基线对比见
   [`report/2026-12-17-allcams-monocular-upper-bound.md`](../report/2026-12-17-allcams-monocular-upper-bound.md)。
+- 2026-12-20 按同一协议重建了本地 `datasets/074_allcams/`（5616 帧、16×351；
+  `test -> ../074/test`）。`source.json` 的 `camera` 仍是“每帧真实
+  `K_frames/w2c_frames`”，不是把所有帧硬套 camera 8；训练/测试相机口径与
+  上面的上限实验一致。图像是硬链接，不额外复制 2.6 GB 像素。
