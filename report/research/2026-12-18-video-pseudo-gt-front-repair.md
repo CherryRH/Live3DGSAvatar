@@ -3,7 +3,7 @@
 > **历史实验**：随后用户清掉了旧 `datasets/074`、旧 `avatars/074` 和
 > `models`，并决定当前 074 从原始 images 用 RDF 重建 stock FLAME 头壳；
 > 旧的 static_offset 数据集和本报告的 `front/repair` 均不再是当前产物。
-> 当前状态见 [`report/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)。
+> 当前状态见 [`report/research/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)。
 
 ## 结论
 
@@ -79,9 +79,9 @@ head 版 monitor 与 360° 观感都更合理，最终保留在 `front`。
 
 ## 视觉
 
-- [head 版：pseudo-GT / fit / repair 的 0°/90°/180°/270°](../tmp/inspect/video_vs_fit_repair_head.jpg)
-- [orbit 版对照](../tmp/inspect/video_vs_fit_repair_orbit.jpg)
-- [生成视频抽帧](../tmp/inspect/074-sdw-generated-sheet.jpg)
+- [head 版：pseudo-GT / fit / repair 的 0°/90°/180°/270°](../../tmp/inspect/video_vs_fit_repair_head.jpg)
+- [orbit 版对照](../../tmp/inspect/video_vs_fit_repair_orbit.jpg)
+- [生成视频抽帧](../../tmp/inspect/074-sdw-generated-sheet.jpg)
 
 head 版背面已经有头发纹理，但背面/侧后仍有白色破洞；这些区域主要是
 FLAME 表面之外的头发体积，当前监督仍以 FLAME 表面与 repair mask 的交集为主。

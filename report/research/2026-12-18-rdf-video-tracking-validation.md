@@ -2,7 +2,7 @@
 
 > **历史验证**：该验证使用的是旧的 `datasets/074` 背景；用户随后清掉旧
 > 数据集/模型，当前 074 已按 images-only RDF 重建（见
-> [`report/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)）。
+> [`report/research/2026-12-19-074-rdf-images-only.md`](2026-12-19-074-rdf-images-only.md)）。
 
 ## 结论
 
@@ -65,7 +65,7 @@ RDF 环境原本跑不起来；这次补齐了：
   - `x (193, 118)`：`[exp 100][pose 15][trans 3]`
   - `identity (300,)`、`K/w2v`、`image_names`
 - 可视化：`tmp/rdf_074cam.mp4`
-- 抽帧：[正脸/右侧/背面/左侧/左前](../tmp/inspect/rdf_074cam_overlay_strip.jpg)
+- 抽帧：[正脸/右侧/背面/左侧/左前](../../tmp/inspect/rdf_074cam_overlay_strip.jpg)
 
 ## 5 点误差（074 相机运行）
 

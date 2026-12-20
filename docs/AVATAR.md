@@ -1,7 +1,7 @@
 # avatar 包
 
 一个 **avatar 目录 = 一次训练的全部产物**。设计动机与取舍见
-[`report/2026-12-13-avatar-redesign.md`](../report/2026-12-13-avatar-redesign.md)；
+[`docs/ISSUES.md`](ISSUES.md)；
 本文件只描述**当前实现**（`fit`/`repair` 已通，首次 `fit` 自动初始化；`extend`/`hotfix` 未接入）。
 
 ## 1. 目录

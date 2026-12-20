@@ -119,11 +119,11 @@ HairOrbit 使用 WAN 视频扩散，在 Q/K/V/O 与 FFN 上做 LoRA，训练数�
 - `datasets/074_allcams`：16 相机 × 351 帧，前向 ±49° 弧，无后脑；
 - `avatars/074/allcams`：全相机拟合上限（样本内），多相机 200 帧 PSNR 中位 32.60，
   但 4,077 个高斯仍未被观测（详见
-  [`report/2026-12-17-allcams-monocular-upper-bound.md`](2026-12-17-allcams-monocular-upper-bound.md)）；
+  [`report/research/2026-12-17-allcams-monocular-upper-bound.md`](2026-12-17-allcams-monocular-upper-bound.md)）；
 - `avatars/074/front`：单相机基线；`sample` 阶段当前 UV 先验在后脑选择 skin，
   这是本计划要绕开的问题（详见 `docs/ISSUES.md` 的 sample UV prior 记录）；
 - 历史 SyncFix / mask_diffusion 对照见
-  [`report/2026-11-16.md`](2026-11-16.md)：mask 局部重绘与 SyncFix 接近，但当前
+  [`report/weekly/2026-11-16.md`](../weekly/2026-11-16.md)：mask 局部重绘与 SyncFix 接近，但当前
   SyncFix 仍缺少人体先验、target mask 和身份条件。
 
 ### 4.2 数据缺口

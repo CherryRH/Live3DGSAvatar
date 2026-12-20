@@ -61,4 +61,4 @@ RGBA images 的 alpha 已经给出 GT 前景，`full` 的 alpha 目标与 fg 等
 重新训练了 `front/fit`（4000 步）。该版本的 16 相机指标为 PSNR 22.29/22.89、
 SSIM 0.7253/0.7354、LPIPS 0.1823/0.2105；camera 8 `PSNR(mask) 34.49`、
 `PSNR(full) 20.87`。同时头发边缘出现白色尖刺；根因诊断见后续记录
-[`report/2026-12-19-074-full-hair-spikes.md`](2026-12-19-074-full-hair-spikes.md)。
+[`report/research/2026-12-19-074-full-hair-spikes.md`](2026-12-19-074-full-hair-spikes.md)。

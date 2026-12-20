@@ -68,7 +68,7 @@
 - **结论**：记录为后期重要课题，暂不解决；先保证几何与完整流程跑通。
   后续优先选光照条件更好的公开数据集（如 NeRSemble）验证，再决定是否需要
   多视角/静态颜色基约束。细节见
-  [`report/2026-12-14-anisotropy-scatter-root-cause.md`](../report/2026-12-14-anisotropy-scatter-root-cause.md)。
+  [`report/research/2026-12-14-anisotropy-scatter-root-cause.md`](../report/research/2026-12-14-anisotropy-scatter-root-cause.md)。
 
 ## I-2026-12-15-smooth-reg-tradeoff  **待定**
 
@@ -78,7 +78,7 @@
   1.32→0.052、`color_b` 0.037→0.010；但 PSNR 中位 28.87→28.79、
   SSIM 中位 0.9127→0.9067、锐度中位 4.30→4.05，±90 head/neck
   alpha 覆盖率下降，opacity 中位 0.5→0.204。详见
-  [`report/2026-12-15-smooth-regularizers.md`](../report/2026-12-15-smooth-regularizers.md)。
+  [`report/research/2026-12-15-smooth-regularizers.md`](../report/research/2026-12-15-smooth-regularizers.md)。
 - **判断**：四项一起开，尚未逐项消融；颜色平滑 0.05 与残差能量 0.01
   可能偏强，且 opacity 下降主要发生在 seen 行、不是扩散直接造成。
   颈部侧面大部分仍在 `head` mask 外，现有正则不能代替 neck mask/growth。
@@ -96,7 +96,7 @@
   `default_floor` 早停 6000 步，PSNR 30.02 / SSIM 0.9349 / LPIPS 0.0210；
   只加法向平滑 `smooth_normal=3e-4` 的 `default_norm` 也降到 30.21 /
   0.9377 / 0.0225，但 offset 邻域差 p90 24.55→19.01 mm。详见
-  [`report/2026-12-16-scale-opacity-floor.md`](../report/2026-12-16-scale-opacity-floor.md)。
+  [`report/research/2026-12-16-scale-opacity-floor.md`](../report/research/2026-12-16-scale-opacity-floor.md)。
 - **判断**：scale 的低值主要是头部五官的最薄轴各向异性，不是整体尺度；
   opacity 才是大面积趋零（尤其 neck，几乎全部）。硬下限和法向平滑都
   改善几何指标，但当前权重下牺牲重建指标，尚未找到两者都改善的配置。
@@ -113,7 +113,7 @@
   连 neck/unseen 一起抬。`skin_offset_mm` 不 gate opacity floor/diffusion，
   `geometry.start` 不 gate constraint，`geometry.enabled=false` 也不关闭
   `ScaleCap`/`OpacityFloor`。详见
-  [`report/2026-12-16-hard-back-of-head.md`](../report/2026-12-16-hard-back-of-head.md)。
+  [`report/research/2026-12-16-hard-back-of-head.md`](../report/research/2026-12-16-hard-back-of-head.md)。
 - **判断**：代码路径是显式的，但配置分组把几何、外观、alpha 和后处理混在
   `geometry` 层，容易误判作用域；不是当前结果错误，而是后续调参风险。
 - **选项**：A 把共享块改名为 `regularization.uv`，参数域提到顶层；
@@ -151,8 +151,7 @@
   参考图有序、单侧一次 forward、manifest 记录判据；crh 重跑：26 张、衣领无洞。
   修复图用 submodule 版 SyncFix（refs 补丁生效）重生成后，repair 29.65 dB；
   再做"软 alpha + un-composite + 边缘去背景"去灰边后 **30.02 dB**（score 31.98）。
-- **下一步**：P1 身份/外观一致性（insightface 已具备）+ 跨视图 CVSC；详见
-  [`report/2026-12-13-syncfix-plan.md`](../report/2026-12-13-syncfix-plan.md)。
+- **下一步**：P1 身份/外观一致性（insightface 已具备）+ 跨视图 CVSC。
 - **2026-12-14 更新**：`repair.mask` 默认改 `auto`（BiRefNet matte ∪ 背景色键，
   SyncFix 只出 RGB，透明背景由后处理给）；repair 模板加 `lr_scale: 0.2`
   （全 lr 重启会把 fit 外观带偏，user-01 实测 29.65 → 31.80 dB）。
@@ -240,7 +239,7 @@
   head 版 360° 背面/侧面已变成头发，但仍有白色破洞；orbit 版 PSNR/SSIM
   更高（23.53/24.50）但 360° 背面不可用。因此尚未达到“非常好”，下一步需要
   头/发 mask、覆盖加密或逐帧姿态/对齐验证；暂不设为默认。详见
-  [`report/2026-12-18-video-pseudo-gt-front-repair.md`](../report/2026-12-18-video-pseudo-gt-front-repair.md)。
+  [`report/research/2026-12-18-video-pseudo-gt-front-repair.md`](../report/research/2026-12-18-video-pseudo-gt-front-repair.md)。
 - **后续 RDF 验证**：用 RDF offline tracker（vits）在 193 帧对齐视频上跑，
   193/193 帧有结果；固定 074 的 `K/w2v` 后输出 074 世界的逐帧 5023 顶点
   （`tmp/rdf_074cam.npz`）。正脸 5 点 landmark 约 7.7–8.2 px，侧脸约
@@ -249,7 +248,7 @@
   5.5 mm 的顶点差。结论：逐帧跟踪可行，但下一步应先把它做成与 `datasets/074`
   并列的逐帧伪GT数据（mesh/blend_weight/K/w2v），并决定 identity/尺度对齐；
   仍不重训。详见
-  [`report/2026-12-18-rdf-video-tracking-validation.md`](../report/2026-12-18-rdf-video-tracking-validation.md)。
+  [`report/research/2026-12-18-rdf-video-tracking-validation.md`](../report/research/2026-12-18-rdf-video-tracking-validation.md)。
 - **当前状态**：用户随后清掉旧 `datasets/074`、`avatars/074` 和 `models`，
   先按下一节从 images 重建 RDF 头壳；视频伪GT暂不进入当前训练。
 - **2026-12-19 ±90° 复验**：在当前 clean fit 上只取 `abs(yaw)<=90°` 的
@@ -259,7 +258,7 @@
   0.1885→0.1949 变差；camera 8/full 图明显改善、白色背面尖刺消失。
   repair 同时把 `update_front_only` 改为 false，生成帧贡献尚未隔离；下一步
   需要同一设置下不加生成帧的对照。详见
-  [`report/2026-12-19-074-video-repair-pm90.md`](../report/2026-12-19-074-video-repair-pm90.md)。
+  [`report/research/2026-12-19-074-video-repair-pm90.md`](../report/research/2026-12-19-074-video-repair-pm90.md)。
   同时修复了 repair 分支在 `mask.kind=full` 时误读 mask 文件的问题
   （loss 仍按 full；`MixedHardSource` 的内部 surface 字段回退到 surface mask）。
 
@@ -293,7 +292,7 @@
     PSNR 中位/均值 **23.29 / 24.09 dB**，SSIM 0.6947 / 0.7118，LPIPS
     0.0819 / 0.0963；camera 8 `PSNR(mask) 34.38`。单目 RDF 的 14.75/16.38
     已保留为对照。详见
-    [`report/2026-12-19-074-rdf-multiview.md`](../report/2026-12-19-074-rdf-multiview.md)。
+    [`report/research/2026-12-19-074-rdf-multiview.md`](../report/research/2026-12-19-074-rdf-multiview.md)。
   - mask 路线：`fg` 最后没有采用（RGBA images 的 alpha 已经给出 GT 前景；
     `full` 的 alpha 目标与其等价，若要排除背景光度项可设 `mask_weight=0`）。
     fg 的代码/资产已撤回，保持旧 `full` / `head`。用户随后把两个模板改成
@@ -302,6 +301,8 @@
 
 ## I-2026-12-19-074-full-hair-spikes  **进行中**
 
+- **2026-12-21**：fit/repair 模板恢复干净基线（`update_front_only=false`，正则
+  权重全 0）；以下诊断针对此前训练的 074 模型，不回训。
 - **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，
   novel view 的头发边缘出现白色尖刺；camera 8 `PSNR(mask)=34.49`，
   16 相机 PSNR 中位/均值 22.29/22.89，LPIPS 0.1823/0.2105。
@@ -327,4 +328,4 @@
   并增加训练 yaw 覆盖。
   不需要对 074 做 hard-alpha/head-crop。
 - **结论**：待定；先对齐 frontface 渲染口径；详见
-  [`report/2026-12-19-074-full-hair-spikes.md`](../report/2026-12-19-074-full-hair-spikes.md)。
+  [`report/research/2026-12-19-074-full-hair-spikes.md`](../report/research/2026-12-19-074-full-hair-spikes.md)。

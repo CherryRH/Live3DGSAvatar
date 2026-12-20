@@ -19,7 +19,7 @@
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（subject→name→stage），网格视图保留；见 `docs/APP.md` |
 | `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`/`qwen_inpaint.py`；其余入口已进 `src/` 或 `experiments/` |
 | `submodules/` | **git submodules** | `SyncFix`、`RealDenseFace`（RDF）、`nersemble-data`、`nvdiffrast`、`fused-ssim`；`diff-gaussian-rasterization` 仍是 vendored（RGBAvatar 改版无独立上游）。权重/数据不入库，见 `submodules/ATTRIBUTION.md` |
-| `report/` | 入库 | 只入库 `*.md`；图/视频/幻灯片不入库 |
+| `report/` | 入库 | 只入库 `*.md`；周报在 `weekly/`，研究记录在 `research/`；图/视频/幻灯片不入库 |
 
 参数**目标**是唯一来源：`configs/<stage>_template.yaml` + 用户 `--config` 覆盖 →
 `pipeline/settings.py`（未登记键直接报错）→ `TrainSettings`。
@@ -111,4 +111,5 @@ CUDA 扩展只在 `core/render/{rasterizer,faceid,normals}.py` 与
 | `CONFIG.md` | 每个键的语义/默认值/归属 | 实现细节 |
 | `EVALUATION.md` | 指标定义、口径、报告字段 | 模型好坏 |
 | `ISSUES.md` | 决策、已知问题、债务期限 | API 教程 |
-| `report/` | 日期化实验/周报 | 现行契约 |
+| `report/weekly/` | 周报、组会汇报 | 现行契约、研究记录 |
+| `report/research/` | 日期化实验、诊断、计划 | 现行契约、周报 |

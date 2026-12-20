@@ -31,7 +31,7 @@ MICA 也分发同一份），不需要重新训练语义分割。它包含 `eye_
 | 未观测 scalp 中 hair | 356 / 11,730 | 503 / 11,730 | **11,730 / 11,730** |
 
 后脑（yaw 180°）不再是肤色，见
-[四视角对比](../tmp/inspect/074-front-sample-yaw.png)
+[四视角对比](../../tmp/inspect/074-front-sample-yaw.png)
 （上=fit，下=sample；含 0/-90/+90/180）。
 
 ## 先例与来源

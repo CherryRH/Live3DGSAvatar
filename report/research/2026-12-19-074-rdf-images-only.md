@@ -2,7 +2,7 @@
 
 > **已被下一步取代**：该版本的 16 台测试相机共享的是 camera 8 单目 RDF
 > 几何，多相机只有 14.75/16.38 dB。随后改为 16 台相机联合 RDF 多视角跟踪，
-> 当前结果见 [`report/2026-12-19-074-rdf-multiview.md`](2026-12-19-074-rdf-multiview.md)。
+> 当前结果见 [`report/research/2026-12-19-074-rdf-multiview.md`](2026-12-19-074-rdf-multiview.md)。
 
 ## 结论
 
@@ -64,7 +64,7 @@ datasets/074/
     cam_00/ ... cam_15/ 16 台，各 351 帧
 ```
 
-RDF 在 camera 8 上的可视化：[正脸/侧面/表情帧的网格叠加](../tmp/inspect/rdf074cam8_vitb_strip.jpg)。
+RDF 在 camera 8 上的可视化：[正脸/侧面/表情帧的网格叠加](../../tmp/inspect/rdf074cam8_vitb_strip.jpg)。
 
 ## fit 训练
 

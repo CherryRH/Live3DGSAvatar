@@ -182,7 +182,7 @@ seed、峰值显存与耗时；`--save-generated` 可保存未合成的原生成
   明确“不要生成脸”、去掉参考图或先把源 mask 填黑都未解决。小 mask（0°/±60°）
   则几乎不改变画面，本次也没有显示可见增益。当前不能直接当后脑生成器；
   多角度演示记录见
-  [`report/2026-12-20-front-qwen-inpaint-demo.md`](../report/2026-12-20-front-qwen-inpaint-demo.md)。
+  [`report/research/2026-12-20-front-qwen-inpaint-demo.md`](../report/research/2026-12-20-front-qwen-inpaint-demo.md)。
 - Transformers 5.x 把视觉塔命名为 `model.visual.*`，而 Unsloth checkpoint 的
   `llm_int8_skip_modules` 只有 `visual`；loader 会显式补 `model.visual`，
   否则视觉塔会被误换成 4-bit Linear 并在 forward 报 FP4 状态错误。
