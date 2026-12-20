@@ -10,12 +10,14 @@ pipeline/      参数解析（settings/context/job）、训练编排（train_hea
 evaluation/    评测与报告
 avatar/        产品层：avatar 包（profile/目录/阶段/加载）
 repair/        修复图生成（原 scripts/make_repairs.py）
+inpaint/       Qwen-Image-Edit-2511 图像补全（独立 venv/权重；不进入训练/评测路径）
 app/ tracking/ GUI 与实时驱动
 commands/      argparse 薄壳（avatar / render_test / build_dataset …）
 ```
 
 依赖单向：`app → avatar → pipeline → data/training/evaluation → core`。
 侧链：`avatar → repair → pipeline`（修复图生成）、`evaluation → tracking`（视角/驱动）、
+`inpaint`（独立生成环境，只读配置）、
 `config/`（路径与配置读取，被各层只读使用）。
 `core/` 禁止 import 上层、禁止文件 IO（由 `tests/unit/test_architecture.py` 强制）。
 
@@ -53,6 +55,7 @@ configs/system.yaml + render.yaml + dataset.yaml + local.yaml
 | `src/live3dgsavatar/{core,data,training,pipeline,evaluation}` | 内核 |
 | `src/live3dgsavatar/avatar` | avatar 包（阶段、契约、加载） |
 | `src/live3dgsavatar/repair` | 修复图生成 |
+| `src/live3dgsavatar/inpaint` | Qwen-Image-Edit-2511 补全（独立环境） |
 | `src/live3dgsavatar/app` | GUI/实时服务（已接 avatar 目录） |
 | `configs` `configs/instances` | 训练参数模板/用户覆盖 |
 | `experiments/` | 已隔离：unified、growth、torso 及其配置/文档/测试 |

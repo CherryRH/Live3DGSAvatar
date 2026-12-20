@@ -83,6 +83,7 @@ python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mo
 | `./avatar.sh` | 唯一训练/评测入口（fit/repair、eval、import、copy、verify、gc） |
 | `python scripts/render_test.py` | 直接评测某个 PLY（旧模型对照/临时实验） |
 | `python scripts/build_dataset.py` | 构建数据集（视频 → 帧/mask/缓存） |
+| `./qwen_inpaint.sh` | Qwen-Image-Edit-2511 补全（独立环境；见 `docs/INPAINT.md`） |
 
 ## 配置
 
@@ -110,6 +111,7 @@ python scripts/render_test.py --subject <对象> --work-name <版本> --frame-mo
 - [`experiments/docs/GROWTH.md`](experiments/docs/GROWTH.md)：自由高斯生长（已隔离）
 - [`experiments/docs/UNIFIED.md`](experiments/docs/UNIFIED.md)：复合拓扑（已隔离）
 - [`docs/APP.md`](docs/APP.md) / [`docs/TRACKING.md`](docs/TRACKING.md)：GUI 与实时驱动
+- [`docs/INPAINT.md`](docs/INPAINT.md)：Qwen-Image-Edit-2511 补全部署与用法
 - [`docs/ISSUES.md`](docs/ISSUES.md)：决策、历史、已知问题
 
 ## 目录

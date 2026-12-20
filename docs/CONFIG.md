@@ -4,7 +4,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `configs/system.yaml` | 路径、设备、默认训练阶段（`avatar.default_stage`）、SyncFix、tracking、GUI |
+| `configs/system.yaml` | 路径、设备、默认训练阶段（`avatar.default_stage`）、SyncFix、inpaint、tracking、GUI |
 | `configs/render.yaml` | 渲染默认值 |
 | `configs/dataset.yaml` | 数据集构建口径 |
 | `configs/fit_template.yaml` | fit 阶段**完整默认参数** + `structure`（首次 fit 写入 profile） |
@@ -166,3 +166,19 @@ repair 模板额外有 `training.densify`（默认 `enabled: false`）与
 （与画面中头部的视觉转向相反，由构建脚本负责符号）。`source=syncfix` 只允许
 `motion=head`。运动语义应先用 face/FLAME landmark 对比确认；当前 Seedance
 视频按 `head` 训练，真正的相机轨道视频才用 `orbit`。
+
+## 5. inpaint（Qwen-Image-Edit-2511）
+
+独立生成环境，不属于训练/评测参数。默认值和权重布局如下；命令/环境见
+[`INPAINT.md`](INPAINT.md)。
+
+| 键 | 含义 |
+|---|---|
+| `model_dir` | 权重根目录（相对仓库根）；`LIVE3DGS_INPAINT_MODEL_DIR` 可覆盖 |
+| `official_dir` | 官方 `Qwen/Qwen-Image-Edit-2511` 的小组件目录（相对 `model_dir`） |
+| `transformer` | GGUF transformer 文件（相对 `model_dir`） |
+| `text_encoder_dir` | Qwen2.5-VL-7B-Instruct 文本编码器目录（相对 `model_dir`） |
+| `offload` | 是否用 `enable_model_cpu_offload()` 按需上 GPU |
+| `vae_tiling` | 是否对 VAE 解码分块，降低峰值显存 |
+| `steps` / `true_cfg_scale` / `seed` | 默认扩散步数、CFG、随机种子 |
+| `prompt` / `negative_prompt` | 默认提示词；命令行 `--prompt` 可覆盖 |
