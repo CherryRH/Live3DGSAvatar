@@ -60,3 +60,16 @@ opacity_used = opacity * stop_gradient(w)
 - 新 fit showcase：`report/img/2026-12-21-front-soft-fit-showcase.png`
 - 新 repair showcase：`report/img/2026-12-21-front-soft-repair-showcase.png`
 - 代码提交：`f4f2a04 feat(training): add soft front-only gradient weighting`
+
+## 结论（2026-12-21 19:05）
+
+soft front 不再作为后续方案。相对旧 `074/front`，它的全渲染指标有提升，但视觉上没有达到目标：
+
+- 后脑颜色仍然混乱，说明权重衰减不能补上真实观测；
+- 耳廓、五官局部在某个视角背向时，仍可能是另一目标视角的真实表面；按当前视角朝向衰减梯度会误伤这些需要更新的高斯；
+- 权重只改变更新强度，没有解决“哪些表面被哪些视角真正观测”的问题。
+
+后续只保留两个方向：
+
+1. **全梯度正常更新**：`update_front_only=false`、`soft_front_only=false`，不按视角裁剪梯度；这是当前最干净的训练基线，但要改善 ±40–60° 仍需要该范围的真实相机/头姿覆盖。
+2. **保留 front 时，把 novel-view 做成真正观察全部高斯的独立分支**：主前向仍可 frontface 以保证正面干净，但 novel-view 的前向必须传入全部高斯，不能用 frontface 再裁一次；同时需要让 spill/负向约束能覆盖实心高但不误伤合法头发。它只能约束可见性/透明度，不能凭空白生成未观测后脑的颜色。
