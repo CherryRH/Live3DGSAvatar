@@ -60,6 +60,7 @@ regularization                 参数域正则/约束/后处理
 | `training.optimization.scene_extent` | 位置类学习率的场景尺度 |
 | `training.optimization.lr_scale` / `blend_start` | 全组 lr 缩放、基混合起点 |
 | `training.optimization.update_front_only` | 训练半头壳：前向只保留朝向相机的高斯（背面 opacity=0），训练/验证都不再由背面补洞（当前模板为干净基线，默认 false） |
+| `training.optimization.soft_front_only` | 软前向权重：前面和垂直方向权重 1，从垂直开始按 smoothstep 平滑降到反向 0；前向 opacity 与梯度同权重，权重不回传几何（与 `update_front_only` 互斥，默认 false） |
 | `training.optimization.lr.<group>.start` / `.final` / `.steps` | 逐组初始 lr、衰减终点、衰减步数（`.final: null`=常数；给了非空 `.final` 必须给 `.steps`） |
 | `training.optimization.freeze.<group>` | 按 `ParameterPlan` 参数组冻结；true=不进优化器 |
 | `training.split.mode` / `monitor_frames` / `test_ratio` | 训练/监控划分 |

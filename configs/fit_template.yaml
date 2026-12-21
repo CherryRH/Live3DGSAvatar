@@ -43,8 +43,11 @@ training:
     scene_extent: 1.0
     lr_scale: 1.0
     blend_start: 0
-    # 训练时只让朝向相机的绑定面高斯接收梯度；渲染仍用全部高斯。
+    # 硬 front-only：前向只保留朝向相机的高斯（背面 opacity=0 且不接收梯度）。
+    # 与下面互斥；本模板为干净基线，默认关闭。
     update_front_only: false
+    # 软 front-only：前面和垂直方向权重 1，从垂直平滑到反向 0；前向与梯度同权重。
+    soft_front_only: false
     # 各组学习率计划。start=初始 lr；final=衰减终点（null=常数）；
     # steps=指数衰减步数。scene_extent 只缩放 xyz/xyz_b。
     lr:

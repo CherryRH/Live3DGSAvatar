@@ -28,6 +28,14 @@ def test_forward_bundle_front_only_applies_to_train_and_eval() -> None:
     assert bundle.base_eval.frontface is True
 
 
+def test_forward_bundle_soft_front_only_applies_to_train_and_eval() -> None:
+    bundle = ForwardBundle.from_setup(RenderSetup(soft_front_only=True))
+    assert bundle.base_train.soft_front_only is True
+    assert bundle.base_train.frontface is False
+    assert bundle.base_eval.soft_front_only is True
+    assert bundle.base_eval.frontface is False
+
+
 # ----------------------------------------------------------------- 夹具 --
 
 def _camera(w=8, h=8):

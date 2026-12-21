@@ -171,3 +171,94 @@ def test_forward_avatar_update_front_only_zeroes_back_opacity() -> None:
     assert captured
     assert float(captured[0].opacity[0, 0].item()) == 1.0
     assert float(captured[0].opacity[0, 1].item()) == 0.0
+
+
+def test_soft_frontface_weights_side_and_back_by_angle() -> None:
+    """软 front-only：前面/垂直=1，120°=0.5，反向=0，且权重作用到梯度。"""
+    from live3dgsavatar.core.render.frontface import (
+        frontface_mask, frontface_weight_mask, soft_frontface_gaussians)
+    from live3dgsavatar.core.types import Camera, GaussianSet, Mesh
+
+    verts = torch.tensor([[
+        [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0],          # +z
+        [0.0, -1.0, -2.0], [0.0, 1.0, -2.0], [0.0, 0.0, -1.0],         # +x
+        [-1.0, -1.0, 1.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0],          # -z
+        [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.0, 0.8660254],       # cos=-0.5
+    ]])
+    faces = torch.tensor([[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]])
+    mesh = Mesh(verts=verts, faces=faces, uvs=torch.zeros(12, 2),
+                uv_faces=faces)
+    K = torch.tensor([[[50.0, 0.0, 4.0], [0.0, 50.0, 4.0], [0.0, 0.0, 1.0]]])
+    camera = Camera(K=K, w2c=torch.eye(4)[None], width=8, height=8)
+    xyz = torch.tensor([[[0.0, 0.0, -2.0]] * 4])
+    opacity = torch.ones(1, 4, 1)
+    gaussians = GaussianSet(
+        xyz=xyz,
+        rotation=torch.tensor([[[1.0, 0.0, 0.0, 0.0]] * 4]),
+        scaling=torch.tensor([[[0.01, 0.01, 0.0001]] * 4]),
+        opacity=opacity.clone().requires_grad_(True),
+        color=torch.zeros(1, 4, 1, 3),
+        space="world")
+
+    weights = frontface_weight_mask(gaussians, camera, mesh,
+                                    torch.tensor([0, 1, 2, 3]))
+    assert torch.allclose(
+        weights, torch.tensor([[1.0, 1.0, 0.0, 0.5]]), atol=1e-6)
+    assert frontface_mask(gaussians, camera, mesh,
+                          torch.tensor([0, 1, 2, 3])).tolist() == [
+                              [True, False, False, False]]
+
+    out = soft_frontface_gaussians(gaussians, camera, mesh,
+                                   torch.tensor([0, 1, 2, 3]))
+    assert torch.allclose(opacity, torch.ones_like(opacity))
+    assert torch.allclose(
+        out.opacity, torch.tensor([[[1.0], [1.0], [0.0], [0.5]]]))
+    out.opacity.sum().backward()
+    assert torch.allclose(
+        gaussians.opacity.grad,
+        torch.tensor([[[1.0], [1.0], [0.0], [0.5]]]))
+
+
+def test_forward_avatar_soft_front_keeps_side_but_freezes_back() -> None:
+    """软 front-only 在 forward_avatar 中生效：侧面仍参与，反向冻结。"""
+    from live3dgsavatar.core.types import (Camera, GaussianSet, Mesh,
+                                          RenderOutput)
+    from live3dgsavatar.training.forward import ForwardOptions, forward_avatar
+
+    verts = torch.tensor([[
+        [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0],      # +z
+        [-1.0, -1.0, 1.0], [0.0, 1.0, 1.0], [1.0, -1.0, 1.0],      # -z
+        [0.0, -1.0, -2.0], [0.0, 1.0, -2.0], [0.0, 0.0, -1.0],     # +x
+    ]])
+    faces = torch.tensor([[0, 1, 2], [3, 4, 5], [6, 7, 8]])
+    mesh = Mesh(verts=verts, faces=faces, uvs=torch.zeros(9, 2),
+                uv_faces=faces)
+    K = torch.tensor([[[50.0, 0.0, 4.0], [0.0, 50.0, 4.0], [0.0, 0.0, 1.0]]])
+    camera = Camera(K=K, w2c=torch.eye(4)[None], width=8, height=8)
+    gs = GaussianSet(
+        xyz=torch.tensor([[[0.0, 0.0, -2.0]] * 3]),
+        rotation=torch.tensor([[[1.0, 0.0, 0.0, 0.0]] * 3]),
+        scaling=torch.tensor([[[0.01, 0.01, 0.0001]] * 3]),
+        opacity=torch.ones(1, 3, 1), color=torch.zeros(1, 3, 1, 3),
+        space="world")
+
+    class _Avatar:
+        binding_face_id = torch.tensor([0, 1, 2])
+
+        def deform(self, mesh, blend_weight=None, use_cuda_kernel=False):
+            return gs
+
+    captured = []
+
+    class _Rasterizer:
+        def render(self, gaussians, camera, bg_color, target_image=None):
+            captured.append(gaussians)
+            return RenderOutput(color=torch.zeros(1, 3, 8, 8),
+                                alpha=torch.ones(1, 1, 8, 8))
+
+    forward_avatar(_Avatar(), _Rasterizer(), mesh, None, camera,
+                   torch.zeros(3), options=ForwardOptions(
+                       build_graph=True, soft_front_only=True))
+    assert captured
+    assert torch.allclose(
+        captured[0].opacity.flatten(), torch.tensor([1.0, 0.0, 1.0]))

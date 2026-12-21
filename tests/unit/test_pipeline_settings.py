@@ -340,6 +340,22 @@ def test_update_front_only_comes_from_config(tmp_path) -> None:
     assert build_settings(_args(), cfg).update_front_only is True
 
 
+def test_soft_front_only_comes_from_config(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.soft_front_only is False
+    cfg = _cfg(tmp_path, **{"train.pipeline.soft_front_only": True})
+    assert build_settings(_args(), cfg).soft_front_only is True
+
+
+def test_front_modes_are_mutually_exclusive(tmp_path) -> None:
+    cfg = _cfg(tmp_path, **{
+        "train.pipeline.update_front_only": True,
+        "train.pipeline.soft_front_only": True,
+    })
+    with pytest.raises(SystemExit, match="不能同时启用"):
+        build_settings(_args(), cfg)
+
+
 def test_repair_stage_is_a_clean_baseline(tmp_path) -> None:
     from live3dgsavatar.pipeline.stages import load_stage
 
