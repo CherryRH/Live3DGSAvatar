@@ -5,9 +5,6 @@ RGBAvatar/3DGS 的高斯没有天然背面剔除；背面高斯可能在正面�
 最短轴和相机方向做点积，只保留朝向
 相机的高斯不透明度。
 
-除了硬 frontface，还提供软 front-only：前面和垂直方向权重为 1，
-从垂直方向开始平滑降到相反方向为 0。权重对梯度也生效，因此侧面/背面
-高斯仍能收到按角度衰减的更新信号。
 """
 
 from __future__ import annotations
@@ -19,8 +16,7 @@ import torch.nn.functional as F
 
 from ..types import Camera, GaussianSet
 
-__all__ = ["frontface_weight_mask", "soft_frontface_gaussians",
-           "frontface_mask", "frontface_gaussians", "detach_back_gaussians"]
+__all__ = ["frontface_mask", "frontface_gaussians", "detach_back_gaussians"]
 
 
 def _quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
@@ -76,25 +72,6 @@ def frontface_mask(gaussians: GaussianSet, camera: Camera,
                    mesh=None, face_id=None) -> torch.Tensor:
     """哪些高斯朝向相机；`[B,N]` bool。绑定行用面法线，未绑定行用最扁轴。"""
     return _front_cos(gaussians, camera, mesh, face_id) > 0
-
-
-def frontface_weight_mask(gaussians: GaussianSet, camera: Camera,
-                          mesh=None, face_id=None) -> torch.Tensor:
-    """按朝向的软权重；正面和垂直=1，从垂直平滑降到反向=0。
-
-    权重只用于把梯度按方向衰减，不引入额外的几何目标：调用方应 detach。
-    """
-    cos = _front_cos(gaussians, camera, mesh, face_id)
-    t = (-cos).clamp(min=0.0, max=1.0)
-    smooth = t * t * (3.0 - 2.0 * t)
-    return 1.0 - smooth
-
-
-def soft_frontface_gaussians(gaussians: GaussianSet, camera: Camera,
-                             mesh=None, face_id=None) -> GaussianSet:
-    """按方向软门控 opacity；梯度也随权重衰减，但权重本身不回传。"""
-    weight = frontface_weight_mask(gaussians, camera, mesh, face_id).detach()
-    return replace(gaussians, opacity=gaussians.opacity * weight[..., None])
 
 
 def detach_back_gaussians(gaussians: GaussianSet,

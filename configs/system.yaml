@@ -56,33 +56,6 @@ syncfix:
   python: syncfix
   model: submodules/SyncFix/models/paper
 
-# Qwen-Image-Edit-2511 补全模型。它是**独立环境 + 独立权重**的生成器，
-# 运行见 docs/INPAINT.md；训练/评测不会隐式加载它。
-inpaint:
-  # 权重根目录（GGUF、文本编码器、VAE 等组件都在下面，不入库）。
-  model_dir: models/qwen-image-edit-2511
-  # 官方 Qwen/Qwen-Image-Edit-2511 的小组件（config/VAE/tokenizer 等）。
-  official_dir: official
-  # Transformer 的 GGUF 量化文件（相对 model_dir）。
-  transformer: transformer/qwen-image-edit-2511-Q4_K_M.gguf
-  # Qwen2.5-VL-7B-Instruct 文本编码器（完整权重会占约 16 GB；
-  # 默认放 Unsloth 的 Apache-2.0 bnb-4bit 版本）。
-  text_encoder_dir: text_encoder
-  # 24 GB 4090：模型组件按需上 GPU，文本编码器与 Transformer 不同时常驻。
-  offload: true
-  # 降低 VAE 解码峰值显存；与 offload 一起使用。
-  vae_tiling: true
-  # 默认生成参数。
-  steps: 30
-  true_cfg_scale: 4.0
-  seed: 0
-  prompt: >-
-    Complete the unobserved region of the head naturally. Preserve the same
-    person's identity, facial features, skin tone, hair color and style,
-    facial hair, ear shape, clothing, target camera view and lighting. Keep
-    the observed pixels unchanged.
-  negative_prompt: " "
-
 # 实时驱动。追踪器以**独立进程**运行（环境不兼容），本项目把画面发过去、
 # 拿回参数与顶点。见 docs/TRACKING.md。
 tracking:

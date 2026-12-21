@@ -49,7 +49,7 @@ avatar 里；不接受从别的 avatar 借头层（要复用就 `copy` 整个 av
 1. 场景/相机/拓扑（`data.scene.load_scene`）
 2. 模型起点：`init_ply`（fit）或 fit 模型（repair）
 3. 样本源（全量帧 + 可选修复帧混采）、预取
-4. 参数计划（冻结/学习率）、目标函数（L1/SSIM/LPIPS/alpha/spill/几何）
+4. 参数计划（冻结/学习率）、目标函数（L1/SSIM/LPIPS/alpha/几何；实验性 spill 代码保留但默认关闭）
 5. hooks（验证、早停、存档、日志、可选加密）
 6. `Trainer.run()` → 最终模型 + `history.json`
 

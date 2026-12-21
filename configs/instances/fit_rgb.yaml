@@ -30,8 +30,6 @@ training:
     # 硬 front-only：前向只保留朝向相机的高斯（背面 opacity=0 且不接收梯度）。
     # 与下面互斥；本模板为干净基线，默认关闭。
     update_front_only: false
-    # 软 front-only：前面和垂直方向权重 1，从垂直平滑到反向 0；前向与梯度同权重。
-    soft_front_only: false
     lr:
       xyz: {start: 0.0008, final: 0.000008, steps: 30000}
       xyz_b: {start: 0.00004, final: 0.0000004, steps: 30000}
@@ -76,7 +74,7 @@ supervision:
     weight: 0.2
     outside: 0.1
   novel_view:
-    every: 4
+    every: 0
     spill_weight: 0.0
     # 轮廓尖刺（形态学开运算）：前面/背面都进入这项无 GT 约束。
     spike_weight: 0.0

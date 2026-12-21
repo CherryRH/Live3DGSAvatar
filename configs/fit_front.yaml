@@ -1,0 +1,193 @@
+# fit 阶段默认参数。用户复制后改值，再通过 --config 传入：
+#   cp configs/fit_template.yaml /tmp/my_fit.yaml
+#   ./avatar.sh train avatars/<subject>/<name> --stage fit --config /tmp/my_fit.yaml
+# 这是第一个阶段：avatar 目录不存在时会自动创建 profile，并按本文件的 structure 初始化。
+#
+# 结构约定：
+#   structure / init                模型形状与初始化（不是损失）
+#   training                        训练循环、优化、划分、选模、加密
+#   supervision                     渲染结果产生的监督（会反传梯度）
+#   regularization                  参数域正则/约束/后处理
+#     - loss        软正则，进入 autograd
+#     - constraint  硬投影，每步后执行，不产生梯度
+#     - post_step   原地更新，不产生梯度
+recipe: fit
+# 模型形状（结构）：只在第一次 fit 初始化时写入 profile；之后不可变。
+structure:
+  tex_size: 256
+  num_basis_in: 129
+  num_basis_blend: 20
+  mlp_hidden: [128, 128]
+  use_weight_proj: true
+  sh_degree: 0
+# 初始化："怎么起步"属于阶段参数（不是模型形状）。
+#   init_scaling/init_opacity            → 各向同性球
+#   init_scale_tangent/init_scale_normal → 盘状（贴着绑定面的小圆片）
+init:
+  init_scaling: 0.0008
+  init_opacity: 0.5
+
+training:
+  loop:
+    iterations: 20000
+    batch_size: 8
+    eval_every: 500
+    eval_frames: 240
+    save_every: 5000
+    patience: 2
+    min_delta: 0.05
+    prefetch_workers: 4
+    max_frames: null
+  optimization:
+    # 位置类学习率的场景尺度；xyz/xyz_b 的训练计划由 ParameterPlan 给出。
+    scene_extent: 1.0
+    lr_scale: 1.0
+    blend_start: 0
+    # 稳定 front 版本：硬 frontface 主训练；novel-view 关闭，只保留 update_front_only + 正则。
+    update_front_only: true
+    # 各组学习率计划。start=初始 lr；final=衰减终点（null=常数）；
+    # steps=指数衰减步数。scene_extent 只缩放 xyz/xyz_b。
+    lr:
+      xyz: {start: 0.0008, final: 0.000008, steps: 30000}
+      xyz_b: {start: 0.00004, final: 0.0000004, steps: 30000}
+      rotation: {start: 0.005}
+      rotation_b: {start: 0.0025}
+      scaling: {start: 0.025}
+      opacity: {start: 0.25}
+      f_dc: {start: 0.0125}
+      f_dc_b: {start: 0.00625}
+      weight_module: {start: 0.001}
+    # 按高斯参数组冻结；true = 该组不进入优化器。
+    # xyz/rotation 只冻结基态，对应 B 基在 xyz_b/rotation_b 单独列出。
+    freeze:
+      xyz: false
+      xyz_b: false
+      rotation: false
+      rotation_b: false
+      scaling: false
+      opacity: false
+      f_dc: false
+      f_dc_b: false
+      weight_module: false
+  split:
+    mode: all
+    monitor_frames: 64
+    test_ratio: 0.3
+  selection:
+    ssim: 0
+    lpips: 0
+    perceptual_frames: 0
+  # 合并/初始化后的 UV 容量；null = 用模型结构里的值。
+  merge_tex: null
+
+supervision:
+  photometric:
+    # 背景是否参与由 mask_weight 决定；mask 内始终参与。
+    l1: 1.0
+    ssim: 0.1
+    lpips: 0.0
+    lpips_from: 5000
+    mask_weight: 1.0
+  # 训练 mask：kind/dilate 只决定“损失算在哪里”；训练成功后写进 profile
+  # 作为评测记录，不是训练时再读 profile。
+  mask:
+    kind: full
+    dilate: 0
+  alpha:
+    weight: 0.2
+    # mask 外 alpha 压到 0 的权重（0 = 不压；只在 mask 语义启用时生效）。
+    outside: 0.1
+  novel_view:
+    every: 0
+    spill_weight: 0.0
+    spike_weight: 0.0
+    spike_radius: 4
+    spill_margin: 12
+    alpha_min: 0.0
+    alpha_max: 0.6
+    yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
+  # fit 不混修复图；repair 模板的完整 block 见 repair_template.yaml。
+  repair:
+    schedule: none
+
+regularization:
+  # shared：不属于某个参数域的共享 UV 图/门控/调度。
+  # loss_start 只 gate 各域 loss；constraint 每步执行，post_step 用 diffusion.start。
+  shared:
+    loss_start: 0
+    neighbors: 4
+    # 只正则离 FLAME 表面近的高斯（毫米）；0 = 不做门限。
+    skin_offset_mm: 12.0
+    # 可见性统计帧数；用于 unseen 先验/扩散。
+    visibility_frames: 96
+    # 邻域权重由颜色差调制（所有 UV 邻域平滑项共用；0 = 不调制）。
+    color_sigma: 0.0
+    # 未观测区域扩散的共享调度；各参数域用 post_step.diffuse 选是否参与。
+    diffusion:
+      every: 500
+      steps: 32
+      start: 1000
+
+  # 参数域：每个域只使用 loss / constraint / post_step 三类操作。
+  position:
+    loss:
+      # 总/法向/切向偏移平滑。防表面凹凸优先开 smooth_normal，避免总平滑把轮廓也压糊。
+      smooth: 0.001
+      smooth_normal: 0.0
+      smooth_tangent: 0.0
+      # 位置基（xyz_b）的 UV 平滑，沿 basis 轴取平均。
+      basis_smooth: 0.0
+    constraint:
+      # 局部切空间偏移硬边界（毫米；0 = 不限制）；每步投影 xyz 与 xyz_b。
+      normal_mm: 0.0
+      tangent_mm: 0.0
+    post_step:
+      # 未观测 texel 的 xyz 扩散（基 xyz_b 不扩散）；0 = 关闭。
+      diffuse: 0.0
+
+  rotation:
+    loss:
+      normal_smooth: 0.0
+      normal_align: 0.0
+      basis_smooth: 0.0
+
+  scale:
+    loss:
+      smooth: 0.001
+      soft: 0.01
+      soft_mm: 4.0
+    constraint:
+      # 高斯线性尺度的切向/法向上限（毫米；0 = 不限制）；每步投影。
+      # min_* 是下界（毫米；0 = 不限制），用于防止轴被压到 0。
+      tangent_mm: 5.0
+      normal_mm: 2.0
+      min_tangent_mm: 0.0
+      min_normal_mm: 0.0
+    post_step:
+      # 未观测 texel 的 log-scale 扩散；0 = 关闭。
+      diffuse: 0.0
+
+  opacity:
+    constraint:
+      # opacity 下限（sigmoid 后的概率；0 = 不限制）；每步把更低的行拉回。
+      min: 0.0
+    post_step:
+      # 未观测 texel 的 opacity(logit) 扩散；0 = 关闭。
+      diffuse: 0.0
+
+  color:
+    loss:
+      # 全局 RGB 邻域平滑（所有 pair）；公共 color_sigma 只作为固定的自适应权重。
+      smooth: 0.01
+      unseen: 0.0
+    post_step:
+      # 显式 UV 颜色扩散（无梯度）；残差 color_b 默认不扩散。
+      diffuse: 0.0
+      residual: false
+
+  basis:
+    loss:
+      # 残差能量：opacity 加权、位置除以尺度；color_b 默认权重更高。
+      energy: 0.0
+      rotation: 0.1
+      color: 1.0

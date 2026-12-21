@@ -432,11 +432,8 @@ def run_settings(settings, ctx, cfg) -> int:
         territory=territory, territory_dilate=territory_dilate,
         mask_out=(mask_out if territory else 0.0),
         geometry=geo_reg,
-        update_front_only=bool(settings.update_front_only),
-        soft_front_only=bool(settings.soft_front_only))
-    if settings.soft_front_only:
-        print("  梯度   : 软 front-only；前面/垂直权重 1，反向平滑衰减到 0")
-    elif settings.update_front_only:
+        update_front_only=bool(settings.update_front_only))
+    if settings.update_front_only:
         print("  梯度   : 只更新朝向相机的绑定面高斯；训练/验证前向只渲染前表面")
     forwards = ForwardBundle.from_setup(setup)
 

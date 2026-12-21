@@ -67,7 +67,7 @@ def test_fit_defaults_are_the_full_mask_recipe() -> None:
     assert settings.mask.kind == "full" and settings.mask.dilate == 0
     assert settings.iterations == 20000
     assert settings.ssim_weight == pytest.approx(0.1)
-    assert settings.nv_enabled, "fit 默认应启用新视角监督（base 效果）"
+    assert not settings.nv_enabled, "稳定配置默认关闭 novel-view 监督"
 
 
 def test_repair_lr_scale_is_in_the_parsed_plan() -> None:

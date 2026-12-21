@@ -50,7 +50,6 @@ _ENV_OVERRIDES = {
     "LIVE3DGS_SYNCFIX_REPO": "syncfix.repo",
     "LIVE3DGS_SYNCFIX_PYTHON": "syncfix.python",
     "LIVE3DGS_SYNCFIX_MODEL": "syncfix.model",
-    "LIVE3DGS_INPAINT_MODEL_DIR": "inpaint.model_dir",
     "LIVE3DGS_HOST": "app.host",
     "LIVE3DGS_PORT": "app.port",
 }
@@ -127,7 +126,6 @@ _PATH_FIELDS = (
     "paths.output_dir",
     "paths.models_dir",
     "paths.avatars_dir",
-    "inpaint.model_dir",
     # 目录型字段：必须解析成绝对路径，否则脚本从别处运行会按 cwd 解析
     "paths.flame_dir",
 )

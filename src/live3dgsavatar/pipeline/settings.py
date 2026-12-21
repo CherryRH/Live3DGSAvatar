@@ -140,8 +140,6 @@ class TrainSettings:
     blend_start: int
     #: 硬 front-only：前向把背向相机的绑定面高斯 opacity 置 0 并切断背面梯度。
     update_front_only: bool
-    #: 软 front-only：前向/梯度按法线与视线夹角平滑衰减，前面垂直=1，反向=0。
-    soft_front_only: bool
     #: 位置类学习率的尺度（`ParameterPlan` 用它归一化到场景尺寸）。
     scene_extent: float
     #: 合并/初始化后的 UV 容量（avatar 的 `merge_tex`）；`None` = 用模型结构里的值。
@@ -325,7 +323,6 @@ _RECIPE_TO_CFG = {
     "training.optimization.lr_scale": "train.pipeline.lr_scale",
     "training.optimization.blend_start": "train.pipeline.blend_start",
     "training.optimization.update_front_only": "train.pipeline.update_front_only",
-    "training.optimization.soft_front_only": "train.pipeline.soft_front_only",
     "training.optimization.lr.xyz.start": "train.pipeline.lr.xyz.start",
     "training.optimization.lr.xyz.final": "train.pipeline.lr.xyz.final",
     "training.optimization.lr.xyz.steps": "train.pipeline.lr.xyz.steps",
@@ -787,10 +784,6 @@ def build_settings(args, cfg) -> TrainSettings:
     update_front_only = bool(_pick(
         args, "update_front_only", cfg,
         "train.pipeline.update_front_only", False, bool))
-    soft_front_only = bool(cfg.get("train.pipeline.soft_front_only", False))
-    if update_front_only and soft_front_only:
-        raise SystemExit(
-            "[error] update_front_only 与 soft_front_only 不能同时启用")
 
     max_frames = cfg.get("train.pipeline.max_frames", None)
     if max_frames is not None and int(max_frames) <= 0:
@@ -843,8 +836,7 @@ def build_settings(args, cfg) -> TrainSettings:
         mask=mask_spec, outside_alpha=outside_alpha,
         iterations=iterations, batch_size=batch_size,
         blend_start=blend_start, scene_extent=scene_extent,
-        update_front_only=update_front_only,
-        soft_front_only=soft_front_only, merge_tex=merge_tex,
+        update_front_only=update_front_only, merge_tex=merge_tex,
         densify=densify,
         split_mode=split_mode,
         monitor_frames=monitor_frames, test_ratio=test_ratio, eval_every=eval_every,

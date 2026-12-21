@@ -63,8 +63,6 @@ class RenderSetup:
     torso_ssim: float = 0.0
     #: 硬 front-only：前向把背向相机的绑定面高斯 opacity 置 0 并切断背面梯度。
     update_front_only: bool = False
-    #: 软 front-only：按朝向权重缩放前向/梯度，前面垂直=1，反向平滑到 0。
-    soft_front_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,17 +76,11 @@ class ForwardBundle:
     def from_setup(cls, setup: RenderSetup) -> "ForwardBundle":
         # update_front_only 是真正的 frontface：训练和验证都只渲染
         # 前向高斯，否则验证/选模仍会由背面白色高斯补洞。
-        if setup.soft_front_only and setup.update_front_only:
-            raise ValueError(
-                "soft_front_only 不能与 update_front_only 同时启用")
         front = bool(setup.update_front_only)
         return cls(base_train=ForwardOptions(
                        build_graph=True, frontface=front,
-                       update_front_only=front,
-                       soft_front_only=bool(setup.soft_front_only)),
-                   base_eval=ForwardOptions(
-                       frontface=front,
-                       soft_front_only=bool(setup.soft_front_only)))
+                       update_front_only=front),
+                   base_eval=ForwardOptions(frontface=front))
 
 
 class SurfaceMaskCache:
@@ -362,7 +354,7 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
     # 新视角只做外部约束，不参与主前向；必须用全部高斯，否则 front
     # 模式下背面高斯永远拿不到新视角边界/形状约束。
     nv_options = replace(train_options, frontface=False,
-                         update_front_only=False, soft_front_only=False)
+                         update_front_only=False)
     out_nv = forward_avatar(
         avatar, rasterizer, mesh_nv, weight_nv, cam_nv,
         torch.zeros(1, 3, 1, 1, device=device), options=nv_options).out

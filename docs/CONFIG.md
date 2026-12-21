@@ -4,12 +4,13 @@
 
 | 文件 | 内容 |
 |---|---|
-| `configs/system.yaml` | 路径、设备、默认训练阶段（`avatar.default_stage`）、SyncFix、inpaint、tracking、GUI |
+| `configs/system.yaml` | 路径、设备、默认训练阶段（`avatar.default_stage`）、SyncFix、tracking、GUI |
 | `configs/render.yaml` | 渲染默认值 |
 | `configs/dataset.yaml` | 数据集构建口径 |
 | `configs/fit_template.yaml` | fit 阶段**完整默认参数** + `structure`（首次 fit 写入 profile） |
 | `configs/repair_template.yaml` | repair 阶段**完整默认参数**；结构继承 fit |
-| `configs/instances/*.yaml` | 用户变体/覆盖（`--config`） |
+| `configs/{fit,repair}_front.yaml` | 稳定 front 版本：`update_front_only=true` + 既有正则，novel-view 关闭 |
+| `configs/instances/*.yaml` | 其他用户变体/覆盖（`--config`） |
 | `configs/local.yaml` | 本机覆盖（不入库） |
 
 `experiments/configs/` 存放已隔离路线的配置，内核不读。
@@ -60,7 +61,6 @@ regularization                 参数域正则/约束/后处理
 | `training.optimization.scene_extent` | 位置类学习率的场景尺度 |
 | `training.optimization.lr_scale` / `blend_start` | 全组 lr 缩放、基混合起点 |
 | `training.optimization.update_front_only` | 训练半头壳：前向只保留朝向相机的高斯（背面 opacity=0），训练/验证都不再由背面补洞（当前模板为干净基线，默认 false） |
-| `training.optimization.soft_front_only` | 软前向权重：前面和垂直方向权重 1，从垂直开始按 smoothstep 平滑降到反向 0；前向 opacity 与梯度同权重，权重不回传几何（与 `update_front_only` 互斥，默认 false） |
 | `training.optimization.lr.<group>.start` / `.final` / `.steps` | 逐组初始 lr、衰减终点、衰减步数（`.final: null`=常数；给了非空 `.final` 必须给 `.steps`） |
 | `training.optimization.freeze.<group>` | 按 `ParameterPlan` 参数组冻结；true=不进优化器 |
 | `training.split.mode` / `monitor_frames` / `test_ratio` | 训练/监控划分 |
@@ -86,7 +86,7 @@ regularization                 参数域正则/约束/后处理
 | `supervision.photometric.mask_weight` | mask 外的光度权重（0=不看背景） |
 | `supervision.mask.kind` / `dilate` | 训练损失的 mask 域（`surface` / `head` / `full`）；成功后写 `profile.masks[stage]` |
 | `supervision.alpha.weight` | alpha 监督权重；`outside` 压 mask 外 alpha |
-| `supervision.novel_view.*` | 新视角无 GT 约束：`spill_weight` 抑制阈值以下的半透明外溢；`spike_weight`/`spike_radius` 抑制实心轮廓尖刺（训练只罚 FLAME 外）；所有项看到全部高斯 |
+| `supervision.novel_view.*` | 实验性新视角无 GT 约束（spill / silhouette spike）；当前稳定配置统一 `every: 0`、权重 0，代码保留但不启用 |
 | `supervision.repair.*` | 修复图混采（`schedule`/`per_batch`/`final_weight`/`alpha_weight`）与生成参数 |
 
 `regularization` 的层级约定：
@@ -169,19 +169,3 @@ repair 模板额外有 `training.densify`（默认 `enabled: false`）与
 （与画面中头部的视觉转向相反，由构建脚本负责符号）。`source=syncfix` 只允许
 `motion=head`。运动语义应先用 face/FLAME landmark 对比确认；当前 Seedance
 视频按 `head` 训练，真正的相机轨道视频才用 `orbit`。
-
-## 5. inpaint（Qwen-Image-Edit-2511）
-
-独立生成环境，不属于训练/评测参数。默认值和权重布局如下；命令/环境见
-[`INPAINT.md`](INPAINT.md)。
-
-| 键 | 含义 |
-|---|---|
-| `model_dir` | 权重根目录（相对仓库根）；`LIVE3DGS_INPAINT_MODEL_DIR` 可覆盖 |
-| `official_dir` | 官方 `Qwen/Qwen-Image-Edit-2511` 的小组件目录（相对 `model_dir`） |
-| `transformer` | GGUF transformer 文件（相对 `model_dir`） |
-| `text_encoder_dir` | Qwen2.5-VL-7B-Instruct 文本编码器目录（相对 `model_dir`） |
-| `offload` | 是否用 `enable_model_cpu_offload()` 按需上 GPU |
-| `vae_tiling` | 是否对 VAE 解码分块，降低峰值显存 |
-| `steps` / `true_cfg_scale` / `seed` | 默认扩散步数、CFG、随机种子 |
-| `prompt` / `negative_prompt` | 默认提示词；命令行 `--prompt` 可覆盖 |

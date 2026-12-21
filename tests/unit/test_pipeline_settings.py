@@ -242,7 +242,7 @@ def test_fit_stage_is_single_source_for_uv_geometry(tmp_path) -> None:
     assert s.l1_weight == pytest.approx(1.0)
     assert s.ssim_weight == pytest.approx(0.1)
     assert s.alpha_weight == pytest.approx(0.2)
-    assert s.nv_spill == pytest.approx(0.05)
+    assert s.nv_spill == pytest.approx(0.0)
     assert s.update_front_only is False
     spec = GeometrySpec.from_config(cfg)
     assert not spec.active
@@ -340,26 +340,11 @@ def test_update_front_only_comes_from_config(tmp_path) -> None:
     assert build_settings(_args(), cfg).update_front_only is True
 
 
-def test_soft_front_only_comes_from_config(tmp_path) -> None:
-    s = build_settings(_args(), _cfg(tmp_path))
-    assert s.soft_front_only is False
-    cfg = _cfg(tmp_path, **{"train.pipeline.soft_front_only": True})
-    assert build_settings(_args(), cfg).soft_front_only is True
-
-
-def test_front_modes_are_mutually_exclusive(tmp_path) -> None:
-    cfg = _cfg(tmp_path, **{
-        "train.pipeline.update_front_only": True,
-        "train.pipeline.soft_front_only": True,
-    })
-    with pytest.raises(SystemExit, match="不能同时启用"):
-        build_settings(_args(), cfg)
-
-
 def test_novel_view_spike_comes_from_config(tmp_path) -> None:
     s = build_settings(_args(), _cfg(tmp_path))
     assert s.nv_spike == 0.0
     cfg = _cfg(tmp_path, **{
+        "train.pipeline.novel_view.every": 4,
         "train.pipeline.novel_view.spike_weight": 0.2,
         "train.pipeline.novel_view.spike_radius": 3,
     })

@@ -3,7 +3,7 @@
 给在本仓库工作的 agent 与协作者。**先看第 1 节的现状**——它决定你该改哪里；
 规则只有第 4、6 节。参数与命令以代码/`configs/` 为准，不以本文为准。
 
-> 最后核对：2026-12-20（Qwen-Image-Edit-2511 补全部署）。状态表只写 HEAD 的事实。
+> 最后核对：2026-12-21（稳定 base/front；novel-view 关闭；2D inpainting 移除）。状态表只写 HEAD 的事实。
 
 ## 1. 现状（改之前先确认你要动的东西属于哪类）
 
@@ -14,12 +14,14 @@
 | `experiments/unified/` | **已隔离** | 原 `src/live3dgsavatar/unified`；3D 对照/复现，不进内核，见 `experiments/docs/UNIFIED.md` |
 | `experiments/growth/` | **已隔离** | 原 `src/live3dgsavatar/growth`；研究代码，见 `experiments/docs/GROWTH_STATUS.md` |
 | `experiments/torso/` | **已隔离** | 原 `data/torso_*` 与 `data/static_layer.py`；复合躯干仅作参考 |
+| `configs/` | 稳定 | base=`{fit,repair}_template.yaml`（clean，novel-view off）；front=`{fit,repair}_front.yaml`（`update_front_only=true` + 既有正则，novel-view off） |
 | `avatar/` | **新（B3）** | `fit/repair` 已接通；首次 fit 自动建包/初始化，profile 持形状/mask/runtime 记录，模型为 `models/model_<stage>.ply`；填坑式、只读、`copy --reset-from` 分叉；`extend/hotfix` 未接 |
-| `inpaint/` | **新（Qwen）** | Qwen-Image-Edit-2511 补全；原生 mask inpaint + VLM 参考图、多图 edit；独立 venv 与 GGUF/4-bit 权重（不入库），不改训练/评测路径；见 `docs/INPAINT.md` |
 | `app/ tracking/` | 可用 | 单用户本地工具；渲染读 avatar 包（subject→name→stage），网格视图保留；见 `docs/APP.md` |
-| `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`/`qwen_inpaint.py`；其余入口已进 `src/` 或 `experiments/` |
+| `scripts/*.py` | 薄壳 | `avatar.py`/`render_test.py`/`build_dataset.py`/`init_uv.py`/`syncfix_label.py`；其余入口已进 `src/` 或 `experiments/` |
 | `submodules/` | **git submodules** | `SyncFix`、`RealDenseFace`（RDF）、`nersemble-data`、`nvdiffrast`、`fused-ssim`；`diff-gaussian-rasterization` 仍是 vendored（RGBAvatar 改版无独立上游）。权重/数据不入库，见 `submodules/ATTRIBUTION.md` |
 | `report/` | 入库 | 只入库 `*.md`；周报在 `weekly/`，研究记录在 `research/`；图/视频/幻灯片不入库 |
+
+当前稳定口径（2026-12-21）：base/front 两套配置如上；novel-view loss 代码保留但关闭；后续优先 repair / SyncFix 数据约束。
 
 参数**目标**是唯一来源：`configs/<stage>_template.yaml` + 用户 `--config` 覆盖 →
 `pipeline/settings.py`（未登记键直接报错）→ `TrainSettings`。
@@ -43,7 +45,6 @@
 | `core/` 数学、PLY | `python tests/run_tests.py tests/unit/test_deform.py tests/unit/test_ply.py` |
 | 训练/损失/数据源 | `python tests/run_tests.py tests/unit`；再 `./avatar.sh train <dir> --stage fit --config <copy with training.loop.iterations: 1>` |
 | 评测口径 | `python scripts/render_test.py --subject user1 --work-name avatar --dry-run`；同步 `docs/EVALUATION.md` |
-| Qwen 补全 | `./qwen_inpaint.sh --source ... --mask ... --out ...`；`tests/unit/test_inpaint.py` |
 | avatar 包 | `./avatar.sh verify avatars/<s>/<n>`；`tests/unit/test_avatar_bundle.py` |
 | experiments | `python -m pytest experiments/tests`（独立 conftest） |
 | 数据集构建 | 10 帧小样本重建，检查帧数/尺寸与 `surface_masks.npz` 一致 |

@@ -24,6 +24,14 @@
 
 ---
 
+## I-2026-12-21-stable-recipes-and-repair-focus  **进行中**
+
+- **现象**：074 已产出干净的 base 与 front 前表面稳定版本；NV 的 spill / silhouette spike 与 soft front-only 实验均未带来全相机收益（spill 0–0.6 alpha 反而更差），2D inpainting 也对当前目标没有增益。
+- **判断**：当前瓶颈是 repair / SyncFix 的数据约束，不是 novel-view 再门控；front 稳定版应只保留 `update_front_only` 与既有正则。
+- **结论**：base 使用 `configs/{fit,repair}_template.yaml` 的干净基线；front 使用 `configs/{fit,repair}_front.yaml`（`update_front_only=true` + 正则）；novel-view 代码保留但配置统一 `every: 0`；soft front-only 代码与 2D inpainting 已移除；后续优先 repair / SyncFix 的数据约束和伪 GT 质量。
+
+---
+
 ## I-2026-12-15-fit-first-config  **已解决**
 
 - **现象**：avatar 训练参数分散在 `configs/stages/*.yaml`、`configs/model.yaml`、
@@ -301,6 +309,9 @@
 
 ## I-2026-12-19-074-full-hair-spikes  **进行中**
 
+- **2026-12-21 稳定口径**：base/front 两套稳定版本已复制；NV 代码保留但不再启用，
+  soft front-only 与 2D inpainting 已移除。本题作为 known limitation 保留，
+  后续主要从 repair / SyncFix 数据约束处理，不再继续用 novel-view 门控追白刺。
 - **2026-12-21**：fit/repair 模板恢复干净基线（`update_front_only=false`，正则
   权重全 0）；以下诊断针对此前训练的 074 模型，不回训。
 - **现象**：`mask.kind=full` + 增大的平滑/scale soft 从零训练 4000 步后，

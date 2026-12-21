@@ -1,3 +1,5 @@
+> 2026-12-21 收尾：novel-view 监督已统一关闭（配置 `novel_view.every: 0`），代码保留；soft front-only 与 2D inpainting 已移除。以下实验模型归档到 `tmp/archive/avatars/074/`；稳定版本见 `configs/{fit,repair}_front.yaml` 和 `docs/ISSUES.md`。
+
 # 2026-12-21 novel-view 全高斯观测、spill 阈值与轮廓尖刺
 
 ## 代码变更
@@ -34,8 +36,8 @@
 
 ## 产物
 
-- `avatars/074/front_nv_out`（spike 仅 FLAME 外、scale cap 0）：
+- `tmp/archive/avatars/074/front_nv_out`（spike 仅 FLAME 外、scale cap 0）：
   `eval/fit/2026-12-21T20-05-55_stratified`
-- `avatars/074/front_nv_nospike`（无 spike 对照）：
+- `tmp/archive/avatars/074/front_nv_nospike`（无 spike 对照）：
   `eval/fit/2026-12-21T19-52-27_stratified`
 - 代码：`23cacc4`（hole 删除、全高斯 novel-view、spill 阈值、spike 度量/损失）、`620f4f6`（spike 限制到 FLAME 外）。
