@@ -39,3 +39,12 @@ def test_translucent_spike_is_left_to_spill() -> None:
     alpha = _rect()
     alpha[..., 8:16, 31] = 0.5
     assert float(silhouette_spike_pct(alpha, radius=4)) < 1e-3
+
+
+def test_region_mask_excludes_protected_features() -> None:
+    alpha = _rect()
+    alpha[..., 8:16, 31] = 1.0
+    region = torch.zeros_like(alpha)
+    assert float(silhouette_spike_pct(alpha, radius=4, region=region)) == 0.0
+    region[..., 8:16, 31] = 1.0
+    assert float(silhouette_spike_pct(alpha, radius=4, region=region)) > 0.05

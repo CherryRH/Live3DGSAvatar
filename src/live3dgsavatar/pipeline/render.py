@@ -372,5 +372,9 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
             margin=setup.nv_margin, alpha_min=setup.nv_alpha_min,
             alpha_max=setup.nv_alpha_max)
     if setup.nv_spike > 0:
+        # 只罚 FLAME 外的实心尖刺；鼻子/耳廓等真实轮廓由主图/光度和
+        # 表面内的约束负责，不能靠“轮廓光滑”把它们抹掉。
+        outside = (~surface_nv).unsqueeze(0).unsqueeze(0)
         out.nv_spike_loss = silhouette_spike_pct(
-            out_nv.alpha, radius=setup.nv_spike_radius).mean()
+            out_nv.alpha, radius=setup.nv_spike_radius,
+            region=outside).mean()
