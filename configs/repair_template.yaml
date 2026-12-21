@@ -67,8 +67,8 @@ supervision:
   photometric:
     l1: 1.0
     ssim: 0.1
-    lpips: 0.01
-    lpips_from: 5000
+    lpips: 0.0
+    lpips_from: 10000
     mask_weight: 1.0
   mask:
     kind: full
