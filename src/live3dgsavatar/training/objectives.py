@@ -69,8 +69,8 @@ class Objective:
     lpips: float = 0.0
     alpha: float = 0.0
     # 新视角几何监督（默认 0 = 关闭；由 settings 按配置打开）
-    nv_hole: float = 0.0
     nv_spill: float = 0.0
+    nv_spike: float = 0.0
     # 焊接统一模型：按绑定域的分区监督（head-bound 只在上半区、torso-bound 只在下半区）
     domain_head: float = 0.0
     domain_torso: float = 0.0
@@ -143,7 +143,7 @@ class Objective:
             total = total + self.lpips * v
             parts["lpips"] = float(v.detach())
 
-        for key in ("nv_hole", "nv_spill", "domain_head", "domain_torso",
+        for key in ("nv_spill", "nv_spike", "domain_head", "domain_torso",
                     "neck_spill", "mask_out", "geometry"):
             if extras and key in extras:
                 weight = float(getattr(self, key, 0.0))
@@ -176,7 +176,7 @@ class Objective:
             parts["alpha"] = float(v.detach())
 
         for name, value in (extras or {}).items():
-            if name in ("nv_hole", "nv_spill", "mask_out"):
+            if name in ("nv_spill", "nv_spike", "mask_out"):
                 continue  # 已在上面按字段处理，避免重复计入
             weight = getattr(self, name, 0.0)
             if weight > 0:

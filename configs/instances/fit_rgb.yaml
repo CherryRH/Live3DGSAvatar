@@ -78,12 +78,12 @@ supervision:
   novel_view:
     every: 4
     spill_weight: 0.0
-    hole_weight: 0.0
+    # 轮廓尖刺（形态学开运算）：前面/背面都进入这项无 GT 约束。
+    spike_weight: 0.0
+    spike_radius: 4
     spill_margin: 12
-    alpha_min: 0.05
+    alpha_min: 0.0
     alpha_max: 0.6
-    min_px: 16
-    frames: 80
     yaws: [-50, -40, -30, -20, -10, 10, 20, 30, 40, 50]
   repair:
     schedule: none

@@ -65,13 +65,12 @@ class TrainContext:
     lr_scale: object = None
     force: bool = False
     nv_every: object = None
-    nv_hole_weight: object = None
     nv_spill_weight: object = None
+    nv_spike_weight: object = None
+    nv_spike_radius: object = None
     nv_spill_margin: object = None
     nv_alpha_min: object = None
     nv_alpha_max: object = None
-    nv_min_px: object = None
-    nv_frames: object = None
     nv_yaws: object = None
     no_spill: bool = False
     output_dir: object = None

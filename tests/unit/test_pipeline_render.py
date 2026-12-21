@@ -87,13 +87,13 @@ class _AllTrueSurfaces:
         return torch.ones(batch.mask.shape, dtype=torch.bool)
 
 
-def _render_fn(setup, surfaces=None, supported_face=None, *,
+def _render_fn(setup, surfaces=None, *,
                pose_driver=None, scene=None, post_diffuse=None):
     return make_render_fn(
         avatar=_avatar(), rasterizer=None, scene=scene or _scene(), device="cpu",
         make_mesh=_make_mesh, camera=_camera(), data_w2c=torch.eye(4),
         glctx=None, train_faces=torch.zeros(1, 3, dtype=torch.long),
-        pose_driver=pose_driver, supported_face=supported_face,
+        pose_driver=pose_driver,
         surfaces=surfaces, setup=setup, post_diffuse=post_diffuse,
         forwards=ForwardBundle.from_setup(setup))
 
@@ -179,6 +179,32 @@ def test_novel_view_loss_attached_only_on_interval() -> None:
                            "nv_spill_loss")
         assert hasattr(fn(torch.zeros(1, 4, 3), None, _batch(), 1),
                        "nv_spill_loss")
+
+
+def test_novel_view_forwards_all_gaussians_under_frontface() -> None:
+    """主前向可以 frontface；novel-view 必须脱离 frontface 看全部高斯。"""
+    seen = []
+
+    def fake_forward(avatar, rasterizer, mesh, weight, cam, bg, *, options=None,
+                     target_image=None):
+        seen.append(options)
+        return SimpleNamespace(out=_out(int(mesh.verts.shape[0])), gaussians=None)
+
+    def fake_face_id(verts, faces, cam, glctx, flip_y=False):
+        return torch.zeros(8, 8, dtype=torch.long)
+
+    with patched(R, forward_avatar=fake_forward, face_id_map=fake_face_id):
+        setup = RenderSetup(update_front_only=True, nv_enabled=True,
+                            nv_every=1, nv_spill=0.5, nv_yaws=(40.0,))
+        fn = _render_fn(setup)
+        fn(torch.zeros(1, 4, 3), None, _batch(), 0)
+    assert len(seen) == 2
+    assert seen[0].frontface is True
+    assert seen[0].update_front_only is True
+    nv = seen[1]
+    assert nv.frontface is False
+    assert nv.update_front_only is False
+    assert nv.soft_front_only is False
 
 
 def test_novel_view_is_camera_orbit() -> None:

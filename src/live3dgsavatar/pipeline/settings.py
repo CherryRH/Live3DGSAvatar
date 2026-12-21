@@ -201,13 +201,12 @@ class TrainSettings:
     # ---- 新视角监督 ----
     nv_enabled: bool = False
     nv_every: int = 0
-    nv_hole: float = 0.0
     nv_spill: float = 0.0
+    nv_spike: float = 0.0
+    nv_spike_radius: int = 4
     nv_margin: int = 12
-    nv_alpha_min: float = 0.05
+    nv_alpha_min: float = 0.0
     nv_alpha_max: float = 0.6
-    nv_min_px: int = 16
-    nv_frames: int = 80
     nv_yaws: tuple[float, ...] = ()
 
     # ---- 数据与产物 ----
@@ -407,8 +406,8 @@ _RECIPE_BLOCKS = {
         "split_pattern", "split_hole_weight", "max_offset"}),
     "supervision.mask": ("train.pipeline.mask", {"kind", "dilate"}),
     "supervision.novel_view": ("train.pipeline.novel_view", {
-        "every", "spill_weight", "hole_weight", "spill_margin", "alpha_min",
-        "alpha_max", "min_px", "frames", "yaws"}),
+        "every", "spill_weight", "spike_weight", "spike_radius",
+        "spill_margin", "alpha_min", "alpha_max", "yaws"}),
     "supervision.repair": ("train.pipeline.repair", {
         "source", "external_dir", "motion",
         "schedule", "per_batch", "alpha_weight", "final_weight", "version",
@@ -711,20 +710,16 @@ def build_settings(args, cfg) -> TrainSettings:
     nv = {
         "every": int(_pick(args, "nv_every", cfg,
                            "train.pipeline.novel_view.every", 0, int)),
-        "hole": float(_pick(args, "nv_hole_weight", cfg,
-                            "train.pipeline.novel_view.hole_weight", 0.0, float)),
         "spill": float(_pick(args, "nv_spill_weight", cfg,
                              "train.pipeline.novel_view.spill_weight", 0.0, float)),
+        "spike": float(cfg.get("train.pipeline.novel_view.spike_weight", 0.0)),
+        "spike_radius": int(cfg.get("train.pipeline.novel_view.spike_radius", 4)),
         "margin": int(_pick(args, "nv_spill_margin", cfg,
                             "train.pipeline.novel_view.spill_margin", 12, int)),
         "alpha_min": float(_pick(args, "nv_alpha_min", cfg,
-                                 "train.pipeline.novel_view.alpha_min", 0.05, float)),
+                                 "train.pipeline.novel_view.alpha_min", 0.0, float)),
         "alpha_max": float(_pick(args, "nv_alpha_max", cfg,
                                  "train.pipeline.novel_view.alpha_max", 0.6, float)),
-        "min_px": int(_pick(args, "nv_min_px", cfg,
-                            "train.pipeline.novel_view.min_px", 16, int)),
-        "frames": int(_pick(args, "nv_frames", cfg,
-                            "train.pipeline.novel_view.frames", 80, int)),
     }
     yaws = args.nv_yaws if args.nv_yaws is not None else cfg.get(
         "train.pipeline.novel_view.yaws",
@@ -738,7 +733,7 @@ def build_settings(args, cfg) -> TrainSettings:
     else:
         early_stop_after = max(0, blend_start + 1000)
 
-    nv_enabled = nv["every"] > 0 and (nv["hole"] > 0 or nv["spill"] > 0)
+    nv_enabled = nv["every"] > 0 and (nv["spill"] > 0 or nv["spike"] > 0)
     if nv_enabled and not nv_yaws:
         raise SystemExit("[error] 新视角监督需要至少一个 --nv-yaws")
 
@@ -877,10 +872,11 @@ def build_settings(args, cfg) -> TrainSettings:
                              else str(repair_external)),
         repair_motion=repair_motion,
         xyz_lr=xyz_lr,
-        nv_enabled=nv_enabled, nv_every=nv["every"], nv_hole=nv["hole"],
-        nv_spill=nv["spill"], nv_margin=nv["margin"],
+        nv_enabled=nv_enabled, nv_every=nv["every"],
+        nv_spill=nv["spill"], nv_spike=nv["spike"],
+        nv_spike_radius=nv["spike_radius"], nv_margin=nv["margin"],
         nv_alpha_min=nv["alpha_min"], nv_alpha_max=nv["alpha_max"],
-        nv_min_px=nv["min_px"], nv_frames=nv["frames"], nv_yaws=nv_yaws,
+        nv_yaws=nv_yaws,
         max_frames=max_frames, train_split=train_split,
         random_bg=bool(args.random_bg), output_dir_explicit=bool(args.output_dir),
         sel_ssim=sel_ssim, sel_lpips=sel_lpips,

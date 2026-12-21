@@ -49,16 +49,15 @@ def run_settings(settings, ctx, cfg) -> int:
     repair_per_batch = settings.repair_per_batch
     repair_alpha_weight = float(settings.repair_alpha_weight)
     nv_enabled, nv_every = settings.nv_enabled, settings.nv_every
-    nv_hole, nv_spill = settings.nv_hole, settings.nv_spill
+    nv_spill, nv_spike = settings.nv_spill, settings.nv_spike
+    nv_spike_radius = settings.nv_spike_radius
     nv_margin, nv_alpha_min, nv_alpha_max = (settings.nv_margin,
                                              settings.nv_alpha_min,
                                              settings.nv_alpha_max)
-    nv_min_px, nv_frames = settings.nv_min_px, settings.nv_frames
     nv_yaws = list(settings.nv_yaws)
     max_frames, train_split = settings.max_frames, settings.train_split
     sel_ssim_weight, sel_lpips_weight = settings.sel_ssim, settings.sel_lpips
     sel_percept_frames = settings.sel_frames
-    need_support = nv_enabled and nv_hole > 0
 
     from live3dgsavatar.data.sources import ManifestSource
     from live3dgsavatar.data.sources import Batch
@@ -116,7 +115,7 @@ def run_settings(settings, ctx, cfg) -> int:
             print(f"  [dry-run] warm start: {init_path}")
         if nv_enabled:
             print(f"  [dry-run] 新视角监督: 每 {nv_every} 步，yaw {nv_yaws}，"
-                  f"hole {nv_hole:g} + spill {nv_spill:g}"
+                  f"spill {nv_spill:g} + spike {nv_spike:g}"
                   f"（margin {nv_margin}px, alpha "
                   f"{nv_alpha_min:g}–{nv_alpha_max:g}）")
         print(f"  [dry-run] 产物目录 {out_dir}")
@@ -381,15 +380,14 @@ def run_settings(settings, ctx, cfg) -> int:
     # "mask 外的权重"，只有 0 才是真的不看。
     objective.mask_weight = 0.0 if territory else mask_weight
     objective.mask_out = (float(mask_out) if territory else 0.0)
-    objective.nv_hole = nv_hole
     objective.nv_spill = nv_spill
+    objective.nv_spike = nv_spike
     objective.l1 = l1_weight
     objective.alpha = alpha_weight
     objective.geometry = 1.0 if geo_reg is not None else 0.0
     objective.ssim = ssim_weight
     objective.lpips = lpips_weight
     objective.lpips_from = lpips_from
-    supported_face = None
     effective_mask_weight = (0.0 if territory
                              else mask_weight)
     loss_terms = [f"L1×{l1_weight:g}（背景权重 {effective_mask_weight:.2f}）"]
@@ -397,8 +395,8 @@ def run_settings(settings, ctx, cfg) -> int:
         loss_terms.append(f"地盘={mask_spec.describe()}（网格外不看）")
     if nv_spill > 0:
         loss_terms.append(f"nv_spill {nv_spill:g}")
-    if nv_hole > 0:
-        loss_terms.append(f"nv_hole {nv_hole:g}")
+    if nv_spike > 0:
+        loss_terms.append(f"nv_spike {nv_spike:g}")
     if repair_schedule != "none":
         loss_terms.append(f"修复图退火 {repair_schedule}"
                           f"（末权重 {repair_final_weight:g}）")
@@ -416,7 +414,7 @@ def run_settings(settings, ctx, cfg) -> int:
         print("  感知项 : 关闭（SSIM/LPIPS 只在后训练 refine 启用）")
     if nv_enabled:
         print(f"  新视角 : 每 {nv_every} 步，yaw {nv_yaws}，"
-              f"hole {nv_hole:g} + spill {nv_spill:g}"
+              f"spill {nv_spill:g} + spike {nv_spike:g}"
               f"（margin {nv_margin}px, alpha {nv_alpha_min:g}–{nv_alpha_max:g}）")
     else:
         print("  新视角 : 关闭")
@@ -426,9 +424,11 @@ def run_settings(settings, ctx, cfg) -> int:
                                                 make_render_fn)
 
     setup = RenderSetup(
-        nv_enabled=nv_enabled, nv_every=nv_every, nv_hole=nv_hole,
-        nv_spill=nv_spill, nv_margin=nv_margin, nv_alpha_min=nv_alpha_min,
-        nv_alpha_max=nv_alpha_max, nv_yaws=tuple(float(v) for v in nv_yaws),
+        nv_enabled=nv_enabled, nv_every=nv_every,
+        nv_spill=nv_spill, nv_spike=nv_spike,
+        nv_spike_radius=nv_spike_radius, nv_margin=nv_margin,
+        nv_alpha_min=nv_alpha_min, nv_alpha_max=nv_alpha_max,
+        nv_yaws=tuple(float(v) for v in nv_yaws),
         territory=territory, territory_dilate=territory_dilate,
         mask_out=(mask_out if territory else 0.0),
         geometry=geo_reg,
@@ -473,56 +473,6 @@ def run_settings(settings, ctx, cfg) -> int:
         save_every=save_every, early_metric=early_metric, last_eval=last_eval)
     hooks = ckpt.hooks
     val_hook, timing = ckpt.val_hook, ckpt.timing
-    if need_support:
-        def sample_face_stats(n_frames: int):
-            """逐面真实前景像素数（只统计真实数据，给新视角 hole 用）。
-
-            脖子/胸口在图像里是背景，mask 会排除，所以不会被当成"看到过"。
-            """
-            n_faces = int(train_faces.shape[0])
-            counts = np.zeros(n_faces, np.int64)
-            flip = None
-            seen = 0
-            bg_stats = torch.zeros(1, 3, 1, 1, device=device)
-            for batch in train_src.iter_batches(batch_size):
-                for i in range(batch.mesh.shape[0]):
-                    if seen >= n_frames:
-                        break
-                    verts = batch.mesh[i:i + 1].to(device)
-                    weight_i = batch.blend_weight[i:i + 1].to(device)
-                    cam_i = camera
-                    if getattr(batch, "K", None) is not None:
-                        cam_i = Camera(
-                            K=batch.K[i:i + 1].to(device),
-                            w2c=batch.w2c[i:i + 1].to(device),
-                            width=scene.width, height=scene.height).to(device)
-                    if flip is None:
-                        mesh = make_mesh(verts)
-                        with torch.no_grad():
-                            out = render_frame(avatar, rasterizer, mesh,
-                                               weight_i, cam_i, bg_stats)
-                        flip, _ = detect_flip(
-                            verts, train_faces, cam_i, glctx,
-                            out.alpha[0, 0].detach().cpu().numpy())
-                    ids = face_id_map(verts, train_faces, cam_i, glctx,
-                                      flip_y=flip).detach().cpu().numpy()
-                    fg = batch.mask[i, 0].numpy() > 0.5
-                    sel = fg & (ids >= 0)
-                    if bool(sel.any()):
-                        np.add.at(counts, ids[sel], 1)
-                    seen += 1
-                if seen >= n_frames:
-                    break
-            print(f"  逐面前景统计: {seen} 帧，"
-                  f"{int((counts > 0).sum())} 个面被看到", flush=True)
-            return counts
-
-        counts = sample_face_stats(nv_frames)
-        supported_face = torch.as_tensor(counts >= int(nv_min_px),
-                                         device=device)
-        print(f"  新视角支持面: {int(supported_face.sum())}/"
-              f"{supported_face.numel()}（≥{nv_min_px} px）", flush=True)
-
     from live3dgsavatar.data.sources import PrefetchSource
 
     if float(ctx.angle_weight) > 0:
@@ -705,14 +655,12 @@ def run_settings(settings, ctx, cfg) -> int:
     # 扩散发生在 render 前；改完 xyz/scaling 后立刻重投影，和训练后处理同一套 cap。
     post_diffuse = chain(offset_guard, scale_cap, opacity_floor)
 
-    # supported_face 在 hooks 之后才算出，所以 render_fn 也必须在这里构造
-    # （闭包按行需传值；早构造会拿到 None，新视角 hole 项会被静默关掉）。
     render_fn = make_render_fn(
         avatar=avatar, rasterizer=rasterizer, scene=scene, device=device,
         make_mesh=make_mesh, camera=camera, data_w2c=w2c_data, glctx=glctx,
         train_faces=train_faces, pose_driver=pose_driver,
-        supported_face=supported_face, surfaces=surfaces, setup=setup,
-        forwards=forwards, post_diffuse=post_diffuse)
+        surfaces=surfaces, setup=setup, forwards=forwards,
+        post_diffuse=post_diffuse)
 
     trainer = Trainer(source=train_source, plan=plan, objective=objective,
                       render_fn=render_fn, params=params_groups,

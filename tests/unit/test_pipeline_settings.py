@@ -32,9 +32,9 @@ def _args(**kw) -> argparse.Namespace:
         densify=False, densify_every=None, densify_count=None,
         densify_max=None, densify_prune_opacity=None, densify_split_mode=None,
         densify_split_jitter=None, init_ply=None, lr_scale=1.0, force=False,
-        nv_every=None, nv_hole_weight=None, nv_spill_weight=None,
+        nv_every=None, nv_spill_weight=None,
         nv_spill_margin=None, nv_alpha_min=None, nv_alpha_max=None,
-        nv_min_px=None, nv_frames=None, nv_yaws=None, no_spill=False,
+        nv_yaws=None, no_spill=False,
         output_dir=None, promote_name=None, dry_run=False,
     )
     base.update(kw)
@@ -354,6 +354,19 @@ def test_front_modes_are_mutually_exclusive(tmp_path) -> None:
     })
     with pytest.raises(SystemExit, match="不能同时启用"):
         build_settings(_args(), cfg)
+
+
+def test_novel_view_spike_comes_from_config(tmp_path) -> None:
+    s = build_settings(_args(), _cfg(tmp_path))
+    assert s.nv_spike == 0.0
+    cfg = _cfg(tmp_path, **{
+        "train.pipeline.novel_view.spike_weight": 0.2,
+        "train.pipeline.novel_view.spike_radius": 3,
+    })
+    s = build_settings(_args(), cfg)
+    assert s.nv_spike == pytest.approx(0.2)
+    assert s.nv_spike_radius == 3
+    assert s.nv_enabled is True
 
 
 def test_repair_stage_is_a_clean_baseline(tmp_path) -> None:

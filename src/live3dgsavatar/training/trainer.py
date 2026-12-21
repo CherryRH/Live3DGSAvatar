@@ -274,8 +274,8 @@ class Trainer:
         extras = {}
         for name, attr in (("sparsity_loss", "sparsity_loss"),
                            ("orth_loss", "orth_loss"),
-                           ("nv_hole", "nv_hole_loss"),
                            ("nv_spill", "nv_spill_loss"),
+                           ("nv_spike", "nv_spike_loss"),
                            ("domain_head", "domain_head_loss"),
                            ("domain_torso", "domain_torso_loss"),
                            ("neck_spill", "neck_spill_loss"),

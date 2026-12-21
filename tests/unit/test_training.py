@@ -204,31 +204,18 @@ def test_local_ssim_is_zero_on_identical_and_differentiable() -> None:
     assert float(local_ssim_loss(x.detach(), y, mask)) > 0.1
 
 
-def test_alpha_geometry_losses() -> None:
-    from live3dgsavatar.training.losses import alpha_hole_loss
-
-    alpha = torch.zeros(1, 1, 8, 8)
-    observed = torch.ones(1, 1, 8, 8, dtype=torch.bool)
-    assert float(alpha_hole_loss(alpha, observed)) == pytest.approx(0.5)
-    assert float(alpha_hole_loss(torch.ones_like(alpha), observed)) == 0.0
-    assert float(alpha_hole_loss(alpha,
-                                 torch.zeros_like(observed))) == 0.0
-    a = alpha.clone().requires_grad_(True)
-    alpha_hole_loss(a, observed).backward()
-    assert a.grad is not None and torch.isfinite(a.grad).all()
-
 def test_surface_spill_loss_targets_semi_transparent_veil() -> None:
     from live3dgsavatar.training.losses import surface_spill_loss
 
     surface = torch.zeros(1, 1, 8, 8, dtype=torch.bool)
     alpha = torch.full((1, 1, 8, 8), 0.3)
-    # 表面之外、半透明：应被罚（loss 是表面外区域的均值）
+    # 表面之外、低于阈值：应被罚（线性阈值惩罚，均值来自表面外）
     surface[..., 4, 4] = True
     heavy = float(surface_spill_loss(alpha, surface, margin=0))
-    assert heavy > 0.5
+    assert heavy > 0.4
     # 同样的 alpha 在膨胀后的表面内：不罚
     assert float(surface_spill_loss(alpha, surface, margin=4)) == 0.0
-    # 实色（alpha=1）在表面外：不罚（头发/实色物体）
+    # 实色（alpha=1）在表面外：不罚（留给轮廓尖刺损失）
     alpha_one = torch.zeros(1, 1, 8, 8)
     alpha_one[..., 0, 0] = 1.0
     assert float(surface_spill_loss(alpha_one, surface, margin=0)) == 0.0
@@ -242,12 +229,12 @@ def test_surface_spill_loss_targets_semi_transparent_veil() -> None:
 
 def test_objective_novel_view_terms() -> None:
     pred = torch.zeros(1, 3, 4, 4)
-    total, parts = Objective(l1=0.0, nv_hole=2.0, nv_spill=3.0)(
+    total, parts = Objective(l1=0.0, nv_spill=3.0, nv_spike=2.0)(
         pred=pred, target=pred.clone(),
-        extras={"nv_hole": torch.tensor(0.1), "nv_spill": torch.tensor(0.2)})
+        extras={"nv_spill": torch.tensor(0.2), "nv_spike": torch.tensor(0.1)})
     assert float(total) == pytest.approx(0.8)
-    assert parts["nv_hole"] == pytest.approx(0.1)
     assert parts["nv_spill"] == pytest.approx(0.2)
+    assert parts["nv_spike"] == pytest.approx(0.1)
 
 
 def test_objective_reports_per_term_values() -> None:

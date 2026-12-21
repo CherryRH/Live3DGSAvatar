@@ -221,7 +221,7 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     和 `_large_angle_metrics` 的头转不是一回事：
     - 头转测的是 pose-conditioned 外观/形变；
     - 相机绕转测的是静态 3D 一致性。
-    没有 GT，所以只报 coverage/hole/outside/haze/锐度，不报 PSNR/SSIM/LPIPS。
+    没有 GT，所以只报 coverage/hole/outside/haze/spike/锐度，不报 PSNR/SSIM/LPIPS。
     """
     import numpy as np
     import torch
@@ -262,6 +262,7 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
     head_keep = head_face_mask(Path(str(_cfg.get("paths.flame_dir"))),
                                head_ring(_cfg))
     from live3dgsavatar.core.metrics import sharpness as _sharpness
+    from live3dgsavatar.core.silhouette import silhouette_spike_pct
     from live3dgsavatar.evaluation import HOLE_THRESHOLD
 
     out: dict[str, dict] = {}
@@ -311,6 +312,7 @@ def _camera_orbit_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
             "outside": float((filled & ~surf).sum()) / max(1, int(filled.sum())),
             "haze": float(((alpha > 0.05) & (alpha < 0.9)
                            & (white.mean(-1) < 0.9)).mean()),
+            "spike": float(silhouette_spike_pct(res.alpha).mean()),
             "sharp": sharp,
             "sharp_rel": (sharp / ref_sharp) if ref_sharp else None,
             "area": int(filled.sum()),
@@ -395,6 +397,7 @@ def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
         from live3dgsavatar.evaluation import HOLE_THRESHOLD
         filled = alpha > HOLE_THRESHOLD
         from live3dgsavatar.core.metrics import sharpness as _sharpness
+        from live3dgsavatar.core.silhouette import silhouette_spike_pct
         sharp = float(_sharpness(color * 255.0, surf) or 0.0)
         if yaw == 0.0:
             ref_sharp = sharp
@@ -418,6 +421,7 @@ def _large_angle_metrics(avatar, scene, args, driver=_AUTO) -> dict | None:
             "outside": float((filled & ~surf).sum()) / max(1, int(filled.sum())),
             "haze": float(((alpha > 0.05) & (alpha < 0.9)
                            & (white.mean(-1) < 0.9)).mean()),
+            "spike": float(silhouette_spike_pct(res.alpha).mean()),
             "sharp": sharp,
             "sharp_rel": (sharp / ref_sharp) if ref_sharp else None,
             "area": int(filled.sum()),
@@ -488,6 +492,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
 
     stages: dict[str, list[float]] = {"deform": [], "rasterize": []}
     haze_vals: list[float] = []
+    spike_vals: list[float] = []
 
     def run_batch(idx: list[int]):
         mesh = _mesh_from_head(scene, scene.frames_tensor(idx, device="cuda"),
@@ -535,6 +540,9 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
                     & (gray + (1.0 - alpha) < 0.9))
             for b in range(int(alpha.shape[0])):
                 haze_vals.append(float(haze[b].float().mean()))
+            from live3dgsavatar.core.silhouette import silhouette_spike_pct
+            for v in silhouette_spike_pct(alpha):
+                spike_vals.append(float(v))
         return out
 
     run_batch(frames[:1])                       # 预热
@@ -613,6 +621,7 @@ def render_core(args, scene, frames: list[int], out_dir: Path,
         perf_cam = None
     perf = {
         "haze": (float(np.median(haze_vals)) if haze_vals else None),
+        "spike": (float(np.median(spike_vals)) if spike_vals else None),
         "mean_ms_per_frame": float(np.mean(per_frame_ms)),
         "median_ms_per_frame": float(np.median(per_frame_ms)),
         "fps": 1000.0 / float(np.mean(per_frame_ms)),
@@ -1547,6 +1556,7 @@ def run(args, cfg) -> int:
         quality, per_frame = stream_acc.finish()
         if quality:
             quality["haze"] = {"median": models[0]["perf"].get("haze")}
+            quality["spike"] = {"median": models[0]["perf"].get("spike")}
             if per_frame:
                 quality["per_frame"] = [per_frame[i] for i in sorted(per_frame)]
         models[0]["quality"] = quality
@@ -1576,6 +1586,7 @@ def run(args, cfg) -> int:
                                                   yaws=frame_yaws)
             if quality is not None:
                 quality["haze"] = {"median": m["perf"].get("haze")}
+                quality["spike"] = {"median": m["perf"].get("spike")}
             m["quality"] = quality
             m["per_frame"] = per_frame
             if gt is None:

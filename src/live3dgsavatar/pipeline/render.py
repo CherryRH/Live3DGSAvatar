@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import random
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -22,9 +22,9 @@ from ..core.camera import orbit_w2c
 from ..core.render.faceid import face_id_map
 from ..core.types import Camera, Mesh
 from ..training.forward import ForwardOptions, forward_avatar
-from ..training.losses import (alpha_hole_loss, local_ssim_loss,
-                               outside_alpha_loss, surface_spill_loss,
-                               weighted_l1)
+from ..core.silhouette import silhouette_spike_pct
+from ..training.losses import (local_ssim_loss, outside_alpha_loss,
+                               surface_spill_loss, weighted_l1)
 
 __all__ = ["RenderSetup", "SurfaceMaskCache", "ForwardBundle",
            "make_render_fn"]
@@ -37,10 +37,11 @@ class RenderSetup:
     # 新视角几何监督
     nv_enabled: bool = False
     nv_every: int = 0
-    nv_hole: float = 0.0
     nv_spill: float = 0.0
+    nv_spike: float = 0.0
+    nv_spike_radius: int = 4
     nv_margin: int = 12
-    nv_alpha_min: float = 0.05
+    nv_alpha_min: float = 0.0
     nv_alpha_max: float = 0.6
     nv_yaws: tuple[float, ...] = ()
     #: 损失的地盘：只在 FLAME 网格投影范围内（外扩 `territory_dilate` 像素）算损失。
@@ -196,7 +197,7 @@ class SurfaceMaskCache:
 def make_render_fn(
     *, avatar, rasterizer, scene, device, make_mesh: Callable[[torch.Tensor], Mesh],
     camera, data_w2c: torch.Tensor, glctx, train_faces: torch.Tensor,
-    pose_driver, supported_face, surfaces: SurfaceMaskCache,
+    pose_driver, surfaces: SurfaceMaskCache,
     setup: RenderSetup, forwards: ForwardBundle | None = None,
     post_diffuse: Callable[[], None] | None = None,
 ) -> Callable:
@@ -213,7 +214,6 @@ def make_render_fn(
         glctx: nvdiffrast 上下文（新视角面 id）
         train_faces: 训练用拓扑（新视角面 id / 支撑面）
         pose_driver: 头转驱动；`None` 时新视角退回相机绕转
-        supported_face: `[F]` bool，数据支持过的面（`nv_hole` 用）
         surfaces: 几何初始化的表面 mask 缓存
         setup: 阶段开关与权重
         forwards: 预构造的 ForwardOptions；缺省按 `setup` 生成
@@ -317,7 +317,7 @@ def make_render_fn(
             _add_novel_view(
                 out, mesh_verts, weight, batch, avatar, rasterizer, device,
                 make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
-                supported_face, setup, fwd.base_train)
+                setup, fwd.base_train)
         return out
 
     return render_fn
@@ -325,9 +325,12 @@ def make_render_fn(
 
 def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
                     make_mesh, scene, data_w2c, glctx, train_faces, pose_driver,
-                    supported_face, setup: RenderSetup,
+                    setup: RenderSetup,
                     train_options: ForwardOptions) -> None:
-    """挂新视角几何项（spill / hole）到 `out`。"""
+    """挂新视角几何项（spill / 轮廓尖刺）到 `out`。
+
+    新视角必须看到全部高斯，哪怕主训练前向正在 frontface。
+    """
     i = random.randrange(int(mesh_verts.shape[0]))
     yaw = float(random.choice(setup.nv_yaws))
     from live3dgsavatar.tracking import view_turn
@@ -356,17 +359,18 @@ def _add_novel_view(out, mesh_verts, weight, batch, avatar, rasterizer, device,
     with torch.no_grad():
         ids_nv = face_id_map(verts_nv, train_faces, cam_nv, glctx, flip_y=False)
         surface_nv = ids_nv >= 0
-        supported_nv = None
-        if supported_face is not None:
-            supported_nv = surface_nv & supported_face[ids_nv.clamp(min=0)]
+    # 新视角只做外部约束，不参与主前向；必须用全部高斯，否则 front
+    # 模式下背面高斯永远拿不到新视角边界/形状约束。
+    nv_options = replace(train_options, frontface=False,
+                         update_front_only=False, soft_front_only=False)
     out_nv = forward_avatar(
         avatar, rasterizer, mesh_nv, weight_nv, cam_nv,
-        torch.zeros(1, 3, 1, 1, device=device), options=train_options).out
-    if setup.nv_hole > 0 and supported_nv is not None:
-        out.nv_hole_loss = alpha_hole_loss(
-            out_nv.alpha, supported_nv.unsqueeze(0).unsqueeze(0))
+        torch.zeros(1, 3, 1, 1, device=device), options=nv_options).out
     if setup.nv_spill > 0:
         out.nv_spill_loss = surface_spill_loss(
             out_nv.alpha, surface_nv.unsqueeze(0).unsqueeze(0),
             margin=setup.nv_margin, alpha_min=setup.nv_alpha_min,
             alpha_max=setup.nv_alpha_max)
+    if setup.nv_spike > 0:
+        out.nv_spike_loss = silhouette_spike_pct(
+            out_nv.alpha, radius=setup.nv_spike_radius).mean()

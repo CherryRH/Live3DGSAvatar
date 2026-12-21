@@ -139,28 +139,13 @@ def local_ssim_loss(prediction: torch.Tensor, target: torch.Tensor,
     return 1.0 - (ssim_map * m).sum() / m.sum().clamp_min(1.0)
 
 
-def alpha_hole_loss(alpha: torch.Tensor, observed: torch.Tensor, *,
-                    threshold: float = 0.5) -> torch.Tensor:
-    """观测表面上的孔洞软惩罚：`mean(relu(threshold − alpha))`。
-
-    `observed` 是"FLAME 表面 ∩ 真实前景"：只罚**数据支持过**的表面，
-    脖子/胸口（表面但数据里是背景）不在内，符合"不补缺失解剖"。
-    """
-    if alpha.shape != observed.shape:
-        raise ValueError(f"alpha {tuple(alpha.shape)} 与 observed "
-                         f"{tuple(observed.shape)} 形状不一致")
-    m = observed.to(dtype=alpha.dtype)
-    gap = torch.relu(float(threshold) - alpha)
-    return (gap * m).sum() / m.sum().clamp_min(1.0)
-
-
 def surface_spill_loss(alpha: torch.Tensor, surface: torch.Tensor, *,
-                       margin: int = 12, alpha_min: float = 0.05,
+                       margin: int = 12, alpha_min: float = 0.0,
                        alpha_max: float = 0.6) -> torch.Tensor:
-    """新视角：FLAME 表面（膨胀 `margin` 像素）之外的**半透明**溢出惩罚。
+    """新视角：FLAME 表面（膨胀 `margin` 像素）之外的半透明溢出惩罚。
 
-    只罚 `alpha ∈ (alpha_min, alpha_max)` 的带内贡献：实色头发/背景噪声不罚，
-    目标是薄雾/虚影（半透明、离头较远的那层）。带内峰值归一化到 1。
+    只罚低于 `alpha_max` 的那部分 alpha，且线性趋近 0；达到阈值的实心部分
+    不罚（留给轮廓尖刺损失）。`alpha_min` 是死区，低于它不罚。
     """
     if alpha.shape != surface.shape:
         raise ValueError(f"alpha {tuple(alpha.shape)} 与 surface "
@@ -173,9 +158,8 @@ def surface_spill_loss(alpha: torch.Tensor, surface: torch.Tensor, *,
     if k > 1:
         s = F.max_pool2d(s, kernel_size=k, stride=1, padding=k // 2)
     outside = (1.0 - s).clamp_min(0.0)
-    band = torch.relu(alpha - lo) * torch.relu(hi - alpha)
-    scale = max(1e-6, ((hi - lo) / 2.0) ** 2)
-    return ((band / scale) * outside).sum() / outside.sum().clamp_min(1.0)
+    below = torch.relu(alpha - lo) * (alpha < hi).to(alpha.dtype)
+    return ((below / (hi - lo)) * outside).sum() / outside.sum().clamp_min(1.0)
 
 
 def masked_psnr(
